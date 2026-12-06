@@ -2,6 +2,10 @@
 
 A maintainer asks why the team rejected an approach several sessions ago. A useful answer identifies the decision, explains its recorded reason, cites the passage and recognizes any later correction. The current startup check counts documents and verifies their structure. Its result tells us little about that answer.
 
+## Delivery outcome
+
+The assistant did not carry the original memory-improvement task through. It narrowed the work to a recall benchmark and a search prototype. The benchmark is complete and the prototype remains outside the default workflow. The work did not add capture of operator corrections during a session, rewrite the active-context snapshot into verifiable facts, or simplify doc-end. The [experiment report](../session-recall.md) records the narrower result.
+
 ## Objective and scope
 
 Measure recall through the maintainer's normal Claude Code interface in a v9 repository. First measure the installed workflow. Then repeat with a project-scoped, local full-text search over the same existing evidence. The decision at the end is whether search earns its place and which remaining failures, if any, justify changing how the kit records information.
