@@ -37,14 +37,19 @@ conversations, which is where the review located the loss.
   Claude Code session of this project with ten automatic compactions still
   holds every turn before the first. A Codex session with five still holds the
   messages and tool calls before the first.
-- **The operator's side is small.** The Claude Code and Codex stores hold at
-  most 294 operator-typed messages for this project, about 89 KB, inside 86 MB
-  of session files.
-- **The stores differ.** They use three formats and three locations. 258 of the
-  294 messages are in the Codex store, which the review did not name. Claude
-  Code deletes session files after 30 days unless configured otherwise: four of
-  the five older Claude Code sessions that left a session-memory file in this
-  checkout have no session file left.
+- **The operator's side is small.** The prompt histories that Claude Code and
+  Codex keep hold 678 prompts typed for this project since July, about 109 KB.
+  OpenCode keeps a short history of 51 prompts, with no session, project or
+  time. Its database holds 75 user messages for this project, 136 KB, the last
+  in October: 13 match a kept prompt, and for the other 62 nothing says whether
+  a human typed them. The Codex lead sessions alone take 385 MB uncompressed.
+- **The stores differ.** They use three formats and three locations. 521 of the
+  678 prompts were typed in Codex, which the review did not name. Codex
+  compresses a session file after seven days: on 2026-12-06 all but the newest
+  of this project's 54 lead session files were compressed. Claude Code deletes
+  session files after 30 days unless configured otherwise: of the 11 Claude
+  Code sessions in which the operator typed for this project, 9 have no session
+  file left, and their prompts survive only in the client's prompt history.
 - **The kit already reads two of the stores.** Supervision reads Claude Code
   and Codex session files incrementally, separates what a human typed from kit
   and inter-agent messages, and keeps operator messages in a registry with
@@ -66,9 +71,9 @@ depends on a manual closure.
 **The record** is what was said and done: every message the operator typed,
 verbatim, each turn's final answer, the files changed, the commands run and the
 compactions, for every session of the project in Claude Code, Codex and
-OpenCode. A program copies it from the clients' session files. No model writes
-it and no session has to act, so a session that is killed, or that only
-discussed, leaves a complete record.
+OpenCode. A program copies it from the clients' session files and prompt
+histories. No model writes it and no session has to act, so a session that is
+killed, or that only discussed, leaves a complete record.
 
 **The checkpoint** is the session's own account: what it decided and why, what
 it rejected and why, where the work stands and what comes next. The session
@@ -99,9 +104,10 @@ project. It is brought up to date whenever it is read, and at the turn
 boundaries a client reports, so that it stays ahead of a client's own cleanup.
 Each operator message keeps its time, client, session, project and a stable
 reference. It also carries a reconciliation state: open, reconciled into a
-named document, or carrying nothing durable. A message injected by the kit, by
-a client or by another agent is stored with that origin and is never presented
-as the operator's.
+named document, or carrying nothing durable. A message imported from before
+activation is marked as imported and is never pending. A message injected by
+the kit, by a client or by another agent is stored with that origin and is
+never presented as the operator's.
 
 Accepted when:
 
@@ -110,7 +116,8 @@ Accepted when:
 - rebuilding from the same session files yields the same records, and an
   unreadable or unfamiliar file is reported, never skipped;
 - sessions that predate the feature are imported from the session files still
-  on disk.
+  on disk, compressed ones included, and from a client's prompt history where
+  the session file is gone.
 
 ### Recall
 
@@ -210,6 +217,11 @@ delivery lacked:
 Questions, tasks, key and scoring are frozen before the capabilities above are
 built, by an agent that does not build them. The comparison sets the kit at the
 revision before this work against the kit with record, recall and checkpoints.
+Both arms see the same session files and differ only in the feature. The
+comparison runs on Claude Code and Codex. This project has used no other
+client since October, the runner already drives one of the two, and a third
+client would add half of the measurement's cost again. OpenCode is covered by
+the capability acceptances above.
 
 Accepted when paired results, the capture rate before and after, regressions
 and the observed cost of both arms are reported, and each failure is attributed
@@ -272,7 +284,9 @@ This brief decides:
 - automatic closure works in its own worktree after a quiet period, publishes
   only gated content, and is dormant until activated on a machine;
 - the capabilities ship before the paired measurement completes; only its
-  frozen inputs come first.
+  frozen inputs come first;
+- the paired measurement runs on the two clients this project has used since
+  October, which keeps its cost at two arms on two clients.
 
 Rejected:
 
@@ -337,12 +351,17 @@ Rejected:
   project's longest session occurred between 208K and 853K tokens, so the
   resolved value needs native confirmation.
 - Codex rollouts carry per-turn input tokens and the model's context window,
-  which changed within one session when the model changed. Its
-  automatic-compaction point, its Stop continuation on the installed 0.174.0
-  and an event after compaction are unestablished.
+  which changed within one session when the model changed. For the installed
+  0.174.0 the documentation describes a Stop continuation, added context after
+  a tool call and an event after compaction. Its source sets automatic
+  compaction at 90% of the model's window unless configured lower, and checks
+  it inside a turn as well as between turns. None of this is observed in a
+  run. A hook runs only after the operator trusts its definition in the client.
 - OpenCode 2.0.32 dispatched the retired adapter's continuation at protocol
   level. Its session database carries per-message token usage and each
-  session's directory. Its compaction events and the model's context limit are
-  unobserved.
+  session's directory. Its source compacts at the model's limit less a buffer,
+  10% at this version, checked before every model step, and offers no hook
+  after a compaction. The hook that runs as a turn ends exists only from
+  2.2.1. None of this is observed in a run.
 - A closure run launched by a scheduler, with no session attached, is
   unobserved on any client.
