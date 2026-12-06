@@ -1,29 +1,348 @@
-# Can a fresh session recover an earlier decision?
+# Memory that does not wait for closure
 
-A maintainer asks why the team rejected an approach several sessions ago. A useful answer identifies the decision, explains its recorded reason, cites the passage and recognizes any later correction. The current startup check counts documents and verifies their structure. Its result tells us little about that answer.
+A maintainer corrects an agent in the middle of a long session. An hour later
+the client compacts the context. The session is closed without `doc-end`, and
+the next session, opened in another client, repeats the mistake. The correction
+existed only in the conversation, and the kit's memory draws on a conversation
+in one place: the closing session's own recollection of it.
 
-## Delivery outcome
+## The task
+
+A review of the kit's project memory named five causes and proposed a change
+for each. The operator asked for all five.
+
+| Cause | Proposed change |
+|---|---|
+| Memory is written only at closure, from a context that compaction has already filtered. A session that never closes records nothing. | Write during the session. |
+| Memory is found by traversing documents. Conversations are never searched. | Full-text search behind a recall entry point. |
+| The living snapshot is too abstract to act on. | Verifiable facts: path, command, state, date. |
+| The closure procedure outweighs the memory it produces. | Move mechanical work into the checker. |
+| Nothing measures what a later session remembers. | A replayable memory test. |
+
+## First delivery
 
 The assistant did not carry the original memory-improvement task through. It narrowed the work to a recall benchmark and a search prototype. The benchmark is complete and the prototype remains outside the default workflow. The work did not add capture of operator corrections during a session, rewrite the active-context snapshot into verifiable facts, or simplify doc-end. The [experiment report](../session-recall.md) records the narrower result.
 
-## Objective and scope
+That result bounds the remaining work. For decisions already written in
+documents, a fresh session answered 17 of 20 questions with or without the
+index, and in five of the six incomplete answers the passage had reached the
+model. An index over documents adds nothing to the client's own search. The
+indexed material held five operator messages, so the result is silent on
+conversations, which is where the review located the loss.
 
-Measure recall through the maintainer's normal Claude Code interface in a v9 repository. First measure the installed workflow. Then repeat with a project-scoped, local full-text search over the same existing evidence. The decision at the end is whether search earns its place and which remaining failures, if any, justify changing how the kit records information.
+## What exists and is unused
 
-Use the current startup index, briefs, execution plans, archive and available project session records as sources. Respect the startup read boundary. Recall happens on demand, after orientation. Evaluate a SQLite FTS5 index and a thin recall entry point as the first intervention. Retain the source location, chronology and enough surrounding context to interpret each hit. Reuse existing kit support for identifying sessions and locating history where it fits.
+- **The conversations are on disk, complete.** Each client writes every session
+  turn by turn, and a compaction does not remove earlier turns from the file. A
+  Claude Code session of this project with ten automatic compactions still
+  holds every turn before the first. A Codex session with five still holds the
+  messages and tool calls before the first.
+- **The operator's side is small.** The Claude Code and Codex stores hold at
+  most 294 operator-typed messages for this project, about 89 KB, inside 86 MB
+  of session files.
+- **The stores differ.** They use three formats and three locations. 258 of the
+  294 messages are in the Codex store, which the review did not name. Claude
+  Code deletes session files after 30 days unless configured otherwise: four of
+  the five older Claude Code sessions that left a session-memory file in this
+  checkout have no session file left.
+- **The kit already reads two of the stores.** Supervision reads Claude Code
+  and Codex session files incrementally, separates what a human typed from kit
+  and inter-agent messages, and keeps operator messages in a registry with
+  stable references ([contract](../supervision.md)). It runs only for sessions
+  bound to a supervision task.
+- **The kit already continues a session at a turn boundary.** The re-read hook
+  does it on Claude Code. The retired automatic-av adapter did it into the same
+  session in native real-model trials on Codex 0.163.0 and Claude Code 2.1.296
+  ([plan](../execution-plans/2026-10-21-automatic-av.md)).
+- **The hand-off format exists.** The [router contract](../model-router.md)
+  defines what a session records before its window is lost, and states that
+  nothing watches the context window to ask for it.
 
-## Evidence required
+## Outcome
 
-- Freeze twenty questions, their answer key and the evidence cutoff before the first run. Include exact terms, paraphrases, rejected alternatives, operator corrections, superseded decisions and questions with insufficient evidence. Use known answers grounded in earlier work. Record how source availability and genuine absences were established.
-- Run the same questions in fresh, independent native sessions for each condition. Keep model, settings, project state, prompts and accessible history comparable. Keep keys, evaluation transcripts and previous answers outside retrieval. A direct database query cannot establish whether the agent gives a useful answer.
-- Score the decision, recorded rationale, applicable time or correction, and source support. Credit justified abstention. Report paired outcomes and concrete regressions, with query or context cost where observable. Predeclare the scoring and adoption rule before seeing answers.
-- Diagnose failures from evidence. Distinguish an unrecorded or unavailable fact, a stored passage the agent failed to retrieve, and a retrieved passage it interpreted incorrectly. Preserve uncertainty when the available evidence cannot distinguish them.
-- Deliver a repeatable assessment and a recommendation, including a negative result if warranted. Twenty questions characterize this project and configuration. Future changes can replay them, with fresh questions needed to check generalization.
+Project memory becomes three layers. Each is written at its own moment and none
+depends on a manual closure.
 
-## Constraints and later decisions
+**The record** is what was said and done: every message the operator typed,
+verbatim, each turn's final answer, the files changed, the commands run and the
+compactions, for every session of the project in Claude Code, Codex and
+OpenCode. A program copies it from the clients' session files. No model writes
+it and no session has to act, so a session that is killed, or that only
+discussed, leaves a complete record.
 
-Keep raw histories, indexes, answer keys and native run outputs local, outside the public worktree. Index only sources attributable to the selected project. Respect source access restrictions and the native client's data boundary. Public artifacts may contain only generic derived findings and explicitly shareable examples.
+**The checkpoint** is the session's own account: what it decided and why, what
+it rejected and why, where the work stands and what comes next. The session
+writes it each time its context passes half of the window, while the whole
+conversation is still in view and the provider's prompt cache is warm. The
+window is the context size at which the client compacts, which can be well
+below the model's limit, so that the checkpoint comes before the compaction.
 
-Turn-time capture is a subsequent decision if the diagnosis shows loss before closure. Evaluate the need for exact operator corrections and source references before choosing hooks or a record format. If current-state facts exist but cannot be used, assess a focused change to active-context. If workflow instructions consume material context, measure cost by operation before simplifying doc-end. Each is a separate intervention with its own before/after comparison. No particular file-size target or hook is an acceptance condition for this experiment.
+**The documents** remain the reviewed distillation. Closure reconciles them
+from the record and the checkpoints instead of from the closing session's
+recollection. Any session can then close work that another session left, and
+an automatic closure does it when nobody does.
 
-The working assumption is that enough attributable history and the native client are available locally. Check both before promising a benchmark result. Record any corpus or runtime limitation and the conclusion it prevents.
+A missed `doc-end` then delays a distillation and loses nothing.
+
+## Scope and acceptance
+
+Every acceptance below is observed through the client a maintainer uses, in a
+native session, on each of Claude Code, Codex and OpenCode. Where a client
+lacks the event or the counter a behaviour needs, that client's limit is
+measured and documented, and the behaviours that do not need it still hold
+there.
+
+### The record
+
+A private local store outside every repository holds the record of each
+project. It is brought up to date whenever it is read, and at the turn
+boundaries a client reports, so that it stays ahead of a client's own cleanup.
+Each operator message keeps its time, client, session, project and a stable
+reference. It also carries a reconciliation state: open, reconciled into a
+named document, or carrying nothing durable. A message injected by the kit, by
+a client or by another agent is stored with that origin and is never presented
+as the operator's.
+
+Accepted when:
+
+- a session killed without closure leaves every operator message it received in
+  the record, with origin and project correct;
+- rebuilding from the same session files yields the same records, and an
+  unreadable or unfamiliar file is reported, never skipped;
+- sessions that predate the feature are imported from the session files still
+  on disk.
+
+### Recall
+
+One command, the same in the three clients, searches the record of the current
+project. It returns passages with reference, time, client, session and origin,
+newest first, and the surrounding turns on request. It lists a session's
+operator messages without a query. Two uses do not depend on an agent choosing
+to search:
+
+- startup shows the operator messages that are still open and the closing
+  exchange of the project's most recent session, within a fixed size bound;
+- after a compaction the session is given its own operator messages again,
+  verbatim, with its latest checkpoint.
+
+Accepted when:
+
+- a fresh session in one client reports, with the operator's words and their
+  reference, what the operator asked and objected to in an earlier session run
+  in another client and never closed;
+- after a real compaction, a session states a constraint the operator gave
+  before it;
+- a query returns another project's records only when explicitly asked, and
+  startup stays within its bound.
+
+### The checkpoint
+
+When a live root session's context passes the threshold, the kit asks it for
+its hand-off in the router's existing format. The threshold is half of the
+context size at which the client compacts automatically: the model's window, or
+the client's own automatic-compaction point when that is lower. It is never
+above another size at which the client may compact, such as the size beyond
+which an idle session is compacted. A checkpoint is due again whenever the
+context has grown by the threshold since the last checkpoint or compaction, so
+a client that compacts far above the threshold still checkpoints at a bounded
+interval.
+
+The request is decided by arithmetic on the client's own token counters; no
+model is called to decide. It comes at the next turn boundary, or inside the
+turn where the client allows it. The hand-off goes to the record, never into
+reviewed documents, and needs no permission the session does not already hold.
+The answer the operator has just received is not reopened or changed.
+
+Accepted when:
+
+- in a long session run with the client's default configuration, the first
+  checkpoint is written before the first compaction, and the record of later
+  sessions shows no compaction without a checkpoint since the previous one;
+- crossing the threshold produces exactly one checkpoint carrying the hand-off
+  fields, and a session below it produces none;
+- a turn that crosses the threshold and keeps working is asked inside the turn
+  where the client allows it;
+- a second crossing after a compaction produces a second checkpoint;
+- one flag turns the behaviour off for a machine, and a headless or scheduled
+  run can opt out.
+
+### Closure from the record, and automatic closure
+
+Closure takes its session signal from the record: the open operator messages
+and the checkpoints of the project, across sessions and clients. It records for
+each open message where it went, or that it carried nothing durable.
+
+Automatic closure is the goal. When a project has open material and none of its
+sessions has been active for a set quiet period, a run launched by the kit
+performs the closure from the record in its own clean worktree. It publishes
+only what passes the mechanical gate and the critic. Otherwise it publishes
+nothing, and the material stays open and visible at the next startup, where the
+next closure by any session takes it up. An automatic closure reconciles
+documents only. It cuts no release and does not advance the baseline across
+commits that no review covered: both certify delivered work, which an
+unattended reconciliation has not reviewed.
+
+Accepted when:
+
+- a session is killed after the operator corrected it, nobody invokes a
+  closure, and after the quiet period the project's documents carry the
+  correction, the message is marked reconciled with its destination, and the
+  published commit passed both gates;
+- a run whose gates fail publishes nothing and leaves the material open;
+- a session working in the same repository during a run sees no change in its
+  working tree and no rejected push;
+- each run's spend is read from its own counters, kept in the record, and
+  bounded by a ceiling per run and a limit on runs per day.
+
+### Measurement
+
+The first delivery's runner and blind grading are reused with the material that
+delivery lacked:
+
+- questions whose answers exist only in conversations, including corrected and
+  superseded statements, beside documented ones and ones with insufficient
+  evidence;
+- tasks whose correct execution depends on an earlier operator statement that
+  the task does not mention, scored on behaviour;
+- the capture rate: the share of a sample of past operator decisions and
+  corrections that the documents reflect.
+
+Questions, tasks, key and scoring are frozen before the capabilities above are
+built, by an agent that does not build them. The comparison sets the kit at the
+revision before this work against the kit with record, recall and checkpoints.
+
+Accepted when paired results, the capture rate before and after, regressions
+and the observed cost of both arms are reported, and each failure is attributed
+to missing evidence, missed retrieval or misinterpretation. The measurement
+decides what to repair and which automatic behaviours stay on by default. It
+does not decide whether the record exists.
+
+### The living snapshot
+
+Each entry of `docs/active-context.md` that states an operator decision cites
+the operator message it comes from, by reference and date. Each entry that
+states a checkable fact names the command or file that checks it. The snapshot
+keeps its three sections and its size target: it stays a distillation, and the
+detail it omits is reachable through the record. In a public repository an
+entry carries the reference and a generic paraphrase, never the message text.
+
+Accepted when every `State now` and `Unresolved` entry of this repository's
+snapshot carries a check or a reference, the critic reports an entry with
+neither, and a machine without the record sees an advisory, not a failure.
+
+### The closure workflow
+
+The instructions delivered for an ordinary closure shrink to what needs
+judgment: what is still true, what is history, where each open message went. Of
+the present 38 KB, 4.8 KB say what to keep and 24 KB say how to prove and
+publish the closure. The checker takes over the steps the model performs by
+hand today, starting with the completion-record envelopes. Text that restates
+the durable contract leaves the workflow. Release instructions load only when a
+release is due.
+
+Accepted when the instructions delivered for a closure with no release and no
+new size verdict are at most 10 KB, a documentation-only closure and a
+development closure each complete natively on the three clients with the gates
+they have today, and the bytes delivered per operation before and after are
+reported.
+
+## Decisions
+
+The operator decided:
+
+- all five changes are in scope;
+- memory does not depend on someone invoking a closure, and automatic closure
+  is the goal;
+- a checkpoint each time the context passes half of the window is a sufficient
+  trigger, because it comes before compaction and while the provider's prompt
+  cache is warm.
+
+This brief decides:
+
+- a program builds the record from session files, and the documents are written
+  only by closure;
+- the checkpoint is the session's own account and goes to the record;
+- "half of the window" is measured against the size at which the client
+  compacts, so that the operator's two conditions, half and before compaction,
+  hold together;
+- an automatic closure reconciles documents and leaves releases and baseline
+  advancement to a closure that carries its reviews;
+- the record stays outside every repository, and queries default to the current
+  project;
+- automatic closure works in its own worktree after a quiet period, publishes
+  only gated content, and is dormant until activated on a machine;
+- the capabilities ship before the paired measurement completes; only its
+  frozen inputs come first.
+
+Rejected:
+
+- **A model-written entry at every turn end**, the form the review proposed. A
+  hook cannot make a model write without spending a turn at every stop. The
+  kit's instructed session-memory file can be skipped by a session, and in one
+  measured configuration it was written during requests whose scope excluded
+  it ([router contract](../model-router.md)). The clients already keep the same
+  facts without loss.
+- **A record inside the repository.** This repository is public, the kit serves
+  many repositories, and conversation text carries details that tracked files
+  may not.
+- **Indexing one client's store.** Most of this project's operator messages are
+  in another client's store, and the named store no longer holds older
+  sessions.
+- **A checkpoint written into reviewed documents.** Those documents are gated
+  by the critic and the baseline; a rewrite in the middle of a task would
+  bypass the gates or trigger them repeatedly.
+- **An index over documents as the default search.** The first delivery
+  measured no net gain, one unsupported claim and one reliance on a superseded
+  decision.
+- **A model call to decide when to act.** Automatic av classified every
+  outgoing report and was retired because it interrupted reports without
+  reliably improving completion
+  ([retirement brief](2026-10-25-disable-automatic-av.md)). The checkpoint
+  trigger is arithmetic and fires once per threshold of context growth.
+
+## Constraints
+
+- **Private text stays local.** The store is readable by its owner only.
+  Tracked files of a public repository cite references and generic derived
+  facts.
+- **Three clients, measured.** Support is claimed per client and version from
+  native observation. An instruction-only path is not reported as equivalent to
+  an event the client delivers.
+- **Bounded automation.** A hook adds at most one turn per crossing, calls no
+  model to decide, and has a per-machine off switch. Installation is dormant;
+  activation is explicit.
+- **Startup stays small.** Startup receives a bounded slice; bodies are read on
+  demand.
+- **No shared checkout is edited unattended.** An automatic run never touches a
+  working tree a session may be using.
+- **Extend what exists.** The supervision readers and registry, the first
+  delivery's index and runner, the Stop continuation and the hand-off format
+  are the starting points.
+- **One spending limit.** Native trials and automatic runs stay inside the
+  operator's limit, and each milestone states its expected paid usage before it
+  runs.
+
+## Assumptions to verify
+
+- Claude Code documents a Stop continuation, added context after a tool call,
+  an event after compaction whose output enters the context, and instructions
+  to the compaction summary. Its session files carry per-request token usage.
+  None of this is yet observed on the installed 2.1.323.
+- Claude Code's compaction point is not delivered to hooks. The kit resolves it
+  from the client's documented sources: the auto-compact window in the
+  environment or settings, otherwise the documented default for the model,
+  which on a 1M-token model is a 400K window that compacts near 367K. An idle
+  session is compacted above 200,000 tokens by default. No such setting is
+  configured on the maintainer's machine. The ten compactions in this
+  project's longest session occurred between 208K and 853K tokens, so the
+  resolved value needs native confirmation.
+- Codex rollouts carry per-turn input tokens and the model's context window,
+  which changed within one session when the model changed. Its
+  automatic-compaction point, its Stop continuation on the installed 0.174.0
+  and an event after compaction are unestablished.
+- OpenCode 2.0.32 dispatched the retired adapter's continuation at protocol
+  level. Its session database carries per-message token usage and each
+  session's directory. Its compaction events and the model's context limit are
+  unobserved.
+- A closure run launched by a scheduler, with no session attached, is
+  unobserved on any client.
