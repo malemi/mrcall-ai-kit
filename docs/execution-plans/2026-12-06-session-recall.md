@@ -1,5 +1,5 @@
 ---
-status: active
+status: completed
 ---
 
 # Measuring recall of past decisions in Claude Code
