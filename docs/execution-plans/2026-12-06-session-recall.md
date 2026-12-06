@@ -1,5 +1,5 @@
 ---
-status: planned
+status: active
 ---
 
 # Measuring recall of past decisions in Claude Code
@@ -49,3 +49,9 @@ The result applies to this corpus, model, client and configuration. It measures 
 ## Delivery closure
 
 After the milestone 4 review, the lead runs doc-end, reconciles the affected documentation, obtains the doc-critic verdict and runs the completion check. A fresh final reviewer then checks the native maintainer path, all milestone verdicts, the recommendation and the documentation closure. Finalize the baseline only after approval.
+
+## Execution evidence
+
+The frozen inputs at revision `e7af0d0` contain 109 search sources and twenty questions. Sixteen questions have documented answers and four test whether the agent recognizes an explicit evidence limit. Native transcript coverage is a purposive sample of five operator messages from one project session. Public project documentation provides the broader history. The private key, source manifest and rubric are bound by the SHA-256 digest `918782046b6035ded0d8c1c979d588e03005cb58316ab3f6f7c30ea2755ba1e5` of the freeze file.
+
+Claude Code 2.1.323 completed installed v9 startup in a disposable Docker filesystem. The probe read a visible random value and confirmed the host canary was absent. Fourteen verified external link targets have existence-only, unreadable file views so the link checker can validate them without admitting their contents. Both arms use the same read-only sources, native model and read tools. The answer key and earlier runs are outside the container. Only the native client container receives its usual login file. Restricted file tools deny reads outside the workspace. Its project-shell tool runs in a separate container without network or credentials. In probe 55fc62ff-3d05-474f-a4d0-375d4e075613, the client loaded the installed startup workflow through an explicit plugin and answered both turns.
