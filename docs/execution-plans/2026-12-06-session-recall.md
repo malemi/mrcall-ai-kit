@@ -1,14 +1,481 @@
 ---
-status: completed
+status: active
 ---
 
-# Measuring recall of past decisions in Claude Code
+# Record, recall, checkpoint and automatic closure
 
 [Approved brief](../briefs/2026-12-06-session-recall.md)
 
+The work adds persistent local data, hooks in three clients, an unattended
+publishing run and a change to the closure workflow, so it follows the
+substantial path. The kit lead owns design, integration, evidence and
+activation on the maintainer's machine. Each milestone ends with a native check
+through the client a maintainer uses, and with an independent review before a
+milestone that depends on it starts. A bounded piece whose design is decided,
+such as the OpenCode reader, may go to `execute`; each gate goes to a fresh
+`reviewer` and the critic runs through `verify`. The work needs the Python
+standard library with SQLite full-text search, which the first delivery
+already required, and the `zstd` program to read the session files Codex has
+compressed. The recall experiment this plan first described is complete; its
+record closes this file.
+
+## What is established per client
+
+| Need | Claude Code 2.1.323 | Codex 0.174.0 | OpenCode 2.0.32 |
+|---|---|---|---|
+| History on disk that survives compaction | Observed: one JSONL file per session | Observed: one rollout file per session, compressed after seven days | Observed: one SQLite database |
+| Prompts the operator typed, kept apart by the client | Observed: a prompt history with project and session | Observed: a prompt history with session | Observed: a short history of 51 prompts, with no session, project or time |
+| Operator text separable from injected text in session files | Reader exists in supervision | Reader exists in supervision | To build |
+| Token usage per request | Observed in the session file, one response behind at turn end | Observed in `token_count` records | Observed in message records |
+| Size at which the client compacts | Documented sources, not delivered to hooks | Source: 90% of the model window unless configured lower; window observed in the rollout | Source: the model limit less a 10% buffer |
+| Continue a session at a turn boundary | Observed in headless mode on 2.1.323 | Documented; real-model trial on 0.163.0 | Protocol-level dispatch on 2.0.32; a turn-end hook only from 2.2.1 |
+| Add context inside a turn | Documented, after a tool call | Documented, after a tool call | Source: a steered message |
+| Add context after a compaction | Documented | Documented, also inside a turn | No hook; compaction events only |
+| Compaction inside a turn | Not established | Source: yes | Source: yes |
+| Trust before a hook runs | None | The operator trusts each hook definition in the client | Not established |
+| Old session files | Documented: deleted after 30 days by default; observed gone for 9 of 11 sessions | Observed: compressed after seven days; no deletion observed | No deletion observed |
+
+"Documented" means read in the client's documentation, and "Source" read in
+the client's source at the installed version's tag; neither is yet observed in
+a run. A native probe at the start of the milestone that needs a cell settles
+it, and the result goes into the measured-support table of `docs/memory.md`. A
+capability that a client cannot support is recorded as unsupported for that
+client; it is not replaced by an instruction and reported as equivalent.
+
+## Design
+
+**Store.** One SQLite database per project under
+`${XDG_STATE_HOME:-$HOME/.local/state}/mrcall-ai-kit/memory/`, in a directory
+only its owner can read. It holds sessions, messages with origin and reference,
+the files and commands of each turn, compactions, checkpoints, reconciliation
+states and a full-text index. Hooks of several sessions write at once, so the
+database runs in write-ahead mode with a bounded wait on a busy lock. A project
+is a repository root. A turn belongs to the repository of its working directory
+and to any repository whose files it changed, so work done from a
+meta-repository reaches the child it touched.
+
+**Readers.** The session-file scanners of the two supervision transports move
+to a module that supervision and memory both import; the supervision suites pin
+their behaviour. The Codex reader also reads compressed rollouts. A third
+reader opens the OpenCode database read-only. Where a client keeps a prompt
+history, the importer takes it too: it is the client's own account of what a
+human typed, and for a session whose file is gone it is the only one.
+
+**Origin.** Supervision's rule is not reused as it stands: it marks every
+message older than its ledger as unknown and recognises kit text only by its
+own ledger and markers. Memory decides origin in this order:
+
+1. A message inside the memory envelope, known to the supervision ledger or
+   opening with a supervision marker is the kit's.
+2. A message the client marks as injected or inter-agent keeps that origin.
+3. A user message that matches an entry of the client's prompt history is the
+   operator's. The match is by session and time and by the typed text. Where
+   the client stored a paste as a placeholder, the text around the
+   placeholders must appear in the message in the same order. OpenCode's
+   history carries neither session nor time, so there the match is by text
+   alone.
+4. In a client and front end that write a complete prompt history, a user
+   message that matches no entry is `unknown`. This covers headless and
+   scripted runs.
+5. Where no complete prompt history exists, as in OpenCode, whose history
+   holds 51 prompts, a remaining user message of a root session is the
+   operator's if the session started after activation, and `unknown`
+   otherwise.
+
+Only an operator message can be open. Every prompt the kit writes opens with
+one fixed envelope: the checkpoint request, the text given back after a
+compaction, the startup slice, the first-prompt fallback and the prompt that
+launches an automatic closure run. A replayed operator message is therefore
+never stored as a new one, and a closure run creates no material for the next.
+
+**Freshness.** Every command that reads the store first imports what the
+session files gained. Hooks at turn end and session end only shorten that
+delay. Hook work is incremental and bounded, because Claude Code gives a
+session-end hook 1.5 seconds.
+
+**History before activation.** Imported messages that predate activation are
+searchable and marked `imported`. Only later messages start `open`, so
+activation creates no backlog to reconcile. The brief names this state with
+the other three.
+
+**Checkpoint transport.** The kit asks for the hand-off as a delimited block in
+the session's own message, and the reader extracts the block by its exact
+delimiters from the session file. The session writes no file and calls no tool,
+so the request needs no permission and costs one short turn. On Codex the
+request reaches the session as a user prompt, so it opens with the kit's
+envelope and the origin rule stores it as the kit's.
+
+**Threshold.** Half of the compaction point as the brief defines it, resolved
+per client and shown by `recall status`. An explicit token value in the kit's
+configuration overrides the resolution. The request is armed again once the
+context has grown by the threshold since the last checkpoint or compaction, so
+one window can hold several checkpoints when the client compacts far above the
+threshold. At turn end Claude Code's session file does not yet hold the
+response that just ended, so occupancy is read one response late; half of the
+compaction point leaves that margin.
+
+**Automatic closure run.** A scheduler entry owned by the kit starts a run for
+a project when all of these hold: open material exists; no session of the
+project has written for the quiet period; the primary checkout is clean and
+level with its upstream; the daily run limit is not reached; no other run holds
+the project's lock. The run works in a worktree detached at the upstream
+default branch, with a headless client chosen by configuration and with
+checkpoint requests off. It publishes by fast-forward push only after both
+gates pass. If a session of the project becomes active before the push, the run
+publishes nothing and retries later. It cuts no release and moves no baseline
+across commits that no review covered.
+
+**Closing sessions.** A closure run by a session reconciles that session's own
+open messages and those of sessions past the quiet period. Messages of a
+session that is still active are shown and may stay open.
+
+**Tracked text.** Closure writes a reference and a paraphrase. Record text is
+never copied into a tracked file.
+
+**Names and packaging.** The installer feature is `memory`, dormant until
+activated. One command, `recall`, searches and manages the store, because
+Claude Code already has a built-in `/memory`. A doc-harness installation
+without the feature behaves as today. On Codex the operator trusts the kit's
+hook definitions once in the client, and again when a definition changes; the
+kit writes no trust store. Until then Codex skips the hooks and the record
+still fills at read time.
+
+**Isolation of the work.** The installed kit on the maintainer's machine is
+symlinked to the primary checkout, so an unmerged hook would run in every live
+session. Development happens in a linked worktree and in isolated test homes. A
+milestone reaches the primary checkout by merge after its review, and
+activation follows the merge.
+
+## Milestones
+
+### M1 — Freeze the measurement inputs
+
+Depends on nothing. M2's implementation starts after the freeze is reviewed.
+The probes of M2 and the baseline arm below may run meanwhile.
+
+**Deliverable.** In the private evaluation directory of the first delivery:
+
+- twenty questions: ten answerable only from conversations, at least three of
+  them about a corrected or superseded statement; six documented; four with
+  insufficient evidence;
+- eight tasks, each with the operator statement it depends on and a pass
+  condition observable in the result;
+- forty past operator statements, each classified by a model as decision,
+  correction, constraint or other and, for the first three kinds, as reflected
+  or not in the documents at the frozen revision;
+- frozen copies of the session files these come from, the scoring rule, the
+  thresholds and their digests.
+
+The measurement runs on Claude Code and Codex, the two clients this project
+has used since October. The runner, which drives Claude Code today,
+gains a Codex arm and a task mode: it applies a task to a disposable copy of
+the frozen checkout and keeps the resulting diff and transcript for grading.
+Every run view holds the frozen session files and prompt histories at the
+clients' usual locations, in both arms. The arms differ only in the feature:
+absent in the baseline, installed and activated in the second arm. The
+baseline arm then runs one fresh native session per question and per task on
+each client with the kit at the frozen revision, and is sealed.
+
+**Thresholds, frozen with the key.** With the capabilities: at least eight of
+the ten conversation-only questions fully correct; tasks honoured at least
+three above baseline, or all eight; no more unsupported definitive answers and
+no more reliance on a superseded statement than baseline.
+
+**Owner.** `verify` builds the inputs and builds nothing else in this plan. The
+lead extends and runs the runner. `reviewer` checks coverage, the support of
+each key entry in its source, and isolation.
+
+**Verification.** `python3 tests/session_recall_native.py "$state" probe`, then
+`baseline`: 56 distinct session identifiers, 28 per client, source digests
+unchanged after the last run, key and answers absent from every run view.
+
+**Rollback.** Remove the new subdirectory of the evaluation directory.
+
+### M2 — Record and recall
+
+**Probes first.** On the installed versions, in interactive and headless
+modes: delivery of the turn-end, session-end and after-compaction events and of
+the instruction to the compaction summary on Claude Code; the equivalent events
+and their trust requirement on Codex; the plugin events on OpenCode; and which
+front ends of each client write its prompt history.
+
+**Deliverable.**
+
+- `shared/memory/`: store, three readers, the import of prompt histories, the
+  origin rule, attribution and import of session files, compressed ones
+  included.
+- `recall`, the same command in the three clients: search, a session's operator
+  messages without a query, and `status`, `import`, `open`, `reconcile`,
+  `forget`. It extends `shared/scripts/session_recall.py`, whose
+  frozen-manifest mode stays for the runner.
+- Turn-end and session-end hooks for Claude Code and Codex and a plugin for
+  OpenCode, calling the importer.
+- The import reports, per client and model, the context size at every
+  compaction the session files record.
+- Startup: `doc-check.py --startup` adds the open operator messages and the
+  closing exchange of the most recent session, at most 4 KB, when a store
+  exists. `doc-start` shows them and names `recall` for the rest.
+- After compaction: the session's operator messages and its latest checkpoint,
+  at most 8 KB, through the event each client offers, and on Claude Code the
+  instruction to the compaction summary. Where a client offers no such event,
+  the same text is added at the first prompt after the compaction record.
+- Installer feature and activation switch, `docs/memory.md`, the README row,
+  the layout line in `AGENTS.md`, the changelog entry.
+- Activation on the maintainer's machine. `recall status` reports the client's
+  retention of session files; the installer changes no client setting.
+
+**Verification**, in disposable repositories that carry the harness:
+
+1. Kill: in each client a session receives a task and a correction carrying a
+   unique token, and its process is killed. `recall --operator TOKEN` returns
+   the message with client, session, time and origin.
+2. Across clients: a fresh session in another client is asked what the operator
+   asked and objected to earlier. Its answer carries the correction and the
+   reference. Each client serves once as source and once as reader.
+3. Rebuild: the store is removed and imported again; record digests match.
+4. Origins: fixtures cut from real session files for each injected class
+   (instruction dump, environment context, skill body, task notification,
+   cross-session message, supervision envelope) and for each text memory
+   injects (checkpoint request, text given back after a compaction, startup
+   slice, first-prompt fallback, closure-run launch prompt). None is stored as
+   the operator's. A pre-activation session with a prompt history yields its
+   typed prompts as the operator's and its other user messages as `unknown`.
+   A prompt typed with a paste, stored by the client as a placeholder, is the
+   operator's. The prompt of a headless run after activation is `unknown`.
+5. Scope: with two repositories, a token of one is invisible from the other
+   without `--all-projects`.
+6. Startup bound: with more open material than the bound, startup prints the
+   bound and the remaining count.
+7. Compaction, on each of the three clients: a session with a lowered
+   compaction point is driven past it and then states a constraint given
+   before. The session file shows the added text after the compaction record,
+   and the record holds no new operator message from the replay. Claude Code
+   and Codex use their event after compaction; OpenCode, which has none, uses
+   the fallback.
+8. Import of existing history: the counts for this project match an
+   independent count of the session files and of the prompt histories.
+   Compressed rollouts are read. A session with prompts in a prompt history
+   and no session file left appears with those prompts.
+9. Compaction sizes: the import of this machine's history lists the context
+   size at each recorded compaction per client and model. These observed sizes
+   are the reference for M3's resolver.
+10. Unreadable input: a truncated session file, a file the user cannot read
+    and an unfamiliar record type are each reported by `recall status`, and
+    the import of the other files completes.
+11. The supervision transport suites and `tests/test_session_recall_cli.py`
+    pass unchanged.
+
+**Rollback.** Turn the feature off and uninstall it. The store stays until
+`recall forget`. Startup and closure behave as before when no store exists.
+
+### M3 — Checkpoint
+
+Depends on M2.
+
+**Probes first.** The value the kit resolves for each client, compared with
+the compaction sizes M2 observed and with one session at the default
+configuration; a request inside a turn on each client.
+
+**Deliverable.** The threshold resolver per client; the request at a turn
+boundary through the Stop continuation on Claude Code and Codex and the plugin
+on OpenCode, extending `claude/scripts/reread-hook.py` and the continuation in
+`shared/scripts/auto_av.py`; the request inside a turn where the client allows
+it; the delimited hand-off and its extraction and validation; `recall status`
+showing the resolved threshold, the last checkpoint and any request left
+unanswered; the off switch. A process that sets `MRCALL_KIT_SESSION_MEMORY=off`
+receives no request. On OpenCode the request uses the execution event and the
+message call that 2.0.32 has, and the turn-end hook where the installed version
+offers it.
+
+**Verification.**
+
+1. Below the threshold: a short session ends with no request and no added turn.
+2. Crossing, with the threshold lowered by configuration: exactly one added
+   turn for the crossing; one checkpoint with every field in the record; the
+   report that preceded the request unchanged in the session file.
+3. Default configuration: one long session per client reaches its first
+   compaction; the first checkpoint precedes it, and the occupancy the kit
+   computed at the request is compared with the client's own reading.
+4. Inside a turn: one long turn that crosses the threshold yields the
+   checkpoint before the turn ends where the client allows it; otherwise the
+   client's row reads "turn boundary only".
+5. Re-arming: a session that grows by twice the lowered threshold with no
+   compaction yields two checkpoints, and after a compaction the next crossing
+   yields another.
+6. Switches: with the flag off, and with the opt-out variable in a headless
+   run, no request is made.
+7. A deterministic suite drives the decision with counters shaped as each
+   client writes them, including growth past a second threshold and a
+   compaction; the decision starts no process and opens no socket.
+8. `recall status --audit` lists compactions with no checkpoint since the
+   previous one; after a week of ordinary use on the maintainer's machine the
+   list is reported.
+
+**Rollback.** Turn the flag off; `recall off` removes the registrations.
+
+### M4 — Closure from the record and automatic closure
+
+Depends on M2; uses M3's checkpoints when they exist.
+
+**Probe first.** A headless run started by the scheduler with the configured
+client completes a trivial closure on a disposable repository: environment,
+authentication, hooks and permissions.
+
+**Deliverable.**
+
+- `doc-end` gathers its session signal from `recall open` and records each
+  message's destination with `recall reconcile`. When a store exists, the
+  completion check refuses a closure that leaves one of the messages it was
+  shown without a state; without a store the check prints an advisory.
+- `recall closer on|off|status`: the detector, the launcher, the owned
+  scheduler entry managed as supervision's cron block is, the lock, spend read
+  from the run's own session file, a ceiling per run and a limit on runs per
+  day.
+
+**Verification.**
+
+1. Another session closes: a session in one client receives a correction and
+   is killed; a session in another client runs `doc-end`. The documents carry
+   the correction as reference and paraphrase, the message is reconciled with
+   its destination, and both gates pass. Run three times, so that each client
+   is once the killed session and once the closing one.
+2. Nobody closes: the same start with no closure invoked and the quiet period
+   shortened by configuration. The repository's bare remote receives one
+   commit that passed both gates, the message is reconciled, and the run's
+   spend is stored. Run once per client as the killed session, with each
+   client that can run headless serving once as the run's client.
+3. Failing gate: a fixture makes the critic report a stale claim. Nothing is
+   pushed, the material stays open, startup shows it, and the next run waits
+   for the retry interval.
+4. Live session: a session becomes active in the repository during a run. The
+   run publishes nothing; the session's working tree and upstream are
+   unchanged.
+5. A dirty or diverged primary checkout: the run does not start and `recall
+   closer status` says why.
+6. Limits: a run that exceeds its ceiling is terminated with its process group,
+   and the daily limit refuses the next start.
+7. A run never produces a tag, a release or a baseline change across
+   unreviewed commits.
+8. One real run on this repository after activation.
+
+**Rollback.** `recall closer off` removes the scheduler entry. A published
+commit is an ordinary commit and is reverted as one.
+
+### M5 — Paired measurement
+
+Depends on M1 and M3; its capture rate after activation needs M4.
+
+**Deliverable.** The runner's second arm installs and activates the feature
+over the same frozen session files, on Claude Code and Codex. The arm is run,
+graded blind and reported in `docs/session-recall.md` with the thresholds of
+M1 applied as written. The capture rate is measured again on the sessions run
+since activation. A failure attributed to retrieval or presentation is
+repaired and its items rerun; reruns are reported apart from the frozen
+result. The defaults of the automatic behaviours follow the result.
+
+**Verification.** `python3 tests/session_recall_grading.py summarize "$state"`;
+a reviewer reproduces the totals from the private ledger and traces each
+disputed grade to its source.
+
+**Rollback.** None beyond restoring a changed default.
+
+### M6 — Living snapshot
+
+Depends on M2.
+
+**Deliverable.** This repository's `docs/active-context.md`, entry by entry,
+with a check or a reference; the Phase 3 text of `doc-end` and the `doc-critic`
+rule that reports an entry with neither; the checker's advisory for a reference
+it cannot resolve because no store exists.
+
+**Verification.** The critic over the rewritten snapshot reports no entry
+without a check or a reference, and reports a fixture entry that has neither.
+With the store path pointed at an empty directory the gate prints the advisory
+and exits clean. On each of the three clients, a fresh native session asked
+how to verify one stated fact answers with the command from the snapshot.
+
+**Rollback.** Revert the snapshot commit and the two text changes.
+
+### M7 — Closure workflow
+
+Depends on M4, which changes the gather phase.
+
+**Deliverable.** Bytes delivered per closure operation, measured before and
+after with the method of `docs/harness-runtime-support.md`. Checker
+subcommands that open, attest, verify and close a completion record from
+flags, replacing the envelopes the model assembles by hand. Release
+instructions and the size-verdict rules as files loaded only when they apply.
+`shared/commands/doc-end.md` rewritten and its Codex copy regenerated. The
+double delivery of the managed block to a client that loads a meta-repository's
+index and a child's is measured, and the decision on it is recorded.
+
+**Verification.** At most 10 KB delivered for a closure with no release and no
+new size verdict. One documentation-only closure and one development closure
+complete natively on each client with the mechanical gate, the critic, the
+completion check and the final review they have today. The checker's
+completion suites pass. A closure with a pending release loads the release
+instructions and cuts the release in the fixture.
+
+**Rollback.** Reinstall the workflows of the previous tag; the new checker
+subcommands are additive.
+
+A change in this milestone that would require migrating repositories is a
+protocol release under the kit's rule and is planned as one.
+
+## Order and spend
+
+The freeze of M1 comes first. M2 follows, with M1's baseline arm running beside
+it. Then M3, M4, M5, M6 and M7 in that order. The feature is activated on the
+maintainer's machine after M2, M3 and M4, so daily use changes at each of them.
+
+The operator had set no spending limit when this plan was written. The
+estimate below takes the first delivery's measured figure, about 0.15 million
+input-side tokens per short native session, nearly all cache reads, and a few
+thousand output tokens. A session driven to its first compaction is counted
+at 5 million, a closure at 1 million.
+
+| Milestone | Native sessions | Expected input-side tokens |
+|---|---|---|
+| M1 | 56 short | 9 million |
+| M2 | about 20 short, 3 to a lowered compaction | 6 million |
+| M3 | about 15 short, 3 to the first compaction | 18 million |
+| M4 | about 12 short, about 8 closures | 10 million |
+| M5 | 56 short and reruns | 10 million |
+| M6 | 3 short | 0.5 million |
+| M7 | 6 closures | 6 million |
+
+Reviews and the critic add about 0.1 million tokens per gate. Usage is read
+from the sessions' own counters and reported at each milestone review against
+this table. A limit set by the operator bounds the milestones still to run.
+
+## Out of scope
+
+The router's session-memory file and manual rotation stay as they are.
+Supervision behaviour does not change. Search is full-text only. The record is
+not synchronised between machines. No client beyond the three is covered.
+
+## Delivery closure
+
+Each milestone ends with `doc-end`, the critic, the completion check and its
+review, and with a release when the changelog holds one. After M7 a fresh final
+reviewer checks the maintainer's path on the three clients, every milestone
+verdict and the documentation closure.
+
+The verdicts of the brief and plan reviews and the approved versions of both
+files are kept on the maintainer's machine under
+`~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/`, for the
+completion record of the first milestone.
+
+## Completed: the recall experiment
+
+The first delivery under this plan measured recall of documented decisions
+with and without a full-text index. Its four milestones and their evidence
+follow as executed.
+
+
 The experiment changes the evidence a fresh session can find through an on-demand tool and measures the answer a maintainer receives. It requires a substantial delivery path because it introduces persistent local data and changes what the client can retrieve. The kit lead owns the experiment, evidence isolation and recommendation. Each milestone depends on independent approval of the preceding result.
 
-## 1. Freeze the corpus, questions and scoring
+### 1. Freeze the corpus, questions and scoring
 
 Pin the v9 repository revision, installed workflow, native client version, model, settings and evidence cutoff. Verify native access and project attribution before collecting material. Use a private, permission-restricted directory outside the checkout for immutable inputs, a source manifest and the separate evaluation key. Admit project documentation and attributable session records readable by the intended user. Record exclusions, missing history and source dates. A directory name alone is insufficient proof of a session's project. Exclude credentials and material outside the authorized native-client boundary.
 
@@ -18,13 +485,13 @@ Score each question as fully correct only when all applicable fields agree in me
 
 **Review evidence.** Verify twenty distinct prompts, category coverage, valid passage references, the absence investigations and recoverable frozen inputs. Establish that each run environment can access the frozen sources while the key, grader notes and prior answers are inaccessible. If the corpus cannot support the set or the native client cannot run, record the missing evidence and scope of any feasible conclusion.
 
-## 2. Measure the installed workflow
+### 2. Measure the installed workflow
 
 Use the normal native Claude Code interface with the installed v9 orientation. Run one fresh session per question, using the same fixed neutral question format. Give each run the ordinary project tools and access to the frozen sources after orientation. Use isolated evaluation accounts or filesystem views that preserve the recorded client configuration. Keep each run's generated session files, answers and tool traces private and outside every subsequent run's view. Check this separation through the actual runtime's available tools. Save the environment manifest and record interruptions as missing observations. Complete a comparable pair before counting an item.
 
 **Review evidence.** Reconcile twenty prompts to twenty independent baseline session IDs and private responses. Verify the starting revision and source digests, including after the last run. Confirm that ordinary startup did not preload historical bodies. Seal the responses until both arms are complete to prevent tuning search on baseline mistakes.
 
-## 3. Add project-scoped search and repeat
+### 3. Add project-scoped search and repeat
 
 Build a disposable SQLite FTS5 index from the frozen allowlist. Keep a project identifier, source digest, passage locator, timestamp where available, role and original ordering. Return readable surrounding text and a reference the maintainer can open. Surface unavailable sources and stale or ambiguous references. Reuse the Claude transcript-location conventions in `claude/supervision/transport.py` where applicable. Keep the experiment independent of the supervision service. Use the existing Claude skill layout under `claude/skills/` to expose a thin on-demand entry point in the experimental client. Stage it only in the treatment configuration. The unchanged startup path supplies both arms' orientation.
 
@@ -34,7 +501,7 @@ Repeat the baseline protocol with the same prompts, frozen sources, model and se
 
 **Review evidence.** Produce twenty matched native-session pairs and an environment comparison identifying the treatment difference. Record exposure, isolation and citation checks. If configuration changes make results incomparable, rerun affected pairs under matched conditions or mark the comparison inconclusive.
 
-## 4. Grade the pairs and decide
+### 4. Grade the pairs and decide
 
 Apply the frozen rubric, then reveal conditions. Report paired gains, losses and ties, component scores, abstentions, unsupported claims and the observed cost of each condition. Keep a private ledger linking each score to its answer and evidence. For each failure inspect source availability, queries, returned or read passages, and answer. Distinguish missing evidence, missed retrieval and incorrect interpretation. Record unknown causes when the observations cannot discriminate. A missing passage alone cannot establish that compaction destroyed it.
 
@@ -42,15 +509,15 @@ Publish only generic derived findings and explicitly shareable examples. Provide
 
 **Review evidence and rollback.** Independently reproduce the paired totals and adoption decision from the private ledger. Trace disputed grades to their source and verify the public report against the privacy boundary. Disable the treatment entry point and replay the baseline startup path. Dispose of the derived index and temporary run views independently of original evidence. Retain the protected replay inputs and scoring outputs under the maintainer's local retention settings.
 
-## Limits
+### Limits
 
 The result applies to this corpus, model, client and configuration. It measures access to existing records. It cannot alone establish the benefit of new capture hooks, a different snapshot format, a shorter closure procedure, another runtime or unseen questions.
 
-## Delivery closure
+### Delivery closure
 
 After the milestone 4 review, the lead runs doc-end, reconciles the affected documentation, obtains the doc-critic verdict and runs the completion check. A fresh final reviewer then checks the native maintainer path, all milestone verdicts, the recommendation and the documentation closure. Finalize the baseline only after approval.
 
-## Execution evidence
+### Execution evidence
 
 The frozen inputs at revision `e7af0d0` contain 109 search sources and twenty questions. Sixteen questions have documented answers and four test whether the agent recognizes an explicit evidence limit. Native transcript coverage is a purposive sample of five operator messages from one project session. Public project documentation provides the broader history. The private key, source manifest and rubric are bound by the SHA-256 digest `918782046b6035ded0d8c1c979d588e03005cb58316ab3f6f7c30ea2755ba1e5` of the freeze file.
 
