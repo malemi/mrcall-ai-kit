@@ -1,3 +1,15 @@
+## 2026-11-25 — Controller trial and migration verification
+
+A native
+trial on a Claude Code lead ran from 2026-11-15 until the operator stopped it on
+2026-11-22: the supervision recorded decisions and summarized state, but it
+neither reduced the lead's spend nor found the lead's errors on its own.
+
+Eleven CLI regressions and an actual authorized
+retirement in a downstream repository pass; the original false-link refusal is
+retained. No compatibility-policy, client-configuration or completion-binding change
+follows.
+
 ## 2026-11-15 — Supervision state before the controller repair
 
 Legacy Codex/Claude supervision and the debugger role are installed locally.

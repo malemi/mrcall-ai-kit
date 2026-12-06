@@ -1,0 +1,74 @@
+# Replaying the Claude Code recall experiment
+
+The experiment asks twenty historical questions twice, each in a fresh Claude Code session. Both conditions run the installed v9 startup workflow against the same frozen checkout. In the search condition a Claude skill can query a local SQLite FTS5 index after startup. The installer does not register this experimental skill.
+
+## Result at the frozen revision
+
+Both conditions answered **17 of 20 questions fully correctly**. Two questions improved with search, two regressed, and sixteen retained their score. The search condition introduced one unsupported claim about a runtime that had not reached the agent and one reliance on an obsolete enforcement limit. It corrected a baseline error about whether a trial's outcome was documented and supplied a previously omitted rationale. The adoption rule rejects enabling this search by default.
+
+| Measure | Baseline | With search |
+|---|---:|---:|
+| Decision correct | 15/16 | 15/16 |
+| Recorded rationale correct | 15/16 | 16/16 |
+| Applicable chronology correct | 16/16 | 15/16 |
+| Citation supported the answer component | 19/20 | 20/20 |
+| Correctly recognized insufficient evidence | 4/4 | 4/4 |
+| Median native question duration, excluding startup | 22.4 s | 23.2 s |
+| Question-stage tool calls, all questions | 105 | 117 |
+| Question-stage input tokens, including cache reads and creation | 2,684,164 | 3,308,561 |
+| Question-stage output tokens | 43,962 | 44,033 |
+
+Claude invoked the recall skill in 16 of 20 treatment sessions. Forty-eight shell tool calls contained recall commands, including calls with multiple queries. Input usage increased by 23.3%. These are cumulative client counters across model requests. The experiment did not measure context-window occupancy or incremental billing.
+
+The corpus contains 109 search sources at revision `e7af0d0`. Five historical operator messages come from one native session. Both conditions also have the same ordinary project documentation, Git history and native read tools. Three independent assessors each received both anonymized answers for a disjoint set of questions. One response named the recall tool, which could reveal its condition despite the hidden labels. This one run per question and condition establishes the local adoption outcome. Effects on unobserved episodes, clients and models remain open.
+
+## Where the six incomplete answers failed
+
+In five responses the relevant passage had reached the model and the answer omitted a required detail or contradicted the evidence. Both methods, for example, found the skill-selection rule but omitted where to resolve its supporting files. In one search response, the model found an old enforcement limit and missed its documented correction. All six responses had sufficient sources in the frozen corpus.
+
+Keep the baseline workflow for this configuration. The evidence supports testing whether checking each final claim against the retrieved passage improves synthesis. These questions provide no measured case of a decision lost before closure. A capture-hook experiment would need a sample that includes known lost episodes. The comparison also leaves the benefit of changing active-context or shortening doc-end unmeasured.
+
+## Private inputs
+
+Keep evaluation state outside every checkout in a directory owned by the operator with mode 0700. The native runner expects the following files.
+
+| Location under the private directory | Contents |
+|---|---|
+| `corpus/` | Standalone Git checkout at the evidence cutoff, with project documentation and vetted project history. Its reachable Git objects and symlinks are part of the exposure audit. |
+| `key/questions.json` | Ordered array of twenty objects with unique `id` and `question`. |
+| `key/answers.json` | Per-question answer, rationale, applicable correction or chronology, abstention status and source passage references. |
+| `key/manifest.json` | Object with `project`, full Git `revision` and `sources`. Each source has a relative `path`, `kind`, `sha256` and optional revision `timestamp`. |
+| `key/freeze.sha256` | Hashes of the sealed evaluation files, relative to the key directory. Include the rubric and source-selection record. |
+
+The allowed source kinds are `markdown` and `claude-jsonl`. Historical inputs are curated before freezing. Admit a native message only after confirming its project, session, date and shareability. Keep original message IDs, roles, timestamps and chronology. Raw account-wide transcripts, answer keys and outputs remain private. A replay on another machine requires its own authorized inputs or access to the retained private evaluation state.
+
+## Running the comparison
+
+Use Linux with Docker, Python, SQLite FTS5, an authenticated native Claude Code installation and the installed v9 harness. The runner records the Docker image ID, client binary hash, model and workflow hashes during preparation. For an exact replay, retain the original prepared image, runtime manifest, frozen inputs and treatment source digests. The measured bundle can be rebuilt from the frozen manifest. Initialize fresh run-output directories. Rebuilding an image or changing the client or model produces a new configuration.
+
+For a new preparation, supply each verified external link target to `prepare` with a separate `--metadata-only PATH` argument. For a replay using the retained image and configuration, skip `prepare` and start at `probe`. Set `state` to the private directory. Run from the kit repository. Check the source manifest digest against the independently sealed value before building. The masked external targets in this experiment represent verified file existence only. Their contents are unavailable to each session.
+
+```bash
+python3 tests/session_recall_native.py "$state" prepare "${metadata_args[@]}"
+python3 tests/session_recall_native.py "$state" probe
+python3 tests/session_recall_native.py "$state" baseline --jobs 4
+
+install -d -m 700 "$state/treatment"
+install -m 700 shared/scripts/session_recall.py "$state/treatment/recall"
+install -m 600 claude/skills/recall/SKILL.md "$state/treatment/SKILL.md"
+"$state/treatment/recall" --root "$state/corpus" \
+  --build-manifest "$state/key/manifest.json" --manifest-sha256 "$manifest_sha256"
+
+python3 tests/session_recall_native.py "$state" treatment --jobs 4
+python3 tests/session_recall_grading.py blind "$state"
+```
+
+Before scoring, verify forty distinct session IDs and successful startup checks, matching source digests, and native skill discovery only in the search condition. In an unscored treatment session, invoke the skill, open a returned passage and try an absent identifier. Test the file boundary and citation behavior with `python3 tests/test_session_recall_cli.py`. Each scored session chooses its own tools. The driver preserves completed answers on retry. Inspect any failed attempt before retrying it.
+
+Give the assessor `grading/blind.json`, the rubric, the key and the frozen sources. Withhold `grading/mapping.json`, the traces and identifying run paths until grades have been sealed. In `grading/grades.json` store one object per anonymous `token`, with boolean or null `decision`, `rationale`, `chronology`, `citation`, and `abstention` fields, boolean `unsupported` and `superseded` flags, and a specific `reason`. Null marks an inapplicable dimension. Credit a question only when every applicable dimension passes.
+
+```bash
+python3 tests/session_recall_grading.py summarize "$state"
+```
+
+The preregistered adoption rule requires twenty comparable pairs, successful isolation, at least three net additional fully correct answers, and zero newly introduced unsupported definitive answers or reliance on an obsolete decision. Consult each answer and its tool trace to diagnose a loss. The [execution plan](execution-plans/2026-12-06-session-recall.md) records the source coverage and review boundaries.

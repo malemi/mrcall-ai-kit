@@ -11,16 +11,17 @@ Scope: Volatile snapshot of current verified state, unresolved work, and immedia
 
 ## State now
 
+Project-history search remains experimental. The [native recall benchmark](session-recall.md)
+scores 17/20 with and without search. Two regressions and two gains leave the
+default workflow unchanged.
+
 The supervision controller and the debugger role are installed locally. Python
 observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
 and spend, records every kit message in an account ledger, and refuses results,
 sends and parks its records do not support; `supervision.md` states what it
 enforces and what a model judges. Deterministic suites through the real CLI, three
 local replays of recorded runs, passive native reads of Codex 0.169.0 sessions and
-a live probe of the Claude adapter on Claude Code 2.1.323 are verified. A native
-trial on a Claude Code lead ran from 2026-11-15 until the operator stopped it on
-2026-11-22: the supervision recorded decisions and summarized state, but it
-neither reduced the lead's spend nor found the lead's errors on its own. No
+a live probe of the Claude adapter on Claude Code 2.1.323 are verified. The native trial provides no evidence of lower lead spend or independent error detection. No
 supervision cron entry or supervisor session remains. Role-discipline and test-blocker judgment remain model instructions whose
 native compliance is unverified. Earlier state roots are readable and are not
 migrated. The role contract is in
@@ -46,10 +47,7 @@ when invoked; whole-lifecycle bypass and agent judgment are not authenticated.
 migration, preservation/rollback and releases. Migration compatibility reports are
 optional; measured native support is in `harness-runtime-support.md`. Migration
 staging now preserves relative sibling links and checks references back into the
-target against staged postimages. Eleven CLI regressions and an actual authorized
-retirement in a downstream repository pass; the original false-link refusal is
-retained. No compatibility-policy, client-configuration or completion-binding change
-follows.
+target against staged postimages. The migration plan retains the CLI and downstream verification evidence.
 
 Codex roles inherit the session model; Claude/OpenCode roles follow `/ai-budget`.
 Generated agents carry bounded mandate-completion and final-answer re-read rules.
