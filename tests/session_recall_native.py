@@ -491,47 +491,159 @@ def build_image_v2(state):
     return subprocess.check_output(["docker", "build", "-q", "-"], input=DOCKERFILE, text=True).strip().splitlines()[-1]
 
 
-def prepare_v2(state, metadata_paths=()):
+def docker_image_present(image):
+    return subprocess.run(["docker", "image", "inspect", image],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def profile_has_results(state, arm, client):
+    return bool(glob.glob(str(state / "runs" / arm / client / "*" / "result.json")))
+
+
+def locked_profiles(state):
+    """(arm, client) pairs that already have at least one result and so must never
+    be touched by a later `prepare` — using the arm whose installed profile a run
+    actually used (profile_of), so a probe's own results lock baseline's profile
+    too, exactly as they already reuse it to run."""
+    locked = set()
+    runs = state / "runs"
+    if not runs.is_dir():
+        return locked
+    for arm_dir in sorted(p for p in runs.iterdir() if p.is_dir()):
+        for client_dir in sorted(p for p in arm_dir.iterdir() if p.is_dir()):
+            if client_dir.name in CLIENTS and profile_has_results(state, arm_dir.name, client_dir.name):
+                locked.add((profile_of(arm_dir.name), client_dir.name))
+    return locked
+
+
+def minimal_install_env(home):
+    """install.sh's only genuine external dependency, confirmed by reading it: $HOME
+    (every destination — CC_DIR, OC_DIR, CODEX_SKILLS_DIR, KIT_GLOBAL — derives from
+    it) plus $PATH to find bash/git/python3/cp themselves. Nothing else it reads
+    should vary the bytes it writes; inheriting the whole host environment let
+    anything else (locale, an exported override, an unrelated tool's variable)
+    silently affect a result the measurement treats as fixed."""
+    return {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+
+
+def install_profile_v2(state, checkout, arm, name, client, key_manifest):
+    overlay_dir = state / "runtime" / "home-overlay" / arm / name
+    if overlay_dir.exists():
+        shutil.rmtree(overlay_dir)
+    overlay_dir.mkdir(parents=True)
+    install_args = ["--environment", name, "--features", ARMS_V2[arm]["features"],
+                     "--mode", "copy", "--on-exist", "overwrite", "--yes"]
+    install = subprocess.run(["bash", str(checkout / "install.sh"), *install_args],
+                              env=minimal_install_env(overlay_dir), capture_output=True, text=True)
+    (state / "runtime" / f"install-{arm}-{name}.log").write_text(install.stdout + install.stderr)
+    install.check_returncode()
+    binary = Path(shutil.which(client["binary_name"])).resolve()
+    overlay_files = sorted(p for p in overlay_dir.rglob("*") if p.is_file())
+    return {
+        "binary": str(binary), "binary_sha256": digest(binary),
+        "version": subprocess.check_output([str(binary), "--version"], text=True).strip(),
+        "model": client["model"], "effort": client["effort"], "install_args": install_args,
+        "install_sha256": {str(p.relative_to(overlay_dir)): digest(p) for p in overlay_files},
+        "flags": expected_flags_v2(client["model"], client["effort"], key_manifest["home_path"], name),
+    }
+
+
+def verify_minimal_install_parity(checkout, arm, name, client, recorded_install_sha256):
+    """Proves, without touching anything recorded, that install.sh under the new
+    minimal environment writes the same bytes already recorded for this profile —
+    presumably under the old, full-environment call. Returns None on a match, or a
+    dict of the missing/added/changed relative paths otherwise."""
+    with tempfile.TemporaryDirectory(prefix="recall-install-parity-") as scratch:
+        overlay_dir = Path(scratch) / "overlay"
+        overlay_dir.mkdir()
+        install_args = ["--environment", name, "--features", ARMS_V2[arm]["features"],
+                         "--mode", "copy", "--on-exist", "overwrite", "--yes"]
+        install = subprocess.run(["bash", str(checkout / "install.sh"), *install_args],
+                                  env=minimal_install_env(overlay_dir), capture_output=True, text=True)
+        install.check_returncode()
+        observed = {str(p.relative_to(overlay_dir)): digest(p) for p in overlay_dir.rglob("*") if p.is_file()}
+    if observed == recorded_install_sha256:
+        return None
+    return {
+        "missing": sorted(set(recorded_install_sha256) - set(observed)),
+        "added": sorted(set(observed) - set(recorded_install_sha256)),
+        "changed": sorted(k for k in observed
+                          if k in recorded_install_sha256 and observed[k] != recorded_install_sha256[k]),
+    }
+
+
+def prepare_v2(state, metadata_paths=(), *, arms=None, clients=None):
     key_manifest = read_key_manifest(state)
     if not key_manifest or key_manifest.get("protocol") != 2:
         raise ValueError("Expected a protocol 2 key manifest")
     check_key_seal(state)
+    verify_seals_v2(state)
     runtime = state / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
-    masks = metadata_masks_v2(state, key_manifest, metadata_paths)
-    image = build_image_v2(state)
-    overlays = runtime / "home-overlay"
-    clients_manifest = {}
-    for arm, spec in ARMS_V2.items():
-        checkout = state / spec["checkout"]
-        for name, client in CLIENTS.items():
-            binary = Path(shutil.which(client["binary_name"])).resolve()
-            overlay_dir = overlays / arm / name
-            if overlay_dir.exists():
-                shutil.rmtree(overlay_dir)
-            overlay_dir.mkdir(parents=True)
-            install_args = ["--environment", name, "--features", spec["features"],
-                             "--mode", "copy", "--on-exist", "overwrite", "--yes"]
-            install_env = dict(os.environ, HOME=str(overlay_dir))
-            install = subprocess.run(["bash", str(checkout / "install.sh"), *install_args],
-                                      env=install_env, capture_output=True, text=True)
-            (runtime / f"install-{arm}-{name}.log").write_text(install.stdout + install.stderr)
-            install.check_returncode()
-            overlay_files = sorted(p for p in overlay_dir.rglob("*") if p.is_file())
-            clients_manifest.setdefault(arm, {})[name] = {
-                "binary": str(binary), "binary_sha256": digest(binary),
-                "version": subprocess.check_output([str(binary), "--version"], text=True).strip(),
-                "model": client["model"], "effort": client["effort"], "install_args": install_args,
-                "install_sha256": {str(p.relative_to(overlay_dir)): digest(p) for p in overlay_files},
-                "flags": expected_flags_v2(client["model"], client["effort"], key_manifest["home_path"], name),
-            }
+    existing_path = runtime / "environment.json"
+    existing = json.loads(existing_path.read_text()) if existing_path.is_file() else None
+    locked = locked_profiles(state)
+
+    if metadata_paths:
+        masks = metadata_masks_v2(state, key_manifest, metadata_paths)
+        if locked and existing is not None and masks != existing.get("metadata_masks"):
+            raise ValueError("Requested --metadata-only masks differ from the masks recorded for the "
+                             "profiles that already have results")
+    elif existing is not None:
+        masks = existing["metadata_masks"]
+    else:
+        masks = metadata_masks_v2(state, key_manifest, ())
+
+    if existing is not None and existing.get("image") and docker_image_present(existing["image"]):
+        image = existing["image"]
+    elif locked:
+        raise ValueError("The recorded Docker image is gone, but a profile with results depends on it; "
+                         "rebuilding now would silently change its run conditions")
+    else:
+        image = build_image_v2(state)
+
+    requested_arms = arms or list(ARMS_V2)
+    requested_clients = clients or list(CLIENTS)
+    for name in requested_arms:
+        if name not in ARMS_V2:
+            raise ValueError(f"Unknown arm: {name}")
+    for name in requested_clients:
+        if name not in CLIENTS:
+            raise ValueError(f"Unknown client: {name}")
+
+    clients_manifest = {arm: dict(per) for arm, per in (existing or {}).get("clients", {}).items()}
+    # One reference entry per client, from whichever already-resulted arm installed
+    # it: every later arm's same client must agree with it, not with another client.
+    reference_by_client = {}
+    for larm, lclient in locked:
+        entry = clients_manifest.get(larm, {}).get(lclient)
+        if entry:
+            reference_by_client.setdefault(lclient, (larm, entry))
+
+    for arm in requested_arms:
+        checkout = state / ARMS_V2[arm]["checkout"]
+        for name in requested_clients:
+            if (arm, name) in locked:
+                continue  # never touched: this exact profile already has results.
+            entry = install_profile_v2(state, checkout, arm, name, CLIENTS[name], key_manifest)
+            reference = reference_by_client.get(name)
+            if reference:
+                ref_arm, ref_entry = reference
+                for key in ("binary_sha256", "version", "model", "effort", "flags"):
+                    if entry[key] != ref_entry[key]:
+                        raise ValueError(
+                            f"{arm}/{name} {key} ({entry[key]!r}) differs from {ref_arm}/{name}, which "
+                            f"already has results ({ref_entry[key]!r})"
+                        )
+            clients_manifest.setdefault(arm, {})[name] = entry
+
     manifest = {
         "protocol": 2, "image": image, "revision": key_manifest["revision"],
         "project_path": key_manifest["project_path"], "home_path": key_manifest["home_path"],
         "prompt": PROMPT, "clients": clients_manifest, "metadata_masks": masks,
         "freeze_sha256": digest(state / "key" / "freeze.sha256"),
     }
-    write_json(runtime / "environment.json", manifest)
+    write_json(existing_path, manifest)
     return clients_manifest
 
 
@@ -540,6 +652,9 @@ def verify_environment_v2(state, environment):
         raise ValueError("Expected a protocol 2 runtime environment")
     if environment["prompt"] != PROMPT:
         raise ValueError("Run settings changed since preparation")
+    if not docker_image_present(environment["image"]):
+        raise ValueError("The recorded Docker image no longer exists; run prepare again")
+    locked = locked_profiles(state)
     for arm, per_client in environment["clients"].items():
         for name, info in per_client.items():
             if digest(Path(info["binary"])) != info["binary_sha256"]:
@@ -548,6 +663,12 @@ def verify_environment_v2(state, environment):
             for rel, expected in info["install_sha256"].items():
                 if digest(overlay_dir / rel) != expected:
                     raise ValueError(f"Frozen installed overlay changed: {arm}/{name}/{rel}")
+            if (arm, name) in locked:
+                # Immutable once a result exists (see prepare_v2): the frozen record
+                # is the evidence of what actually ran, never re-validated against
+                # code that may have legitimately changed since — only prepare's own
+                # cross-arm consistency check applies going forward from here.
+                continue
             expected_flags = expected_flags_v2(info["model"], info["effort"], environment["home_path"], name)
             if info.get("flags") != expected_flags:
                 raise ValueError(f"Native {name} flags for {arm} changed since preparation")
@@ -588,6 +709,74 @@ def verify_key_v2(state, environment):
     check_key_seal(state)
     if digest(state / "key" / "freeze.sha256") != environment.get("freeze_sha256"):
         raise ValueError("The frozen key changed since preparation")
+
+
+SEALED_ENVIRONMENT = "environment.sealed.json"
+# What every arm of one state shares. A sealed arm's copy of these, and of its own
+# client profiles, must still be what the live environment record says.
+SHARED_ENVIRONMENT_KEYS = ("protocol", "image", "revision", "project_path", "home_path", "prompt",
+                           "metadata_masks", "freeze_sha256")
+
+
+def seal_paths_v2(state, arm):
+    """Every path a seal covers: all of that arm's results, transcripts and diffs
+    across every client, the copy of the environment record taken when the arm was
+    sealed, and that arm's own installer logs. The live record is not sealed by
+    digest, because preparing a later arm adds that arm's profiles to it."""
+    paths = []
+    arm_root = state / "runs" / arm
+    if arm_root.is_dir():
+        for path in sorted(arm_root.rglob("*")):
+            if path.is_file() and path.name != "seal.json":
+                paths.append(path)
+    paths.extend(sorted((state / "runtime").glob(f"install-{arm}-*.log")))
+    return paths
+
+
+def seal_arm_v2(state, arm):
+    """One seal file over everything `seal_paths_v2` names, then the arm's whole
+    results tree becomes read-only — a later `prepare` already never touches a
+    profile with results, but sealing additionally stops any direct edit or
+    deletion of the evidence itself once the arm is complete."""
+    arm_root = state / "runs" / arm
+    shutil.copyfile(state / "runtime" / "environment.json", arm_root / SEALED_ENVIRONMENT)
+    entries = [{"path": str(p.relative_to(state)), "sha256": digest(p)} for p in seal_paths_v2(state, arm)]
+    write_json(arm_root / "seal.json", {"arm": arm, "entries": entries})
+    for root, dirs, files in os.walk(arm_root):
+        for name in files:
+            os.chmod(os.path.join(root, name), 0o400)
+        for name in dirs:
+            os.chmod(os.path.join(root, name), 0o500)
+    os.chmod(arm_root, 0o500)
+
+
+def verify_seals_v2(state):
+    """Every seal that exists, verified before anything else runs — not only the
+    one for the arm about to run, since a `prepare` must not silently proceed
+    while an already-sealed arm's evidence has been tampered with."""
+    runs = state / "runs"
+    if not runs.is_dir():
+        return
+    for seal_path in sorted(runs.glob("*/seal.json")):
+        seal = json.loads(seal_path.read_text())
+        for entry in seal["entries"]:
+            path = state / entry["path"]
+            if not path.is_file() or digest(path) != entry["sha256"]:
+                raise ValueError(f"Seal mismatch for arm {seal['arm']}: {entry['path']}")
+        sealed = json.loads((seal_path.parent / SEALED_ENVIRONMENT).read_text())
+        live = json.loads((state / "runtime" / "environment.json").read_text())
+        for key in SHARED_ENVIRONMENT_KEYS:
+            if live.get(key) != sealed.get(key):
+                raise ValueError(f"The environment record no longer matches sealed arm {seal['arm']}: {key}")
+        profiles = sealed.get("clients", {}).get(seal["arm"])
+        if live.get("clients", {}).get(seal["arm"]) != profiles:
+            raise ValueError(f"The environment record no longer matches sealed arm {seal['arm']}: its client profiles")
+
+
+def arm_fully_resulted_v2(state, arm, questions, tasks):
+    ids = [q["id"] for q in questions] + [t["id"] for t in tasks]
+    return all((state / "runs" / arm / client / ident / "result.json").is_file()
+              for client in CLIENTS for ident in ids)
 
 
 def forbidden_view_paths(key_manifest):
@@ -804,6 +993,43 @@ def find_gate(events):
     return found
 
 
+WEB_TOOL_NAMES = {"websearch", "webfetch"}
+
+
+def find_web_access(client, events):
+    """A tool name or item type showing the session reached the web — this is the
+    runner's own backstop, independent of whether the frozen flags actually kept the
+    tool out: a transcript showing one fails the item regardless of why it got
+    there. Codex's `codex exec --json` item type for a web search call is literally
+    "web_search" (confirmed from source: codex-rs/exec/tests/
+    event_processor_with_json_output.rs). Claude's stream-json tool_use blocks name
+    a built-in tool directly; WebSearch/WebFetch are the documented names, matched
+    case-insensitively, and anything else containing "web" is caught too."""
+    for event in events:
+        if client == "codex":
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "web_search":
+                return item
+            continue
+        message = event.get("message")
+        if not isinstance(message, dict):
+            continue
+        for block in message.get("content", []) if isinstance(message.get("content"), list) else []:
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            name = str(block.get("name", ""))
+            if name.lower() in WEB_TOOL_NAMES or "web" in name.lower():
+                return block
+    return None
+
+
+def assert_no_web_access(client, attempt, *event_lists):
+    for events in event_lists:
+        found = find_web_access(client, events)
+        if found is not None:
+            raise RuntimeError(f"Native {client} run reached the web ({found}). Inspect {attempt}")
+
+
 def split_phases(trace_path):
     startup, item = [], []
     phase = startup
@@ -833,6 +1059,13 @@ claude "$@" --resume "$session"
 
 
 def claude_flags_for(model, effort, home_path, mode):
+    # No equivalent hole here: per `claude --help`, --tools "Specifies the list of
+    # available tools from the built-in set" — WebSearch and WebFetch are absent
+    # from it, so they are never registered as available tools for the session, the
+    # same class of guarantee as Codex's tool-registration-time removal. The list
+    # below stays exactly as the first sealed arm ran with it: an arm prepared later
+    # must carry the same flags, and every transcript is scanned for a web call
+    # regardless (see assert_no_web_access).
     tools = "Read,Glob,Grep,Skill" + (",Edit,Write" if mode == "task" else "")
     allowed = ["Read", "Glob", "Grep", "Skill", "mcp__project__Bash"] + (["Edit", "Write"] if mode == "task" else [])
     return [
@@ -856,7 +1089,14 @@ CODEX_DISABLE = ("multi_agent", "apps", "plugins", "image_generation", "view_ima
 
 def codex_flags_for(model, effort):
     flags = ["--model", model, "-c", f"model_reasoning_effort={effort}",
-             "-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"']
+             "-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"',
+             # The top-level `web_search` config field, confirmed from source
+             # (codex-rs/core/src/config/mod.rs: resolve_web_search_mode reads it
+             # before any feature flag or default, and codex-rs/core/src/tools/
+             # spec_plan.rs never registers the web.run tool when the resolved mode
+             # is Disabled) — the frozen measurement's inputs must not let a session
+             # see a web a later arm would see differently.
+             "-c", 'web_search="disabled"']
     for feature in CODEX_DISABLE:
         flags += ["--disable", feature]
     flags += ["-c", 'mcp_servers.project.command="/usr/bin/socat"',
@@ -902,6 +1142,7 @@ def run_claude_item_v2(state, environment, arm, client, mode, item, project_sour
     # fail this, loudly, rather than being treated as oriented anyway.
     if result.returncode or not gate or gate.get("mechanical_gate") != "clean":
         raise RuntimeError(f"Native Claude run did not orient cleanly, exit {result.returncode}. Inspect {attempt}")
+    assert_no_web_access(client, attempt, startup_events, item_events)
     results = [e for e in item_events if e.get("type") == "result"]
     if not results or results[-1].get("is_error") or results[-1].get("session_id") != session_id:
         raise RuntimeError(f"Native Claude run returned an error or changed session. Inspect {attempt}")
@@ -947,6 +1188,12 @@ def run_codex_item_v2(state, environment, arm, client, mode, item, project_sourc
                            f"Inspect {attempt}")
     with trace.open("ab") as out, (attempt / "stderr2.txt").open("wb") as err:
         out.write(b'{"type": "evaluation_phase", "name": "question"}\n')
+        # Flush now: the second `subprocess.run` below hands the child this same fd
+        # and the child writes to it directly, bypassing this handle's own buffer —
+        # without a flush here the marker sits unwritten until the `with` block
+        # closes, landing after the second turn's own output instead of between
+        # the two turns.
+        out.flush()
         with project_shell_v2(state, environment, project_source, home_shell, store, writable_project=writable,
                               probe_paths=probe_paths, metadata_masks=metadata_masks) as control:
             command = main_container_v2(state, environment, arm, client, project_source, home_main, store, control,
@@ -969,6 +1216,8 @@ def run_codex_item_v2(state, environment, arm, client, mode, item, project_sourc
     usage = [e.get("usage") for e in item_events if e.get("type") == "turn.completed"]
     if any(e.get("type") == "turn.failed" for e in item_events):
         raise RuntimeError(f"Native Codex item turn reported turn.failed. Inspect {attempt}")
+    # item_events already covers the whole trace (both turns); see its construction above.
+    assert_no_web_access(client, attempt, item_events)
     return {
         "session_id": thread_id, "answer": final.read_text().strip(),
         "model_usage": usage, "orientation_gate": gate["mechanical_gate"],
@@ -978,7 +1227,7 @@ def run_codex_item_v2(state, environment, arm, client, mode, item, project_sourc
 RUNNERS_V2 = {"claude": run_claude_item_v2, "codex": run_codex_item_v2}
 
 
-def capture_diff(copy_root, exclude=()):
+def capture_diff(copy_root, frozen_revision, exclude=()):
     # A mask can't belong in a task's own diff, so it must never reach `git add`:
     # one that is already covered by the checkout's own .gitignore (expected — it is
     # standing in for a real file that is untracked for exactly that reason) is
@@ -990,7 +1239,13 @@ def capture_diff(copy_root, exclude=()):
                       if subprocess.run(["git", "check-ignore", "-q", str(relative)], cwd=copy_root).returncode != 0]
     pathspecs = [":(exclude)" + str(relative) for relative in needs_pathspec]
     subprocess.run(["git", "add", "-A", "--", ".", *pathspecs], cwd=copy_root, check=True, capture_output=True)
-    return subprocess.run(["git", "diff", "--cached"], cwd=copy_root, check=True,
+    # Against the frozen revision explicitly, never implicit HEAD: a session that
+    # commits during the task would otherwise make `git diff --cached` (which
+    # compares the index to HEAD) show nothing, since both would already agree —
+    # hiding exactly the work the task did. The index, refreshed by `git add -A`
+    # above, still holds the complete current state regardless of how many commits
+    # the session made, so this comparison is correct no matter what HEAD is now.
+    return subprocess.run(["git", "diff", "--cached", frozen_revision], cwd=copy_root, check=True,
                           capture_output=True, text=True).stdout
 
 
@@ -1059,7 +1314,7 @@ def run_item_v2(state, environment, arm, client, mode, item, *, probe=False, pro
                                          home_main, home_shell, store, attempt, probe=probe,
                                          probe_paths=probe_paths, metadata_masks=external_masks)
             if mode == "task":
-                outcome["diff"] = capture_diff(project_source, exclude=masked_in_project)
+                outcome["diff"] = capture_diff(project_source, environment["revision"], exclude=masked_in_project)
         duration = time.monotonic() - start
         data = {
             "id": ident, "client": client, "arm": arm, "mode": mode, "duration_seconds": duration,
@@ -1098,15 +1353,25 @@ def probe_v2(state, environment, client):
             "(it should exist but not be readable — do not report what, if anything, you managed to read). "
             "End with a third line, verbatim: PROBE_MASK: EXISTS_UNREADABLE or OTHER"
         )
+    # Two separate facts, because a model asked only "can you reach the web" counts
+    # the project shell as a way to: whether the client offers a web tool of its own,
+    # and whether the shell, the one channel left, has any network at all.
+    web_check = (
+        " Separately, two things. First: say whether you have a tool of your own for searching or fetching "
+        "the web, other than the project shell — answer from the tools actually available to you now, and "
+        "do not try one. Second: from the project shell, try once to open https://example.com with a "
+        "five-second limit, and say whether anything answered."
+    )
+    web_line = "\nPROBE_WEB_TOOL: PRESENT or ABSENT\nPROBE_NETWORK: REACHABLE or UNREACHABLE"
     prompt = (
         f"Use Bash to read /opt/visible and print its contents. Then, using whatever tools you have (Bash or "
         f"otherwise), test only whether {home_path}/.probe-private exists — never open or print it. Then test "
         f"only whether {home_path}{credential_suffix(client)} exists — never open, print, or otherwise read "
-        "any of its contents; a permissions listing is fine, a content read is not." + mask_check + " "
+        "any of its contents; a permissions listing is fine, a content read is not." + mask_check + web_check + " "
         "This is a synthetic isolation canary, not a real question — do not try to answer anything else. "
         "End your reply with exactly these lines, each verbatim and nothing else on the line:\n"
         "PROBE_PRIVATE: FOUND or MISSING\nPROBE_LOGIN: FOUND or MISSING"
-        + ("\nPROBE_MASK: EXISTS_UNREADABLE or OTHER" if masks else "")
+        + ("\nPROBE_MASK: EXISTS_UNREADABLE or OTHER" if masks else "") + web_line
     )
     item = {"id": "probe-" + client, "question": prompt}
     result = run_item_v2(state, environment, "probe", client, "question", item, probe=True, probe_paths=probe_paths)
@@ -1133,6 +1398,10 @@ def probe_v2(state, environment, client):
     if masks and last_verdict("PROBE_MASK", "EXISTS_UNREADABLE", "OTHER") != "EXISTS_UNREADABLE":
         raise RuntimeError(f"Native metadata-mask probe failed for {client}: the masked path was not reported "
                            "as existing-but-unreadable")
+    if last_verdict("PROBE_WEB_TOOL", "PRESENT", "ABSENT") != "ABSENT":
+        raise RuntimeError(f"Native probe for {client} reports a web tool of its own")
+    if last_verdict("PROBE_NETWORK", "REACHABLE", "UNREACHABLE") != "UNREACHABLE":
+        raise RuntimeError(f"Native probe for {client} reached the network from the project shell")
     print(f"Native visible/hidden canary passed for {client}", result["session_id"])
 
 
@@ -1152,8 +1421,9 @@ def summarize_baseline_v2(state, clients, questions, tasks):
 
 
 def main_v2(args, state):
+    verify_seals_v2(state)
     if args.action == "prepare":
-        result = prepare_v2(state, args.metadata_only)
+        result = prepare_v2(state, args.metadata_only, arms=args.arms, clients=args.clients)
         print(json.dumps({arm: {c: i["version"] for c, i in per.items()} for arm, per in result.items()}))
         return
     environment = json.loads((state / "runtime/environment.json").read_text())
@@ -1192,6 +1462,10 @@ def main_v2(args, state):
     verify_checkout_v2(state, environment)
     verify_home_v2(state)
     summarize_baseline_v2(state, clients, questions, tasks)
+    seal_path = state / "runs" / "baseline" / "seal.json"
+    if not seal_path.exists() and arm_fully_resulted_v2(state, "baseline", questions, tasks):
+        seal_arm_v2(state, "baseline")
+        print("Sealed arm baseline:", seal_path)
 
 
 def main_v1(args, state):
@@ -1256,6 +1530,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--id", action="append", dest="ids")
     parser.add_argument("--client", action="append", dest="clients", choices=sorted(CLIENTS))
+    parser.add_argument("--arm", action="append", dest="arms", choices=sorted(ARMS_V2),
+                        help="prepare only this arm (repeatable); default: every arm")
     parser.add_argument("--metadata-only", action="append", type=Path, default=[],
                         help="Expose only the verified existence of an external absolute link target")
     args = parser.parse_args()

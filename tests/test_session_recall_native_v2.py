@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -125,9 +126,17 @@ class EnvironmentAndCheckoutVerification(unittest.TestCase):
                 "flags": runner.expected_flags_v2("m", "medium", "/home/evaluator", "claude"),
             }}},
         }
+        patcher = mock.patch.object(runner, "docker_image_present", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_verify_environment_accepts_the_matching_fixture(self):
         runner.verify_environment_v2(self.state, self.environment)  # must not raise
+
+    def test_verify_environment_rejects_a_gone_image(self):
+        with mock.patch.object(runner, "docker_image_present", return_value=False):
+            with self.assertRaises(ValueError):
+                runner.verify_environment_v2(self.state, self.environment)
 
     def test_verify_environment_rejects_wrong_protocol(self):
         bad = dict(self.environment, protocol=1)
@@ -156,6 +165,18 @@ class EnvironmentAndCheckoutVerification(unittest.TestCase):
         bad["clients"]["baseline"]["claude"]["flags"]["task"].append("--extra-flag")
         with self.assertRaises(ValueError):
             runner.verify_environment_v2(self.state, bad)
+
+    def test_a_locked_profiles_stale_flags_are_not_revalidated(self):
+        # Immutable once a result exists: a later, unrelated fix to the flag-
+        # building functions must not retroactively invalidate an already-resulted
+        # profile's frozen record. Only prepare's own cross-arm consistency check
+        # (not this one) applies going forward from a locked profile.
+        bad = json.loads(json.dumps(self.environment))
+        bad["clients"]["baseline"]["claude"]["flags"]["task"].append("--extra-flag")
+        result_dir = self.state / "runs/baseline/claude/item-1"
+        result_dir.mkdir(parents=True)
+        (result_dir / "result.json").write_text(json.dumps({"session_id": "x"}))
+        runner.verify_environment_v2(self.state, bad)  # must not raise
 
     def test_verify_environment_rejects_a_model_changed_without_its_flags(self):
         bad = json.loads(json.dumps(self.environment))
@@ -437,13 +458,35 @@ class DiffCapture(unittest.TestCase):
             (root / "existing.txt").write_text("before\n")
             subprocess.run(["git", "-C", str(root), "add", "existing.txt"], check=True)
             subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "fixture"], check=True)
+            frozen = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
             (root / "existing.txt").write_text("after\n")
             (root / "new.txt").write_text("brand new\n")
-            diff = runner.capture_diff(root)
+            diff = runner.capture_diff(root, frozen)
             self.assertIn("-before", diff)
             self.assertIn("+after", diff)
             self.assertIn("new.txt", diff)
             self.assertIn("+brand new", diff)
+
+    def test_survives_a_commit_made_during_the_task(self):
+        # A diff taken against the index (git diff --cached, no explicit revision)
+        # would show nothing once the session's own commit makes the index agree
+        # with the new HEAD. Against the frozen revision explicitly, the same
+        # change must still show.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "fixture@localhost"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "Fixture"], check=True)
+            (root / "existing.txt").write_text("before\n")
+            subprocess.run(["git", "-C", str(root), "add", "existing.txt"], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "fixture"], check=True)
+            frozen = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            (root / "new.txt").write_text("the session's own work\n")
+            subprocess.run(["git", "-C", str(root), "add", "new.txt"], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "session commit"], check=True)
+            diff = runner.capture_diff(root, frozen)
+            self.assertIn("new.txt", diff)
+            self.assertIn("+the session's own work", diff)
 
 
 class ItemIdValidation(unittest.TestCase):
@@ -634,9 +677,10 @@ class DiffExcludesMasks(unittest.TestCase):
             (root / "existing.txt").write_text("before\n")
             subprocess.run(["git", "-C", str(root), "add", "existing.txt"], check=True)
             subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "fixture"], check=True)
+            frozen = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
             (root / "task-output.txt").write_text("the task's own change\n")
             runner.write_mask_into(root, Path("docs/sessions/x.md"))
-            diff = runner.capture_diff(root, exclude=[Path("docs/sessions/x.md")])
+            diff = runner.capture_diff(root, frozen, exclude=[Path("docs/sessions/x.md")])
             self.assertIn("task-output.txt", diff)
             self.assertNotIn("sessions", diff)
 
@@ -654,9 +698,10 @@ class DiffExcludesMasks(unittest.TestCase):
             (root / "existing.txt").write_text("before\n")
             subprocess.run(["git", "-C", str(root), "add", "existing.txt", ".gitignore"], check=True)
             subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "fixture"], check=True)
+            frozen = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
             (root / "task-output.txt").write_text("the task's own change\n")
             runner.write_mask_into(root, Path("docs/sessions/x.md"))
-            diff = runner.capture_diff(root, exclude=[Path("docs/sessions/x.md")])
+            diff = runner.capture_diff(root, frozen, exclude=[Path("docs/sessions/x.md")])
             self.assertIn("task-output.txt", diff)
             self.assertNotIn("sessions", diff)
 
@@ -751,6 +796,321 @@ class ExpectedFlagsShape(unittest.TestCase):
         flags = runner.expected_flags_v2("gpt-6.2-astra", "medium", "/home/evaluator", "codex")
         self.assertEqual(set(flags), {"question", "task"})
         self.assertEqual(flags["question"], flags["task"])
+
+
+class CodexDisablesWebSearch(unittest.TestCase):
+    def test_the_top_level_web_search_field_is_disabled(self):
+        # The authoritative switch, confirmed from source
+        # (codex-rs/core/src/config/mod.rs resolve_web_search_mode reads
+        # config_toml.web_search before any feature flag or default; codex-rs/
+        # core/src/tools/spec_plan.rs never registers the web.run tool when the
+        # resolved mode is Disabled) — not a --disable feature flag, a distinct
+        # top-level TOML key.
+        flags = runner.codex_flags_for("gpt-6.2-astra", "medium")
+        self.assertIn('web_search="disabled"', flags)
+
+
+class ClaudeHasNoWebTools(unittest.TestCase):
+    def test_websearch_and_webfetch_are_outside_the_tools_allowlist(self):
+        for mode in ("question", "task"):
+            flags = runner.claude_flags_for("claude-opus-5-5", "medium", "/home/evaluator", mode)
+            tools = flags[flags.index("--tools") + 1]
+            self.assertNotIn("WebSearch", tools)
+            self.assertNotIn("WebFetch", tools)
+            allowed = flags[flags.index("--allowedTools") + 1:flags.index("--disallowedTools")]
+            self.assertNotIn("WebSearch", allowed)
+            self.assertNotIn("WebFetch", allowed)
+
+    def test_the_disallowed_list_is_the_one_the_first_sealed_arm_ran_with(self):
+        # A later arm must carry the flags of the arm it is compared with, so this
+        # list does not grow: the allowlist above is what keeps web tools out.
+        flags = runner.claude_flags_for("claude-opus-5-5", "medium", "/home/evaluator", "question")
+        disallowed = flags[flags.index("--disallowedTools") + 1:]
+        self.assertEqual(disallowed, ["Read(//home/evaluator/.claude/.credentials.json)"])
+
+
+class WebAccessDetection(unittest.TestCase):
+    def test_finds_a_codex_web_search_item(self):
+        events = [{"type": "item.completed", "item": {"id": "x", "type": "web_search", "query": "q"}}]
+        found = runner.find_web_access("codex", events)
+        self.assertIsNotNone(found)
+
+    def test_ignores_an_unrelated_codex_item(self):
+        events = [{"type": "item.completed", "item": {"id": "x", "type": "command_execution"}}]
+        self.assertIsNone(runner.find_web_access("codex", events))
+
+    def test_finds_a_claude_websearch_tool_use(self):
+        events = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "WebSearch", "input": {"query": "q"}},
+        ]}}]
+        self.assertIsNotNone(runner.find_web_access("claude", events))
+
+    def test_finds_a_claude_webfetch_tool_use_case_insensitively(self):
+        events = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "webfetch", "input": {}},
+        ]}}]
+        self.assertIsNotNone(runner.find_web_access("claude", events))
+
+    def test_ignores_an_unrelated_claude_tool_use(self):
+        events = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Read", "input": {}},
+        ]}}]
+        self.assertIsNone(runner.find_web_access("claude", events))
+
+    def test_assert_no_web_access_raises_across_multiple_event_lists(self):
+        clean = [{"type": "item.completed", "item": {"type": "command_execution"}}]
+        dirty = [{"type": "item.completed", "item": {"type": "web_search"}}]
+        with tempfile.TemporaryDirectory() as attempt:
+            with self.assertRaises(RuntimeError):
+                runner.assert_no_web_access("codex", Path(attempt), clean, dirty)
+
+    def test_assert_no_web_access_passes_when_nothing_matches(self):
+        clean = [{"type": "item.completed", "item": {"type": "command_execution"}}]
+        with tempfile.TemporaryDirectory() as attempt:
+            runner.assert_no_web_access("codex", Path(attempt), clean, clean)  # must not raise
+
+
+def sha256sum_lines(paths, root):
+    return "\n".join(f"{sha(p.read_bytes())}  {p.relative_to(root).as_posix()}" for p in paths) + "\n"
+
+
+class PrepareImmutability(unittest.TestCase):
+    """Deterministic coverage of prepare_v2's locking, image reuse, and
+    cross-arm consistency — using a tiny fixture install.sh (not the real
+    repository one) and fixture claude/codex binaries resolved first on PATH,
+    so no native client or Docker build is required."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        checkout = self.state / "checkout"
+        checkout.mkdir()
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run(["git", "-C", str(checkout), "config", "user.email", "fixture@localhost"], check=True)
+        subprocess.run(["git", "-C", str(checkout), "config", "user.name", "Fixture"], check=True)
+        install_sh = checkout / "install.sh"
+        install_sh.write_text(
+            "#!/bin/bash\nset -eu\nmkdir -p \"$HOME\"\necho \"installed: $*\" > \"$HOME/marker.txt\"\n"
+        )
+        install_sh.chmod(0o755)
+        subprocess.run(["git", "-C", str(checkout), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(checkout), "commit", "-q", "-m", "fixture"], check=True)
+        revision = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+
+        key = self.state / "key"
+        key.mkdir()
+        manifest = {"protocol": 2, "project": "fixture", "project_path": "/home/evaluator/work/kit",
+                    "home_path": "/home/evaluator", "revision": revision, "files": []}
+        (key / "manifest.json").write_text(json.dumps(manifest))
+        (key / "questions.json").write_text("[]")
+        (key / "tasks.json").write_text("[]")
+        (key / "freeze.sha256").write_text(sha256sum_lines(
+            [key / "manifest.json", key / "questions.json", key / "tasks.json"], key))
+
+        self.bins = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(self.bins, ignore_errors=True))
+        for name, text in (("claude", "claude-fixture-1"), ("codex", "codex-fixture-1")):
+            path = self.bins / name
+            path.write_text(f"#!/bin/sh\necho {text}\n")
+            path.chmod(0o755)
+        path_patcher = mock.patch.dict(os.environ, {"PATH": f"{self.bins}:{os.environ.get('PATH', '')}"})
+        path_patcher.start()
+        self.addCleanup(path_patcher.stop)
+        image_patcher = mock.patch.object(runner, "build_image_v2", return_value="fixture-image")
+        image_patcher.start()
+        self.addCleanup(image_patcher.stop)
+        present_patcher = mock.patch.object(runner, "docker_image_present", return_value=True)
+        present_patcher.start()
+        self.addCleanup(present_patcher.stop)
+
+    def result_for(self, arm, client, ident="item-1"):
+        directory = self.state / "runs" / arm / client / ident
+        directory.mkdir(parents=True)
+        (directory / "result.json").write_text(json.dumps({"session_id": f"{arm}-{client}-{ident}"}))
+
+    def test_a_fresh_state_installs_every_requested_profile(self):
+        environment = runner.prepare_v2(self.state)
+        self.assertEqual(set(environment["baseline"]), {"claude", "codex"})
+        overlay = self.state / "runtime/home-overlay/baseline/claude/marker.txt"
+        self.assertTrue(overlay.is_file())
+
+    def test_a_profile_with_results_is_never_reinstalled(self):
+        runner.prepare_v2(self.state)
+        overlay = self.state / "runtime/home-overlay/baseline/claude/marker.txt"
+        before = overlay.read_bytes()
+        self.result_for("baseline", "claude")
+        overlay.write_bytes(b"mutated by hand, must survive untouched\n")
+        runner.prepare_v2(self.state, clients=["claude"])
+        self.assertEqual(overlay.read_bytes(), b"mutated by hand, must survive untouched\n")
+
+    def test_scoping_to_one_client_leaves_the_other_alone(self):
+        runner.prepare_v2(self.state, clients=["claude"])
+        self.assertFalse((self.state / "runtime/home-overlay/baseline/codex").exists())
+        environment = json.loads((self.state / "runtime/environment.json").read_text())
+        self.assertEqual(set(environment["clients"]["baseline"]), {"claude"})
+
+    def test_a_second_prepare_reuses_the_recorded_image(self):
+        runner.prepare_v2(self.state)
+        with mock.patch.object(runner, "build_image_v2", side_effect=AssertionError("must not rebuild")):
+            runner.prepare_v2(self.state, clients=["claude"])  # must not raise
+
+    def test_refuses_to_rebuild_a_gone_image_once_a_profile_has_results(self):
+        runner.prepare_v2(self.state)
+        self.result_for("baseline", "claude")
+        with mock.patch.object(runner, "docker_image_present", return_value=False):
+            with self.assertRaises(ValueError):
+                runner.prepare_v2(self.state)
+
+    def test_a_locked_claude_profile_blocks_a_differing_binary_for_a_later_arm(self):
+        runner.ARMS_V2["treatment-fixture"] = {"checkout": "checkout", "features": "doc-harness"}
+        self.addCleanup(runner.ARMS_V2.pop, "treatment-fixture", None)
+        runner.prepare_v2(self.state)
+        self.result_for("baseline", "claude")
+        # A different claude binary, resolved first on PATH when the later arm installs.
+        other_bins = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(other_bins, ignore_errors=True))
+        other_claude = other_bins / "claude"
+        other_claude.write_text("#!/bin/sh\necho claude-fixture-2\n")
+        other_claude.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{other_bins}:{os.environ['PATH']}"}):
+            with self.assertRaises(ValueError):
+                runner.prepare_v2(self.state, arms=["treatment-fixture"])
+
+    def test_a_locked_profile_does_not_block_an_unrelated_clients_later_arm(self):
+        runner.ARMS_V2["treatment-fixture"] = {"checkout": "checkout", "features": "doc-harness"}
+        self.addCleanup(runner.ARMS_V2.pop, "treatment-fixture", None)
+        runner.prepare_v2(self.state)
+        self.result_for("baseline", "claude")
+        runner.prepare_v2(self.state, arms=["treatment-fixture"], clients=["codex"])  # must not raise
+        environment = json.loads((self.state / "runtime/environment.json").read_text())
+        self.assertIn("codex", environment["clients"]["treatment-fixture"])
+
+    def test_masks_differing_from_a_locked_profile_are_refused(self):
+        runner.prepare_v2(self.state)
+        self.result_for("baseline", "claude")
+        evidence = self.state / "evidence.txt"
+        evidence.write_text("external\n")
+        with self.assertRaises(ValueError):
+            runner.prepare_v2(self.state, metadata_paths=[evidence])
+
+    def test_requesting_an_unknown_arm_or_client_fails_loudly(self):
+        with self.assertRaises(ValueError):
+            runner.prepare_v2(self.state, arms=["no-such-arm"])
+        with self.assertRaises(ValueError):
+            runner.prepare_v2(self.state, clients=["no-such-client"])
+
+
+class SealArm(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        (self.state / "runtime").mkdir(parents=True)
+        (self.state / "runtime/environment.json").write_text(json.dumps({"protocol": 2}))
+        (self.state / "runtime/install-baseline-claude.log").write_text("log\n")
+        for client, ident in (("claude", "q1"), ("codex", "q1")):
+            directory = self.state / "runs/baseline" / client / ident
+            directory.mkdir(parents=True)
+            (directory / "result.json").write_text(json.dumps({"session_id": f"{client}-{ident}"}))
+            (directory / "trace.jsonl").write_text('{"type": "result"}\n')
+
+    def test_seal_covers_results_env_record_and_install_logs(self):
+        runner.seal_arm_v2(self.state, "baseline")
+        seal = json.loads((self.state / "runs/baseline/seal.json").read_text())
+        sealed = {entry["path"] for entry in seal["entries"]}
+        self.assertIn("runs/baseline/environment.sealed.json", sealed)
+        self.assertNotIn("runtime/environment.json", sealed)
+        self.assertIn("runtime/install-baseline-claude.log", sealed)
+        self.assertIn("runs/baseline/claude/q1/result.json", sealed)
+        self.assertIn("runs/baseline/codex/q1/trace.jsonl", sealed)
+
+    def test_sealed_tree_is_read_only(self):
+        runner.seal_arm_v2(self.state, "baseline")
+        target = self.state / "runs/baseline/claude/q1/result.json"
+        with self.assertRaises(PermissionError):
+            target.write_text("tampered")
+
+    def test_verify_seals_passes_right_after_sealing(self):
+        runner.seal_arm_v2(self.state, "baseline")
+        runner.verify_seals_v2(self.state)  # must not raise
+
+    def test_verify_seals_detects_a_mismatch(self):
+        runner.seal_arm_v2(self.state, "baseline")
+        target = self.state / "runs/baseline/claude/q1/result.json"
+        os.chmod(target, 0o600)
+        target.write_text(json.dumps({"session_id": "tampered"}))
+        with self.assertRaises(ValueError):
+            runner.verify_seals_v2(self.state)
+
+    def test_a_later_arm_added_to_the_record_does_not_break_the_seal(self):
+        runner.seal_arm_v2(self.state, "baseline")
+        record = self.state / "runtime/environment.json"
+        live = json.loads(record.read_text())
+        live.setdefault("clients", {})["treatment"] = {"claude": {"model": "m"}}
+        record.write_text(json.dumps(live))
+        runner.verify_seals_v2(self.state)  # must not raise
+
+    def test_a_changed_shared_condition_breaks_the_seal(self):
+        runner.seal_arm_v2(self.state, "baseline")
+        record = self.state / "runtime/environment.json"
+        live = json.loads(record.read_text())
+        live["image"] = "sha256:another"
+        record.write_text(json.dumps(live))
+        with self.assertRaises(ValueError):
+            runner.verify_seals_v2(self.state)
+
+    def test_a_changed_profile_of_the_sealed_arm_breaks_the_seal(self):
+        record = self.state / "runtime/environment.json"
+        record.write_text(json.dumps({"protocol": 2, "clients": {"baseline": {"claude": {"model": "m"}}}}))
+        runner.seal_arm_v2(self.state, "baseline")
+        record.write_text(json.dumps({"protocol": 2, "clients": {"baseline": {"claude": {"model": "other"}}}}))
+        with self.assertRaises(ValueError):
+            runner.verify_seals_v2(self.state)
+
+    def test_arm_fully_resulted_requires_every_client_and_item(self):
+        questions = [{"id": "q1"}]
+        self.assertTrue(runner.arm_fully_resulted_v2(self.state, "baseline", questions, []))
+        self.assertFalse(runner.arm_fully_resulted_v2(self.state, "baseline", [{"id": "q2"}], []))
+
+
+class MinimalInstallEnvironment(unittest.TestCase):
+    def test_carries_only_home_and_path(self):
+        env = runner.minimal_install_env(Path("/home/evaluator"))
+        self.assertEqual(set(env), {"HOME", "PATH"})
+        self.assertEqual(env["HOME"], "/home/evaluator")
+
+    def test_parity_check_passes_against_a_matching_fixture(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            checkout = Path(scratch) / "checkout"
+            checkout.mkdir()
+            install_sh = checkout / "install.sh"
+            install_sh.write_text("#!/bin/bash\nset -eu\nmkdir -p \"$HOME\"\necho fixed > \"$HOME/marker.txt\"\n")
+            install_sh.chmod(0o755)
+            with mock.patch.dict(runner.ARMS_V2, {"fixture-arm": {"checkout": "checkout", "features": "x"}}):
+                recorded = runner.install_profile_v2(
+                    Path(scratch), checkout, "fixture-arm", "claude",
+                    {"model": "m", "effort": "medium", "binary_name": "true"},
+                    {"home_path": "/home/evaluator"})
+                diff = runner.verify_minimal_install_parity(
+                    checkout, "fixture-arm", "claude",
+                    {"model": "m", "effort": "medium", "binary_name": "true"},
+                    recorded["install_sha256"])
+            self.assertIsNone(diff)
+
+    def test_parity_check_reports_a_real_difference(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            checkout = Path(scratch) / "checkout"
+            checkout.mkdir()
+            install_sh = checkout / "install.sh"
+            install_sh.write_text("#!/bin/bash\nset -eu\nmkdir -p \"$HOME\"\necho fixed > \"$HOME/marker.txt\"\n")
+            install_sh.chmod(0o755)
+            with mock.patch.dict(runner.ARMS_V2, {"fixture-arm": {"checkout": "checkout", "features": "x"}}):
+                diff = runner.verify_minimal_install_parity(
+                    checkout, "fixture-arm", "claude",
+                    {"model": "m", "effort": "medium", "binary_name": "true"},
+                    {"marker.txt": "0" * 64})
+            self.assertEqual(diff["changed"], ["marker.txt"])
 
 
 if __name__ == "__main__":
