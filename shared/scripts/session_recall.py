@@ -368,13 +368,17 @@ def cmd_reconcile(args, importer, mpaths, mstore):
     root = _resolve_project(args, mpaths)
     conn = mstore.open_project_db(root)
     try:
-        destination = None if args.nothing else args.to
+        # Vocabulary (design contract section 1): `--nothing` records the state `nothing-durable`
+        # with no destination; `--to PATH` records `reconciled` with that destination. The two
+        # used to collapse into the same hardcoded 'reconciled' state regardless of `--nothing`,
+        # which lost the distinction `recall status`'s own counts-by-state depend on.
+        state, destination = ("nothing-durable", None) if args.nothing else ("reconciled", args.to)
         for ref in args.refs:
             row = conn.execute("SELECT 1 FROM messages WHERE reference=? AND origin='operator'", (ref,)).fetchone()
             if not row:
                 raise ValueError(f"{ref} is not an operator message of this project")
-            conn.execute("UPDATE messages SET state='reconciled', reconciled_to=? WHERE reference=?",
-                        (destination, ref))
+            conn.execute("UPDATE messages SET state=?, reconciled_to=? WHERE reference=?",
+                        (state, destination, ref))
         conn.commit()
         print(f"Reconciled {len(args.refs)} message(s).")
     finally:
@@ -394,16 +398,25 @@ def cmd_status(args, importer, mpaths, mstore):
             "SELECT client, path, kind, detail FROM findings")]
         compactions = [dict(row) for row in conn.execute(
             "SELECT client, session_id, at, model, pre_tokens, post_tokens FROM compactions ORDER BY at")]
+        # D13 (native, round 2): the only record, on OpenCode, that an after-compaction text was
+        # ever delivered at all (the client itself stores the `context` hook's own text nowhere;
+        # docs/memory.md, "After a compaction").
+        after_compaction_deliveries = {}
+        for row in conn.execute(
+                "SELECT client, count(*) AS n FROM after_compaction_deliveries GROUP BY client"):
+            after_compaction_deliveries[row["client"]] = row["n"]
         db_path = mpaths.project_db_path(root)
         try:
             activation = register.state()
         except Exception as exc:
             activation = {"error": str(exc)}
         result = {"store": str(db_path), "size_bytes": db_path.stat().st_size if db_path.exists() else 0,
-                  "counts": counts, "findings": findings, "compactions": compactions, "activation": activation}
+                  "counts": counts, "findings": findings, "compactions": compactions,
+                  "after_compaction_deliveries": after_compaction_deliveries, "activation": activation}
         print(json.dumps(result, indent=2) if args.json else
               f"Store: {result['store']} ({result['size_bytes']} bytes)\nCounts: {counts}\n"
-              f"Findings: {len(findings)}\nCompactions recorded: {len(compactions)}\nActivation: {activation}")
+              f"Findings: {len(findings)}\nCompactions recorded: {len(compactions)}\n"
+              f"After-compaction deliveries: {after_compaction_deliveries}\nActivation: {activation}")
     finally:
         conn.close()
         catalog.close()
@@ -484,6 +497,7 @@ def _do_hook(client, event, payload, importer, mpaths, slices):
         text = slices.after_compaction_slice(root, client, session_id)
         if text:
             print(text)
+            slices.record_after_compaction_delivery(root, client, session_id, text)
     elif event == "PreCompact" and client == "claude":
         print("<mrcall-kit-memory kind=\"after-compaction\">The session's own operator messages and latest "
               "checkpoint are restored after this compaction; summarize accordingly.</mrcall-kit-memory>")
@@ -545,6 +559,13 @@ def run_hook_entry(raw_args, importer, mpaths, mstore):
 # Startup reads what the store already holds; it does not wait on a fresh import of the client
 # stores, only on a best-effort top-up bounded far below the second doc-check's startup budget.
 STARTUP_REFRESH_BUDGET = 0.3
+# D12 (native, round 2): the after-compaction text is built from what the store already holds,
+# and a message typed in the very turn that compacts can still be waiting for its own first
+# import (a mid-turn automatic compaction fires before that turn's own turn-end import call, on
+# every client this call can reach directly). This self-import is bounded the same way a hook
+# entry already is, and its own failure never blocks the slice: an incomplete import still
+# answers from whatever the store already has, exactly as `_refresh` does for the startup slice.
+AFTER_COMPACTION_IMPORT_BUDGET = 1.0
 
 
 def cmd_slice(args, importer, mpaths, mstore):
@@ -561,7 +582,15 @@ def cmd_slice(args, importer, mpaths, mstore):
         print(json.dumps(result) if result else "null")
     else:
         root = _resolve_project(args, mpaths)
-        print(slices.after_compaction_slice(root, args.client, args.session) or "")
+        if args.client and args.session:
+            try:
+                importer.import_session(root, args.client, args.session, budget=AFTER_COMPACTION_IMPORT_BUDGET)
+            except Exception as exc:
+                sys.stderr.write(f"recall: import before after-compaction slice did not complete: {exc}\n")
+        text = slices.after_compaction_slice(root, args.client, args.session) or ""
+        if text and args.client and args.session:
+            slices.record_after_compaction_delivery(root, args.client, args.session, text)
+        print(text)
 
 
 def recall_main(argv):

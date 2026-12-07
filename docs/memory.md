@@ -128,8 +128,8 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 | `recall show REF` | One message with its turn, by a reference a search result gave. |
 | `recall open` | This project's open operator messages — not yet reflected in a document. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable. Refuses a reference that is not an operator message of this project. |
-| `recall status` | Store path and size, counts by client/origin/state, time of the last import, findings, each client's registration state, and each client's own retention of session files (read from the client's settings, never changed). |
-| `recall import [--rebuild]` | Brings the store up to date; first use creates it. |
+| `recall status` | Store path and size, counts by client/origin/state, time of the last import, findings, after-compaction deliveries by client, each client's registration state, and each client's own retention of session files (read from the client's settings, never changed). |
+| `recall import [--rebuild]` | Brings the store up to date; first use creates it. The first, untimed run against a whole machine's history reports progress on standard error, one line per client it has anything to do for and one every 200 newly scanned files; a client with nothing new to scan stays silent, and no other command (a hook, the bounded top-up every reading command runs, or the startup text) ever prints this. |
 | `recall forget` | Removes this project's store, after confirmation (`--yes`). |
 | `recall on [CLIENT...]` / `recall off [CLIENT...]` | Activation, described above. |
 
@@ -179,6 +179,16 @@ produced it in: a `run`/headless session's message that happens to equal an
 unsent TUI draft elsewhere in the history is coincidence, never promoted to
 `operator`, and stays `unknown`.
 
+An instruction/environment dump and a skill body never reach OpenCode's own
+origin check at all: the client keeps each as a `system`- or `skill`-typed
+`session_message` row, never a `user` one, and the reader's own loop
+(`shared/memory/opencode.py`) builds a candidate message only from a `user`
+row — three of the plan's six injected classes cannot threaten origin there
+in the first place, a stated difference from Claude and Codex, not an
+invented shape. A task notification is equally moot there: a subagent's own
+task lives only in its own, non-root session, which `discover_session_files`
+never yields at all.
+
 The ledger check only ever has something to consult for a message that
 carries the identifier supervision's own ledger would have recorded it
 under: a Claude peer message's `origin.msg_id`, or a Codex rollout item's own
@@ -224,11 +234,17 @@ is never persisted to any stored message — the one path, of the three the
 probe found, that satisfies both "no extra turn is spent" and "never stored
 as a new operator message" at once (measured-support table above). Because
 OpenCode itself never stores this text anywhere, the client's own record
-cannot show that it was delivered; the plugin's own debug log and the
-store's record of the `recall slice after-compaction` call that produced it
-are the only evidence — a stated limit, not something this milestone works
-around. The checkpoint itself — the hand-off a session writes as its
-context grows — is M3; M2 delivers only the transport that would carry it.
+cannot show that it was delivered; the store's own `after_compaction_
+deliveries` table — one row per delivery, holding its time, byte count and,
+where a compaction record for that session already exists by then, the
+compaction it answers — and the plugin's own debug log are the only
+evidence on this client, shown by `recall status` — a stated limit, not
+something this milestone works around. Every delivery, on every client,
+writes this same row; Claude Code's and Codex's own hook payloads give the
+client's record a second, independent confirmation this table does not
+need to carry alone. The checkpoint itself — the hand-off a session writes
+as its context grows — is M3; M2 delivers only the transport that would
+carry it.
 
 ## Measured support
 
@@ -245,6 +261,7 @@ means read in that version's source rather than exercised in a run.
 | Prompt history completeness | Observed: written by the interactive terminal only, and drops a prompt identical to the one before it — not complete even for terminal use | Observed: written by the TUI only, not by `exec`, a resumed `exec`, or a raw app-server client | Observed: written by the full TUI only, holds at most 50 entries with no session/time/directory, cleared at the next TUI start if in the old (v1) record shape |
 | Origin marking in the client's own record | Observed: a typed prompt is marked `origin.kind: human`; a headless prompt is marked `promptSource: sdk` | Observed: typed and API-submitted messages share one `content_item_kinds: ["user.text"]` marking with several injected classes (supervision envelopes, the model's question-tool replies, `exec` prompts) — origin there needs the prompt-history match, not the mark alone | Observed: a command expansion and a `run` prompt reach the plugin's own `prompt` hook with the identical shape as a typed one, so the plugin itself cannot tell them apart. Two reader-side facts the database itself carries can: an installed command's on-disk `$ARGUMENTS` template matched against the message text, and `session_v2.time_viewed` (set only once OpenCode's full terminal client has displayed the session, never for `run`/`mini`/ACP/`serve`) |
 | Old session files | Observed: deleted after 30 days by default (9 of 11 of this project's old sessions already gone) | Observed: compressed to `.jsonl.zst` after 7 days when the feature is enabled; nothing deletes a rollout outright | No deletion observed |
+| The plan's six injected classes reaching a candidate operator message (verification 4) | All six: an instruction/environment dump and a skill body carry `isMeta`; a task notification and a cross-session message carry an `origin.kind` other than `human`; a raw supervision marker is caught by rule 1's own text check regardless of any mark | All six reach a `response_item`, but a subagent's task notification is marked `user.text` the same as a typed message (stated limit: it falls to rule 4's `unknown`, never `operator`); the rest (instruction/environment dump, skill body) carry a distinguishing `content_item_kinds` entry; supervision delivers both a cross-session reply and a scheduler event as a plain marker-prefixed prompt, caught by rule 1 | Three (instruction dump, environment context, skill body) never reach a candidate message at all: the client keeps each as a `system`/`skill`-typed row, and the reader builds a message only from a `user`-typed one. The other three (task notification, cross-session message, supervision envelope) have no shape to fixture: no supervision transport reads an OpenCode session, and a subagent's own task lives only in its own, non-root session |
 
 A capability a client cannot support is recorded as unsupported for that
 client here; it is never replaced by an instruction and reported as

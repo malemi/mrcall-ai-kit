@@ -14,12 +14,21 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 from . import store, paths, origin, match
 from .reader import ReaderError
 
 CLIENT_MODULES = {'claude': 'claude_reader', 'codex': 'codex_reader', 'opencode': 'opencode'}
+
+# The first, untimed import of a whole machine's history (design contract section 3, "Speed":
+# "shows progress") reports one line per client here and one every this many newly scanned
+# files; a reading command or a hook always passes its own `budget_seconds` (10s, the 0.3s
+# startup top-up, or the hook's own 1s), so this only ever fires for a bare `recall import` /
+# `--rebuild` run, never a hook entry (whose stdout a client reads literally) and never the
+# startup text (`doc-check.py --startup` reads `recall slice startup`'s own stdout, not stderr).
+PROGRESS_STEP = 200
 
 
 def _reader(client):
@@ -221,7 +230,32 @@ def _insert_operator_message(project_db, client, session_id, msg_id, turn_id, at
                                 reference, state, incomplete)
 
 
-def _import_entry(reader, client, project_db, catalog, root, entry, history_by_session, history_loose, rebuild):
+def _change_signature(reader, entry, env):
+    """`(token_a, token_b)`: changing means "this session gained something new to read".
+
+    The file's own `(inode, size)` for a reader with one physical file per session (Claude,
+    Codex). OpenCode's sessions all share one database the client writes to through its own
+    `-wal` file while it runs: the main `opencode.db` file can keep one constant inode and size
+    for a whole live session (observed: it stayed 4,096 bytes through an entire session), so
+    comparing the file's own metadata never notices a session's later turns at all (gap D11). A
+    reader that exposes `session_signature(entry, env)` — a cheap, per-session read straight from
+    the database itself (row count and newest row's own time), the same read-only way
+    `read_session` already reads live data — is asked for that signal instead; a failure there
+    (the database vanished between discovery and this call) falls back to the file's own
+    `(inode, size)` rather than raising.
+    """
+    if hasattr(reader, 'session_signature'):
+        try:
+            signature = reader.session_signature(entry, env)
+        except Exception:
+            signature = None
+        if signature is not None:
+            return signature
+    return _stat(entry.path)
+
+
+def _import_entry(reader, client, project_db, catalog, root, entry, history_by_session, history_loose, rebuild,
+                  env=None):
     """Read and store one session file's own gain. Returns a stats-increment dict, or `None` for
     an unreadable/vanished path (already recorded as a finding) or a file this run skips because
     it has not changed."""
@@ -229,8 +263,9 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
     if inode is None:
         store.record_finding(catalog, client, entry.path, 'unreadable', 'vanished before read', time.time())
         return {'files_unreadable': 1}
+    token_a, token_b = _change_signature(reader, entry, env)
     previous = None if rebuild else store.get_file_state(catalog, client, entry.path, entry.session_id, root)
-    if previous and previous.get('inode') == inode and previous.get('size') == size and previous.get('status') in ('complete', 'unrelated'):
+    if previous and previous.get('inode') == token_a and previous.get('size') == token_b and previous.get('status') in ('complete', 'unrelated'):
         return {'files_skipped': 1}
     cursor = previous.get('cursor') if previous else None
     cursor = json.loads(cursor) if isinstance(cursor, str) else None
@@ -326,7 +361,7 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
                 if store.insert_compaction(project_db, client, session_id, compaction):
                     stats['compactions_added'] += 1
         project_db.commit()
-    store.put_file_state(catalog, client, entry.path, root, 'session', session_id, inode, size,
+    store.put_file_state(catalog, client, entry.path, root, 'session', session_id, token_a, token_b,
                          result.cursor, 'complete' if belongs else 'unrelated', time.time(), working_dir)
     catalog.commit()
     return stats
@@ -421,6 +456,10 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
     stats = {}
     timed_out = False
     deadline = (start + budget_seconds) if budget_seconds is not None else None
+    # See PROGRESS_STEP above: only the untimed path (a bare `recall import`, or `--rebuild`)
+    # ever reports progress, and only for a client that actually has new files to scan — a
+    # no-op re-import of an already-seen machine stays silent.
+    show_progress = budget_seconds is None
     try:
         for client in (clients or CLIENT_MODULES):
             if deadline is not None and time.monotonic() > deadline:
@@ -431,6 +470,8 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
             totals = {'messages_added': 0, 'turns_added': 0, 'compactions_added': 0,
                      'files_scanned': 0, 'files_skipped': 0, 'files_unreadable': 0}
             discovered_ids = set()
+            client_scanned = 0
+            client_started = False
             try:
                 file_iter = reader.discover_session_files(env, deadline=deadline)
             except TypeError:
@@ -447,15 +488,27 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
                     totals['files_unreadable'] += 1
                     continue
                 increment = _import_entry(reader, client, project_db, catalog, root, entry,
-                                          history_by_session, history_loose, rebuild)
+                                          history_by_session, history_loose, rebuild, env=env)
                 if increment:
                     _merge(totals, increment)
+                    if show_progress and increment.get('files_scanned'):
+                        if not client_started:
+                            sys.stderr.write(f'recall import: {client}: scanning...\n')
+                            sys.stderr.flush()
+                            client_started = True
+                        client_scanned += increment['files_scanned']
+                        if client_scanned % PROGRESS_STEP == 0:
+                            sys.stderr.write(f'recall import: {client}: {client_scanned} files scanned\n')
+                            sys.stderr.flush()
             if not timed_out:
                 increment = _history_only_sessions(reader, client, project_db, catalog, root,
                                                    history_by_session, discovered_ids, deadline=deadline)
                 _merge(totals, increment)
                 if deadline is not None and time.monotonic() > deadline:
                     timed_out = True
+            if show_progress and client_started:
+                sys.stderr.write(f'recall import: {client}: done, {client_scanned} file(s) scanned\n')
+                sys.stderr.flush()
             if timed_out:
                 break
             stats[client] = totals
@@ -503,7 +556,7 @@ def import_session(root, client, session_id, path=None, env=None, budget=None):
         from .reader import session_file
         entry = session_file(path, client, session_id)
         increment = _import_entry(reader, client, project_db, catalog, root, entry,
-                                  history_by_session, history_loose, rebuild=False) or {}
+                                  history_by_session, history_loose, rebuild=False, env=env) or {}
         return {client: increment}
     finally:
         project_db.close()

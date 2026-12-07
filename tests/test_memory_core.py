@@ -1077,5 +1077,715 @@ class BareOperatorQueryTests(unittest.TestCase):
         self.assertIn('FXBAREOP', result.stdout)
 
 
+class VerificationFourFixtureMatrixClaudeTests(unittest.TestCase):
+    """Verification 4's fixture matrix for Claude Code: one fixture per injected class the plan
+    names (instruction dump, environment context, skill body, task notification, cross-session
+    message, supervision envelope) and one per envelope kind memory itself writes. None is
+    stored as the operator's."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxmatrix').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxmatrix/smatrix.jsonl'
+
+    def test_no_injected_class_or_envelope_kind_is_ever_stored_as_operator(self):
+        cwd = str(self.repo)
+        records = []
+        counter = [0]
+
+        def human(uid, text, meta=False, origin_kind='human', msg_id=None, body=None):
+            counter[0] += 1
+            record = {'type': 'user', 'uuid': uid, 'sessionId': 'smatrix',
+                      'timestamp': f'2026-02-01T00:{counter[0]:02d}:00Z', 'cwd': cwd,
+                      'origin': {'kind': origin_kind}}
+            if msg_id:
+                record['origin']['msg_id'] = msg_id
+            if body:
+                record['origin']['body'] = body
+            if meta:
+                record['isMeta'] = True
+            else:
+                record['entrypoint'] = 'cli'
+                record['promptSource'] = 'typed'
+                record['turnOrigin'] = True
+                record['turnPosition'] = {'turnIndex': counter[0]}
+            record['message'] = {'role': 'user', 'content': text}
+            return record
+
+        # 1-3: the classes Claude marks `isMeta` (probe evidence, memory-probes-20261207/claude/
+        # NOTES.txt: "Skill bodies are isMeta"; an instruction/environment dump shares the mark).
+        records.append(human('inst-1', 'FXM-INSTRUCTION-DUMP tool definitions follow', meta=True))
+        records.append(human('env-1', 'FXM-ENVIRONMENT-CONTEXT working-directory variables follow', meta=True))
+        records.append(human('skill-1', 'FXM-SKILL-BODY skill instructions follow', meta=True))
+        # 4: a task notification -- an origin kind that is neither "human" nor "peer"
+        # (session_scan.py's `_message`: any kind other than "human" is inter-agent).
+        records.append(human('task-1', 'FXM-TASK-NOTIFICATION the subagent finished', origin_kind='task'))
+        # 5: a cross-session message -- a peer message; the client wraps it in its own words, and
+        # the registry keeps the sender's own unwrapped body (session_scan.py's `_message`),
+        # unknown to the supervision ledger here (no ledger file exists in this fixture).
+        records.append(human('peer-1', '<cross-session-message from-name="x">FXM-PEER-BODY</cross-session-message>',
+                              origin_kind='peer', msg_id='evt-fxm-unknown-1', body='FXM-PEER-BODY'))
+        # 6: a raw supervision marker, delivered as if typed (shared/supervision/scheduler.py and
+        # control.py write a notice this way, with no wrapping tag at all).
+        records.append(human('sup-1', 'AI_KIT_SUPERVISION_NOTICE {"event_id": "fxm-notice-1"}'))
+        # 7-11: the five envelope kinds memory itself writes (origin.ENVELOPE_KINDS), delivered as
+        # if typed -- the checkpoint request and the closure-run launch prompt really are; the
+        # rest are fixtured the same conservative way since rule 1 depends only on the text, never
+        # on how the record reached the session.
+        for kind in origin.ENVELOPE_KINDS:
+            records.append(human(f'env-kind-{kind}',
+                                 f'<mrcall-kit-memory kind="{kind}">\nFXM-{kind}\n</mrcall-kit-memory>'))
+
+        with open(self.session_path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        rows = {row['msg_id']: dict(row) for row in conn.execute(
+            "SELECT msg_id, origin FROM messages WHERE client='claude' AND session_id='smatrix'")}
+        conn.close()
+
+        for msg_id, row in rows.items():
+            self.assertNotEqual(row['origin'], 'operator', f"{msg_id} must never be stored as the operator's")
+
+        self.assertEqual(rows['inst-1']['origin'], 'client')
+        self.assertEqual(rows['env-1']['origin'], 'client')
+        self.assertEqual(rows['skill-1']['origin'], 'client')
+        self.assertEqual(rows['task-1']['origin'], 'inter-agent')
+        self.assertEqual(rows['peer-1']['origin'], 'inter-agent')
+        self.assertEqual(rows['sup-1']['origin'], 'kit')
+        for kind in origin.ENVELOPE_KINDS:
+            self.assertEqual(rows[f'env-kind-{kind}']['origin'], 'kit', kind)
+
+
+class VerificationFourFixtureMatrixCodexTests(unittest.TestCase):
+    """Verification 4's fixture matrix for Codex. None is stored as the operator's; the task
+    notification class is a stated Codex limit (design contract 7a, docs/memory.md "Measured
+    support": a subagent's task is marked `user.text`, indistinguishable from a typed message by
+    kind alone) that still never promotes to `operator` -- it falls to rule 4's `unknown`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.codex_home = base / 'codex-home'
+        self.day_dir = self.codex_home / 'sessions/2026/02/01'
+        self.day_dir.mkdir(parents=True)
+        self.env = dict(os.environ, CODEX_HOME=str(self.codex_home),
+                        CLAUDE_CONFIG_DIR=str(base / 'claude-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+
+    def _user(self, msg_id, text, kinds, at):
+        return {'type': 'response_item', 'timestamp': at, 'payload': {
+            'type': 'message', 'id': msg_id, 'role': 'user',
+            'content': [{'type': 'input_text', 'text': text}],
+            'internal_chat_message_metadata_passthrough': {'content_item_kinds': kinds}}}
+
+    def test_no_injected_class_or_envelope_kind_is_ever_stored_as_operator(self):
+        session_id = '01afxmatrixcodex00000000000000000a'
+        cwd = str(self.repo)
+        at = lambda n: f'2026-02-01T00:{n:02d}:00Z'  # noqa: E731
+        records = [{'type': 'session_meta', 'timestamp': at(0),
+                    'payload': {'id': session_id, 'session_id': session_id, 'cwd': cwd,
+                               'source': 'vscode', 'originator': 'codex-tui'}}]
+        # 1-3: injected classes the client's own `content_item_kinds` marks (design contract 7a:
+        # agents_md.instructions, environments.environment_context, skills.selected_skill_
+        # instructions).
+        records.append(self._user('instr-1', 'FXM-CODEX-INSTRUCTION-DUMP', ['agents_md.instructions'], at(1)))
+        records.append(self._user('env-1', 'FXM-CODEX-ENVIRONMENT-CONTEXT', ['environments.environment_context'], at(2)))
+        records.append(self._user('skill-1', 'FXM-CODEX-SKILL-BODY', ['skills.selected_skill_instructions'], at(3)))
+        # 4: a subagent's task notification -- the probe found this indistinguishable from a typed
+        # message by kind/provenance alone (stated limit); it falls through to rule 4 (complete
+        # history, no prompt-history match here) as `unknown`, never `operator`.
+        records.append(self._user('task-1', 'FXM-CODEX-TASK-NOTIFICATION', ['user.text'], at(4)))
+        # 5/6: supervision delivers both a cross-session reply and a scheduler event as a plain
+        # marker-prefixed prompt on Codex (shared/supervision/scheduler.py, control.py), marked
+        # `user.text` the same as a typed message -- caught by rule 1's own text check, never the
+        # client mark.
+        records.append(self._user('cross-1', 'AI_KIT_SUPERVISION_MESSAGE {"event_id": "fxm-cross-1"}',
+                                   ['user.text'], at(5)))
+        records.append(self._user('sup-1', 'AI_KIT_SUPERVISOR_EVENT {"event_id": "fxm-sup-1"}',
+                                   ['user.text'], at(6)))
+        # 7: the after-compaction text reaches Codex as a role=developer record (probe evidence,
+        # memory-probes-20261207/codex/FINDINGS.txt Q3), which codex_reader.py's own read_session
+        # never turns into a Message at all (it only builds one for role "user"/"assistant") --
+        # the strongest possible "never the operator's".
+        records.append({'type': 'response_item', 'timestamp': at(7), 'payload': {
+            'type': 'message', 'id': 'aftercompact-1', 'role': 'developer',
+            'content': [{'type': 'input_text',
+                        'text': '<mrcall-kit-memory kind="after-compaction">\nFXM-after-compaction\n</mrcall-kit-memory>'}]}})
+        # 8-11: the other four envelope kinds, delivered as a literal user prompt (the checkpoint
+        # request and the closure-run launch prompt really are on Codex; the rest fixtured the
+        # same conservative way).
+        remaining_kinds = [kind for kind in origin.ENVELOPE_KINDS if kind != 'after-compaction']
+        for offset, kind in enumerate(remaining_kinds, start=8):
+            records.append(self._user(f'env-kind-{kind}',
+                                      f'<mrcall-kit-memory kind="{kind}">\nFXM-{kind}\n</mrcall-kit-memory>',
+                                      ['user.text'], at(offset)))
+
+        path = self.day_dir / f'rollout-2026-02-01T00-00-00-{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+
+        importer.import_project(self.repo, env=self.env, clients=['codex'])
+        conn = store.open_project_db(self.repo, self.env)
+        rows = {row['msg_id']: dict(row) for row in conn.execute(
+            "SELECT msg_id, origin FROM messages WHERE client='codex' AND session_id=?", (session_id,))}
+        conn.close()
+
+        for msg_id, row in rows.items():
+            self.assertNotEqual(row['origin'], 'operator', f"{msg_id} must never be stored as the operator's")
+        self.assertNotIn('aftercompact-1', rows, 'a role=developer record is never stored as a message at all')
+
+        self.assertEqual(rows['instr-1']['origin'], 'client')
+        self.assertEqual(rows['env-1']['origin'], 'client')
+        self.assertEqual(rows['skill-1']['origin'], 'client')
+        self.assertEqual(rows['task-1']['origin'], 'unknown')
+        self.assertEqual(rows['cross-1']['origin'], 'kit')
+        self.assertEqual(rows['sup-1']['origin'], 'kit')
+        for kind in remaining_kinds:
+            self.assertEqual(rows[f'env-kind-{kind}']['origin'], 'kit', kind)
+
+
+class VerificationFourFixtureMatrixOpenCodeTests(unittest.TestCase):
+    """Verification 4's fixture matrix for OpenCode: a `system`/`skill`-typed row is never even
+    turned into a Message at all (shared/memory/opencode.py's `read_session` only ever builds one
+    from a `user`-typed row), so three of the plan's six injected classes (instruction dump,
+    environment context, skill body) cannot threaten origin there in the first place. The other
+    three (task notification, cross-session message, supervision envelope) have no shape to
+    fixture at all on this client: no supervision transport reads an OpenCode session
+    (docs/memory.md, "Origin"), and a subagent's own task lives only in its own, non-root
+    session, which `discover_session_files` never yields -- stated limits, not invented shapes.
+    The five envelope kinds memory itself writes are fixtured as literal `user`-typed rows; none
+    is stored as the operator's."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.data_home = self.base / 'data'
+        self.state_home = self.base / 'state'
+        (self.data_home / 'opencode').mkdir(parents=True)
+        (self.state_home / 'opencode').mkdir(parents=True)
+        self.env = dict(os.environ, XDG_DATA_HOME=str(self.data_home), XDG_STATE_HOME=str(self.state_home),
+                        XDG_CONFIG_HOME=str(self.base / 'config'), HOME=str(self.base),
+                        CLAUDE_CONFIG_DIR=str(self.base / 'claude-home-unused'),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+
+    def test_non_user_rows_make_no_message_and_envelope_kinds_are_never_operator(self):
+        import sqlite3
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_memory_opencode_reader import SCHEMA  # noqa: E402 (the fixture's own real-shaped schema)
+        db_path = self.data_home / 'opencode' / 'opencode.db'
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript(SCHEMA)
+        conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    ('smatrix', 'p', None, str(self.repo), 't', '2.0.32', 'build', None, 1000, 9000, None))
+        seq = [0]
+
+        def insert_row(mtype, at, data):
+            conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                        (f'm{seq[0]}', 'smatrix', mtype, seq[0], at, json.dumps(data)))
+            seq[0] += 1
+
+        # 1-3: instruction dump / environment context / skill body all land as `system`/`skill`
+        # rows, never `user` -- a stated difference from Claude/Codex, not a guess.
+        insert_row('system', 1000, {'text': 'FXM-OC-ENVIRONMENT-OR-INSTRUCTION-DUMP'})
+        insert_row('skill', 1100, {'text': 'FXM-OC-SKILL-BODY'})
+        for kind in origin.ENVELOPE_KINDS:
+            insert_row('user', 2000, {'text': f'<mrcall-kit-memory kind="{kind}">\nFXM-{kind}\n</mrcall-kit-memory>'})
+        conn.commit()
+        conn.close()
+
+        importer.import_project(self.repo, env=self.env, clients=['opencode'])
+        conn = store.open_project_db(self.repo, self.env)
+        rows = {row['msg_id']: dict(row) for row in conn.execute(
+            "SELECT msg_id, origin FROM messages WHERE client='opencode' AND session_id='smatrix'")}
+        conn.close()
+
+        self.assertEqual(len(rows), len(origin.ENVELOPE_KINDS),
+                         'only the five envelope-kind messages are stored; the system/skill rows made none')
+        for msg_id, data in rows.items():
+            self.assertNotEqual(data['origin'], 'operator', f"{msg_id} must never be stored as the operator's")
+            self.assertEqual(data['origin'], 'kit')
+
+
+class VerificationFourClosingSentencesTests(unittest.TestCase):
+    """The three sentences that close verification 4, each pinned as its own test against a real
+    session-file + prompt-history fixture, not just `origin.classify` called in isolation."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects/-fxclose').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+
+    def _write_session(self, session_id, records):
+        path = self.claude_home / 'projects/-fxclose' / f'{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        return path
+
+    def test_pre_activation_session_with_prompt_history_yields_typed_operator_and_other_unknown(self):
+        # No activation flag exists at all in this env: the session predates activation
+        # entirely. Claude's own prompt history is still a "complete history" front end, so rule
+        # 4 (never rule 5's activation-time fallback) decides the message that does not match it.
+        cwd = str(self.repo)
+        session_id = 'sclose1'
+        self._write_session(session_id, [
+            {'type': 'user', 'uuid': 'c1-typed', 'sessionId': session_id, 'timestamp': '2026-01-01T00:00:00Z',
+             'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'message': {'role': 'user', 'content': 'FXCLOSE-TYPED this matches the history'}},
+            {'type': 'user', 'uuid': 'c2-other', 'sessionId': session_id, 'timestamp': '2026-01-01T00:01:00Z',
+             'cwd': cwd, 'entrypoint': 'sdk-cli', 'origin': {'kind': 'human'}, 'promptSource': 'sdk',
+             'message': {'role': 'user', 'content': 'FXCLOSE-OTHER a headless message in the same session'}},
+        ])
+        history_path = self.claude_home / 'history.jsonl'
+        with open(history_path, 'w') as handle:
+            handle.write(json.dumps({'sessionId': session_id, 'project': cwd,
+                                     'display': 'FXCLOSE-TYPED this matches the history',
+                                     'timestamp': 1700000000000}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        rows = {row['msg_id']: row['origin'] for row in conn.execute(
+            "SELECT msg_id, origin FROM messages WHERE client='claude' AND session_id=?", (session_id,))}
+        conn.close()
+        self.assertEqual(rows['c1-typed'], 'operator')
+        self.assertEqual(rows['c2-other'], 'unknown')
+
+    def test_pasted_prompt_stored_by_the_client_as_a_placeholder_is_the_operators(self):
+        cwd = str(self.repo)
+        session_id = 'sclose2'
+        paste_message = ('Look at this:\n\n<pasted_content id="pc1">\nFXCLOSE-PASTE-BODY line one\n'
+                         '</pasted_content id="pc1">\n\nwhat do you think')
+        self._write_session(session_id, [
+            {'type': 'user', 'uuid': 'c3-paste', 'sessionId': session_id, 'timestamp': '2026-01-01T00:00:00Z',
+             'cwd': cwd, 'origin': {'kind': 'human'},  # first prompt of a session: no promptSource (as observed)
+             'message': {'role': 'user', 'content': paste_message}},
+        ])
+        history_path = self.claude_home / 'history.jsonl'
+        with open(history_path, 'w') as handle:
+            handle.write(json.dumps({
+                'sessionId': session_id, 'project': cwd,
+                'display': 'Look at this:\n[Pasted text #1 +1 lines]\nwhat do you think',
+                'pastedContents': {'1': {'id': 1, 'content': 'FXCLOSE-PASTE-BODY line one'}},
+                'timestamp': 1700000000000}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute(
+            "SELECT origin FROM messages WHERE client='claude' AND session_id=? AND msg_id='c3-paste'",
+            (session_id,)).fetchone()
+        conn.close()
+        self.assertEqual(row['origin'], 'operator')
+
+    def test_headless_prompt_after_activation_is_unknown(self):
+        # Claude is a "complete history" client (rule 4 always applies to its unmatched
+        # messages), so a headless prompt stays `unknown` even once the session started well
+        # after activation -- rule 5's activation-time fallback is for OpenCode alone.
+        kit_home = self.base / 'kit'
+        kit_home.mkdir()
+        (kit_home / 'memory.on').write_text('2020-01-01T00:00:00+00:00')
+        env = dict(self.env, MRCALL_KIT_HOME=str(kit_home))
+        previous_kit_home = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = str(kit_home)  # paths.is_active()/_activation_time() read the real environ
+        self.addCleanup(lambda: (os.environ.pop('MRCALL_KIT_HOME', None) if previous_kit_home is None
+                                 else os.environ.__setitem__('MRCALL_KIT_HOME', previous_kit_home)))
+        cwd = str(self.repo)
+        session_id = 'sclose3'
+        self._write_session(session_id, [
+            {'type': 'user', 'uuid': 'c4-headless', 'sessionId': session_id, 'timestamp': '2026-06-01T00:00:00Z',
+             'cwd': cwd, 'entrypoint': 'sdk-cli', 'origin': {'kind': 'human'}, 'promptSource': 'sdk',
+             'message': {'role': 'user', 'content': 'FXCLOSE-HEADLESS-AFTER-ACTIVATION'}},
+        ])
+        importer.import_project(self.repo, env=env, clients=['claude'])
+        conn = store.open_project_db(self.repo, env)
+        row = conn.execute(
+            "SELECT origin FROM messages WHERE client='claude' AND session_id=? AND msg_id='c4-headless'",
+            (session_id,)).fetchone()
+        conn.close()
+        self.assertEqual(row['origin'], 'unknown')
+
+
+class ReconcileStateTests(unittest.TestCase):
+    """Item 3 (repair-pass gap): `recall reconcile REF --nothing` must store the state
+    `nothing-durable`, never the `reconciled` state `--to PATH` uses -- the two had collapsed
+    into one hardcoded state regardless of `--nothing` (defect found and fixed as part of this
+    task: `cmd_reconcile` in shared/scripts/session_recall.py)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fx').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+
+    def _write_two_operator_messages(self):
+        cwd = str(self.repo)
+        records = [
+            {'type': 'user', 'uuid': 'r1', 'sessionId': 'srec', 'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd,
+             'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FXRECONCILE-NOTHING please note this'}},
+            {'type': 'user', 'uuid': 'r2', 'sessionId': 'srec', 'timestamp': '2026-01-01T00:01:00Z', 'cwd': cwd,
+             'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 1},
+             'message': {'role': 'user', 'content': 'FXRECONCILE-TO please file this'}},
+        ]
+        path = self.claude_home / 'projects/-fx/srec.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        refs = {row['msg_id']: row['reference'] for row in conn.execute(
+            "SELECT msg_id, reference FROM messages WHERE client='claude' AND session_id='srec'")}
+        conn.close()
+        return refs
+
+    def test_nothing_flag_stores_nothing_durable_with_no_destination(self):
+        refs = self._write_two_operator_messages()
+        result = subprocess.run([sys.executable, str(CLI), 'reconcile', refs['r1'], '--nothing'],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute("SELECT state, reconciled_to FROM messages WHERE reference=?", (refs['r1'],)).fetchone()
+        conn.close()
+        self.assertEqual(row['state'], 'nothing-durable')
+        self.assertIsNone(row['reconciled_to'])
+
+    def test_to_flag_stores_reconciled_with_its_destination(self):
+        refs = self._write_two_operator_messages()
+        result = subprocess.run([sys.executable, str(CLI), 'reconcile', refs['r2'], '--to', 'docs/example.md'],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute("SELECT state, reconciled_to FROM messages WHERE reference=?", (refs['r2'],)).fetchone()
+        conn.close()
+        self.assertEqual(row['state'], 'reconciled')
+        self.assertEqual(row['reconciled_to'], 'docs/example.md')
+
+
+class AccountingClassesTests(unittest.TestCase):
+    """Item 3: `recall accounting` (`memory.accounting.history_accounting`) puts a bare command,
+    shell-mode input, an unsent draft and a sent prompt each in their own class -- on Codex,
+    whose history keeps a draft the client's own UI cleared before sending, indistinguishable
+    from a sent prompt except by checking whether its text actually reached the rollout."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.codex_home = base / 'codex-home'
+        self.day_dir = self.codex_home / 'sessions/2026/02/02'
+        self.day_dir.mkdir(parents=True)
+        self.env = dict(os.environ, CODEX_HOME=str(self.codex_home),
+                        CLAUDE_CONFIG_DIR=str(base / 'claude-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+
+    def test_four_history_entry_kinds_each_land_in_their_own_class(self):
+        session_id = '01afxaccounting0000000000000000000a'
+        cwd = str(self.repo)
+        records = [
+            {'type': 'session_meta', 'timestamp': '2026-02-02T00:00:00Z',
+             'payload': {'id': session_id, 'session_id': session_id, 'cwd': cwd,
+                        'source': 'vscode', 'originator': 'codex-tui'}},
+            {'type': 'response_item', 'timestamp': '2026-02-02T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'acc-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FXACCOUNT-SENT this one reaches the session'}]}},
+            {'type': 'response_item', 'timestamp': '2026-02-02T00:00:02Z', 'payload': {
+                'type': 'message', 'id': 'acc-answer-1', 'role': 'assistant',
+                'content': [{'type': 'output_text', 'text': 'FXACCOUNT-ANSWER'}]}},
+        ]
+        path = self.day_dir / f'rollout-2026-02-02T00-00-00-{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        history_path = self.codex_home / 'history.jsonl'
+        with open(history_path, 'w') as handle:
+            for entry in [
+                {'session_id': session_id, 'ts': 1700000000, 'text': '/compact'},
+                {'session_id': session_id, 'ts': 1700000010, 'text': '!echo FXACCOUNT-SHELL'},
+                {'session_id': session_id, 'ts': 1700000020, 'text': 'FXACCOUNT-DRAFT cleared before sending'},
+                {'session_id': session_id, 'ts': 1700000030, 'text': 'FXACCOUNT-SENT this one reaches the session'},
+            ]:
+                handle.write(json.dumps(entry) + '\n')
+
+        importer.import_project(self.repo, env=self.env, clients=['codex'])
+        import memory.accounting as accounting  # noqa: E402
+        result = accounting.history_accounting(self.repo, env=self.env, clients=['codex'])
+        classes = result['codex']['classes']
+        self.assertEqual(classes['slash_or_shell'], 2, classes)  # the bare command and the shell-mode input
+        self.assertEqual(classes['draft'], 1, classes)           # the unsent draft
+        self.assertEqual(classes['matched'], 1, classes)         # the sent prompt
+
+
+class FirstImportProgressTests(unittest.TestCase):
+    """Item 2: the first, untimed `recall import` of a client's history reports progress on
+    standard error, quiet when there is nothing new to do, and never through a hook or the
+    startup text (whose own `_refresh` calls always pass a budget, never `None`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxprogress').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.cwd = str(self.repo)
+        self.session_path = self.claude_home / 'projects/-fxprogress/sprog.jsonl'
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'p1', 'sessionId': 'sprog',
+                                     'timestamp': '2026-01-01T00:00:00Z', 'cwd': self.cwd, 'entrypoint': 'cli',
+                                     'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                                     'message': {'role': 'user', 'content': 'FXPROGRESS hello'}}) + '\n')
+
+    def test_a_bare_import_reports_progress_and_a_no_op_rerun_stays_silent(self):
+        first = subprocess.run([sys.executable, str(CLI), 'import'], cwd=str(self.repo),
+                               text=True, capture_output=True, env=self.env)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn('recall import: claude', first.stderr)
+
+        second = subprocess.run([sys.executable, str(CLI), 'import'], cwd=str(self.repo),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(second.stderr, '', 'a no-op re-import has nothing new to scan and must stay silent')
+
+    def test_a_hook_entry_never_prints_progress(self):
+        subprocess.run([sys.executable, str(CLI), 'import'], cwd=str(self.repo), text=True,
+                       capture_output=True, env=self.env, check=True)
+        result = subprocess.run([sys.executable, str(CLI), 'hook', 'Stop', '--client', 'claude'],
+                                cwd=str(self.repo),
+                                input=json.dumps({'session_id': 'sprog', 'cwd': str(self.repo),
+                                                  'transcript_path': str(self.session_path)}),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('recall import:', result.stderr)
+
+    def test_slice_startup_never_prints_progress_either(self):
+        subprocess.run([sys.executable, str(CLI), 'import'], cwd=str(self.repo), text=True,
+                       capture_output=True, env=self.env, check=True)
+        result = subprocess.run([sys.executable, str(CLI), 'slice', 'startup', '--json'], cwd=str(self.repo),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('recall import:', result.stderr)
+
+
+class OpenCodeChangeDetectionWalTests(unittest.TestCase):
+    """D11 (native, round 2): OpenCode writes a live session's own gain into its own
+    `opencode.db-wal` file; the main `opencode.db` file's own inode and size can stay unchanged
+    for a whole session (observed: 4,096 bytes throughout one). A fixture database kept open in
+    write-ahead mode reproduces exactly that: its main file's own stat is identical before and
+    after a second message is added, and the second message must still be imported, never
+    skipped by stale inode/size-based change detection."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.data_home = self.base / 'data'
+        self.state_home = self.base / 'state'
+        (self.data_home / 'opencode').mkdir(parents=True)
+        (self.state_home / 'opencode').mkdir(parents=True)
+        self.env = dict(os.environ, XDG_DATA_HOME=str(self.data_home), XDG_STATE_HOME=str(self.state_home),
+                        XDG_CONFIG_HOME=str(self.base / 'config'), HOME=str(self.base),
+                        CLAUDE_CONFIG_DIR=str(self.base / 'claude-home-unused'),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+        self.db_path = self.data_home / 'opencode' / 'opencode.db'
+
+    def test_a_second_message_is_imported_even_though_the_main_file_never_changes(self):
+        import sqlite3
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_memory_opencode_reader import SCHEMA  # noqa: E402 (the fixture's own real-shaped schema)
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.executescript(SCHEMA)
+        conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    ('swal', 'p', None, str(self.repo), 't', '2.0.32', 'build', None, 1000, 1000, None))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m0', 'swal', 'user', 0, 1000, json.dumps({'text': 'FXWAL-FIRST hello'})))
+        conn.commit()
+        # Kept open for the rest of this test (`addCleanup` closes it only once every assertion
+        # below is done): a real OpenCode session keeps its own database connection open the
+        # whole time, and SQLite's own checkpoint-on-last-close would otherwise fold the `-wal`
+        # file back into the main one and defeat the very condition this test reproduces.
+        self.addCleanup(conn.close)
+
+        importer.import_project(self.repo, env=self.env, clients=['opencode'])
+        conn_check = store.open_project_db(self.repo, self.env)
+        count_after_first = conn_check.execute(
+            "SELECT count(*) AS n FROM messages WHERE client='opencode'").fetchone()['n']
+        conn_check.close()
+        self.assertEqual(count_after_first, 1)
+
+        stat_before = self.db_path.stat()
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m1', 'swal', 'user', 1, 2000, json.dumps({'text': 'FXWAL-SECOND world'})))
+        conn.commit()
+        stat_after = self.db_path.stat()
+        self.assertEqual((stat_before.st_ino, stat_before.st_size), (stat_after.st_ino, stat_after.st_size),
+                         'the fixture must reproduce the main file staying unchanged, or this test proves nothing')
+
+        importer.import_project(self.repo, env=self.env, clients=['opencode'])
+        conn_check = store.open_project_db(self.repo, self.env)
+        texts = [row['text'] for row in conn_check.execute(
+            "SELECT text FROM messages WHERE client='opencode' ORDER BY at")]
+        conn_check.close()
+        self.assertIn('FXWAL-SECOND world', texts,
+                      'the second message must not be skipped by stale inode/size change detection')
+
+
+class AfterCompactionSliceSelfImportsTests(unittest.TestCase):
+    """D12 (native, round 2): `recall slice after-compaction` must import the session's own
+    latest turn before answering, not only read whatever the store already happens to hold --
+    the exact gap a mid-turn automatic compaction hits, whose own triggering message has not
+    necessarily been through any turn-end import yet."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxd12').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxd12/sd12.jsonl'
+
+    def test_a_never_imported_message_still_appears_in_the_after_compaction_text(self):
+        cwd = str(self.repo)
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'd12-1', 'sessionId': 'sd12',
+                                     'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd, 'entrypoint': 'cli',
+                                     'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                                     'message': {'role': 'user', 'content': 'FXD12-MIDTURN the compacting turn'}}) + '\n')
+        # No prior `recall import` and no store at all: this call alone must create the store and
+        # import this session before computing the text, exactly as a first mid-turn compaction
+        # would find it.
+        result = subprocess.run([sys.executable, str(CLI), 'slice', 'after-compaction',
+                                 '--client', 'claude', '--session', 'sd12'],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('FXD12-MIDTURN', result.stdout)
+
+
+class AfterCompactionDeliveryRecordTests(unittest.TestCase):
+    """D13 (native, round 2): each after-compaction delivery is recorded with its time, byte
+    count and the compaction it answers where known, and `recall status` shows the count --
+    the only evidence, on a client like OpenCode that stores the text nowhere, that it was ever
+    delivered at all."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxd13').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxd13/sd13.jsonl'
+
+    def _write_session_with_compaction(self):
+        cwd = str(self.repo)
+        records = [
+            {'type': 'user', 'uuid': 'd13-1', 'sessionId': 'sd13', 'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd,
+             'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'message': {'role': 'user', 'content': 'FXD13-CONSTRAINT keep this in mind'}},
+            {'type': 'system', 'subtype': 'compact_boundary', 'sessionId': 'sd13', 'timestamp': '2026-01-01T00:01:00Z',
+             'compactMetadata': {'trigger': 'auto', 'preTokens': 1000, 'postTokens': 200}},
+        ]
+        with open(self.session_path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+
+    def test_a_delivery_is_recorded_with_bytes_and_the_compaction_it_answers(self):
+        self._write_session_with_compaction()
+        result = subprocess.run([sys.executable, str(CLI), 'slice', 'after-compaction',
+                                 '--client', 'claude', '--session', 'sd13'],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('FXD13-CONSTRAINT', result.stdout)
+
+        conn = store.open_project_db(self.repo, self.env)
+        rows = conn.execute(
+            "SELECT client, session_id, bytes, compaction_at FROM after_compaction_deliveries").fetchall()
+        compaction_row = conn.execute(
+            "SELECT at FROM compactions WHERE client='claude' AND session_id='sd13'").fetchone()
+        conn.close()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['client'], 'claude')
+        self.assertEqual(rows[0]['session_id'], 'sd13')
+        self.assertGreater(rows[0]['bytes'], 0)
+        self.assertEqual(rows[0]['bytes'], len(result.stdout.rstrip('\n').encode('utf-8')))
+        self.assertIsNotNone(compaction_row)
+        self.assertEqual(rows[0]['compaction_at'], compaction_row['at'])
+
+    def test_status_shows_the_delivery_count(self):
+        self._write_session_with_compaction()
+        subprocess.run([sys.executable, str(CLI), 'slice', 'after-compaction',
+                       '--client', 'claude', '--session', 'sd13'],
+                      cwd=str(self.repo), text=True, capture_output=True, env=self.env, check=True)
+        result = subprocess.run([sys.executable, str(CLI), 'status', '--json'], cwd=str(self.repo),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = json.loads(result.stdout)
+        self.assertEqual(status['after_compaction_deliveries'].get('claude'), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

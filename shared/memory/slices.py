@@ -6,6 +6,8 @@ included"); a message that does not fit in what is left is cut with a visible ma
 silently dropped, and what is left out is counted both in the returned member and in the text
 itself.
 """
+import time
+
 from . import store, paths
 
 STARTUP_BOUND = 4096
@@ -165,5 +167,29 @@ def after_compaction_slice(root, client, session_id, env=None):
         if checkpoint_line:
             body_lines.append(checkpoint_line)
         return _envelope('after-compaction', '\n\n'.join(body_lines))
+    finally:
+        conn.close()
+
+
+def record_after_compaction_delivery(root, client, session_id, text, env=None):
+    """D13 (native, round 2): one row per time `text` (the already-enveloped after-compaction
+    text `after_compaction_slice` returned) was actually handed to a session -- on OpenCode,
+    where the client itself stores the `context` hook's own text nowhere, this row and the
+    plugin's own log are the only evidence it was ever delivered at all (docs/memory.md, "After
+    a compaction"). A no-op when there is no text, or no store to record it in."""
+    if not text:
+        return
+    db_path = paths.project_db_path(root, env, ensure=False)
+    if not db_path.exists():
+        return
+    conn = store.open_project_db(root, env)
+    try:
+        compaction = conn.execute(
+            'SELECT at FROM compactions WHERE client=? AND session_id=? ORDER BY at DESC LIMIT 1',
+            (client, session_id)).fetchone()
+        store.insert_after_compaction_delivery(conn, client, session_id, time.time(),
+                                               len(text.encode('utf-8')),
+                                               compaction['at'] if compaction else None)
+        conn.commit()
     finally:
         conn.close()

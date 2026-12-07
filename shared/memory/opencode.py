@@ -210,6 +210,40 @@ def _has_v2_rows(conn, session_id):
     return conn.execute('SELECT 1 FROM session_message WHERE session_id=? LIMIT 1', (session_id,)).fetchone() is not None
 
 
+def session_signature(entry, env=None):
+    """`(row_count, newest_time_created)` for this one session, read straight from the live
+    database (gap D11): OpenCode writes through its own `opencode.db-wal` file while a session
+    runs, so the shared `opencode.db` file's own inode and size can stay constant for a whole
+    live session (observed: 4,096 bytes throughout), and `_import_entry`'s generic inode/size
+    skip then never notices that session's later turns at all. This reads the same way
+    `read_session` already reads live data — `_connect_ro` picks a plain read-only connection
+    once a `-wal` file exists beside the main one, never `immutable=1`, so a concurrent writer's
+    own uncommitted rows are visible here exactly as they are to a real import. `None` when the
+    database itself cannot be opened (the caller then falls back to the file's own inode/size).
+    """
+    try:
+        conn = _connect_ro(Path(entry.path))
+    except ReaderError:
+        return None
+    try:
+        v2 = conn.execute(
+            'SELECT count(*) AS n, max(time_created) AS last FROM session_message WHERE session_id=?',
+            (entry.session_id,)).fetchone()
+        legacy = None
+        try:
+            legacy = conn.execute(
+                'SELECT count(*) AS n, max(time_created) AS last FROM message WHERE session_id=?',
+                (entry.session_id,)).fetchone()
+        except sqlite3.OperationalError:
+            pass
+        count = (v2['n'] or 0) + (legacy['n'] if legacy and legacy['n'] else 0)
+        candidates = [value for value in (v2['last'], legacy['last'] if legacy else None) if value is not None]
+        newest = max(candidates) if candidates else None
+        return count, newest
+    finally:
+        conn.close()
+
+
 def _merged_rows(conn, session_id, v1_seen, v2_seq):
     """Every row of a session, oldest first: `(at, type, id, data, parts_or_none, is_new)`.
 

@@ -38,6 +38,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     origin UNINDEXED, is_operator UNINDEXED, reference UNINDEXED);
 CREATE TABLE IF NOT EXISTS checkpoints(
     client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT);
+-- D13 (native, round 2): one row per delivery of the after-compaction text. On a client with no
+-- hook after a compaction at all (none of the three, today) and on OpenCode specifically -- the
+-- client itself stores the `context` hook's own text nowhere -- this row and the plugin's own
+-- log are the only evidence the text was ever produced.
+CREATE TABLE IF NOT EXISTS after_compaction_deliveries(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, bytes INTEGER, compaction_at REAL);
 """
 
 CATALOG_SCHEMA = """
@@ -205,6 +211,14 @@ def insert_compaction(conn, client, session_id, compaction):
     """, (compaction.trigger, compaction.pre_tokens, compaction.post_tokens, compaction.model, compaction.window,
           client, session_id, compaction.at))
     return False
+
+
+def insert_after_compaction_delivery(conn, client, session_id, at, num_bytes, compaction_at=None):
+    """D13 (native, round 2): one row per time the after-compaction text was actually handed to
+    a session, never deduplicated -- each delivery is its own event, not a state."""
+    conn.execute(
+        'INSERT INTO after_compaction_deliveries(client, session_id, at, bytes, compaction_at) VALUES(?,?,?,?,?)',
+        (client, session_id, at, num_bytes, compaction_at))
 
 
 def record_finding(catalog_conn, client, path, kind, detail, at):
