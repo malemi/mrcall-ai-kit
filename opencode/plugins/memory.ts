@@ -12,6 +12,13 @@
  *    session. The call is fire-and-forget: nothing here blocks the model or the host's event
  *    loop, and a failure is swallowed (the record still fills at the next `recall` read).
  *
+ *    `recall import`/`recall slice` need `--project`: the background service this plugin runs
+ *    in has its own cwd (its launch directory, typically the operator's home), not the session's
+ *    own working directory, so every call without it failed "not inside a Git repository" (native
+ *    defect D2). The session's own directory comes from `ctx.session.get`, never from `ctx.location`
+ *    (the plugin's own installation directory, which can differ from the session it is firing for
+ *    — one background service can serve more than one project's sessions).
+ *
  * 2. After a compaction, give the session its own constraint back without storing a new
  *    operator message or spending an extra turn. Of the three paths a native probe found
  *    (memory-probes-20261207/opencode/NOTES.txt) — rewriting the next prompt, a synthetic
@@ -23,10 +30,24 @@
  *    a session that compacts mid-turn is covered by the rest of that same turn and a session
  *    that compacts between turns is covered by its next one.
  *
+ *    The pending flag is set from the `compaction` hook, not the `session.compaction.ended`
+ *    event: the hook runs inline, before the summary request, on the very same call chain the
+ *    continuing turn's next `context` hook belongs to; the event arrives through a separate
+ *    `ctx.event.subscribe()` consumer loop that can still be mid-iteration when that `context`
+ *    hook already fired for a compaction that happened mid-turn, so the flag landed one request
+ *    too late (native defect D3). The event is still watched too, as a harmless, idempotent
+ *    second chance for whichever ordering a future version gives these two signals.
+ *
  * `session.viewed` is read only to decide the installation path above is not a candidate: a
  * `run` prompt and a typed prompt reach the `prompt` hook identically, so this plugin cannot
  * mark either on its own. The database column `session_v2.time_viewed` already carries that
  * fact for the reader (`shared/memory/opencode.py`); this plugin does not duplicate it.
+ *
+ * Client limit, stated rather than worked around: the text this plugin adds through the
+ * `context` hook is never stored by OpenCode itself in any `session_message` row, so the
+ * client's own record cannot show it; this plugin's own debug log (`MRCALL_MEMORY_DEBUG`) and
+ * the store's record of the `recall slice after-compaction` call that produced it are the only
+ * evidence it was delivered.
  */
 import { spawn } from "node:child_process"
 import { appendFileSync } from "node:fs"
@@ -53,11 +74,28 @@ function run(args: string[]): Promise<{ status: number | null; stdout: string }>
   })
 }
 
-function importSession(sessionID: string): void {
+async function sessionDirectory(ctx: any, sessionID: string): Promise<string | null> {
+  try {
+    const info = await ctx.session.get({ sessionID })
+    const directory = info?.location?.directory
+    return typeof directory === "string" && directory ? directory : null
+  } catch (error) {
+    dbg("sessionDirectory-error", sessionID, String(error))
+    return null
+  }
+}
+
+function importSession(ctx: any, sessionID: string): void {
   dbg("importSession", sessionID)
-  run(["import", "--client", "opencode", "--session", sessionID, "--budget", "1"])
-    .then((r) => dbg("importSession-done", sessionID, r))
-    .catch((e) => dbg("importSession-error", sessionID, String(e)))
+  sessionDirectory(ctx, sessionID).then((directory) => {
+    if (!directory) {
+      dbg("importSession-no-directory", sessionID)
+      return
+    }
+    run(["--project", directory, "import", "--client", "opencode", "--session", sessionID, "--budget", "1"])
+      .then((r) => dbg("importSession-done", sessionID, r))
+      .catch((e) => dbg("importSession-error", sessionID, String(e)))
+  })
 }
 
 export default {
@@ -66,16 +104,27 @@ export default {
     dbg("setup-start")
     const pendingCompaction = new Set<string>()
 
+    ctx.session.hook("compaction", async (input: any) => {
+      const sessionID = input.sessionID
+      if (sessionID) pendingCompaction.add(sessionID)
+    })
+
     ctx.session.hook("context", async (input: any) => {
       const sessionID = input.sessionID
       if (!sessionID || !pendingCompaction.has(sessionID)) return
       pendingCompaction.delete(sessionID)
-      const { status, stdout } = await run(["slice", "after-compaction", "--client", "opencode", "--session", sessionID])
+      const directory = await sessionDirectory(ctx, sessionID)
+      if (!directory) {
+        dbg("context-hook-no-directory", sessionID)
+        return
+      }
+      const { status, stdout } = await run(
+        ["--project", directory, "slice", "after-compaction", "--client", "opencode", "--session", sessionID])
       const text = status === 0 ? stdout.trim() : ""
       if (text) input.system.push({ type: "text", text })
     })
 
-    // Not awaited: `setup` must return once the hook and the loop below are registered, or the
+    // Not awaited: `setup` must return once the hooks and the loop below are registered, or the
     // host would wait on this never-resolving promise before treating the plugin as loaded.
     void (async () => {
       dbg("subscribe-start")
@@ -87,9 +136,12 @@ export default {
           case "session.execution.succeeded":
           case "session.execution.failed":
           case "session.execution.interrupted":
-            importSession(sessionID)
+            importSession(ctx, sessionID)
             break
           case "session.compaction.ended":
+            // A harmless second chance, idempotent with the `compaction` hook above (a `Set`):
+            // see the module docstring for why the hook, not this event, is the one load-bearing
+            // signal for the ordering `context` depends on.
             pendingCompaction.add(sessionID)
             break
         }

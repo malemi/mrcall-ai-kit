@@ -69,8 +69,14 @@ def main():
 import json, sys
 with open({str(calls_log)!r}, 'a') as f:
     f.write(json.dumps(sys.argv[1:]) + '\\n')
-if len(sys.argv) >= 2 and sys.argv[1] == 'slice' and 'after-compaction' in sys.argv:
-    sid = sys.argv[sys.argv.index('--session') + 1] if '--session' in sys.argv else ''
+# `--project DIR` now precedes the subcommand on every call (D2: the plugin's own cwd is the
+# background service's, not the session's, so it must say which project it means); skip it the
+# same way the real CLI's own top-level parser would, so this stub still recognises the call.
+args = sys.argv[1:]
+if args[:1] == ['--project']:
+    args = args[2:]
+if len(args) >= 1 and args[0] == 'slice' and 'after-compaction' in args:
+    sid = args[args.index('--session') + 1] if '--session' in args else ''
     print('<mrcall-kit-memory kind="after-compaction">\\nSTUB-CONSTRAINT-ZEBRA for ' + sid + '\\n</mrcall-kit-memory>')
 """)
     stub.chmod(0o755)
@@ -198,9 +204,11 @@ if len(sys.argv) >= 2 and sys.argv[1] == 'slice' and 'after-compaction' in sys.a
 
         api('session/' + sid + '/prompt', {'text': 'FIRST FIXTURE TURN'})
         wait_for(lambda: any(e[:2] == ['event', 'session.execution.succeeded'] for e in debug_events()), 10)
-        wait_for(lambda: any(c[:1] == ['import'] for c in calls()), 5)
-        check('turn end calls `recall import --client opencode --session <id> --budget 1`',
-              any(c == ['import', '--client', 'opencode', '--session', sid, '--budget', '1'] for c in calls()))
+        wait_for(lambda: any(c[:1] == ['--project'] and 'import' in c for c in calls()), 5)
+        check('turn end calls `recall --project <this project> import --client opencode --session <id> --budget 1` '
+              '(D2: the session directory, not the background service\'s own cwd)',
+              any(c == ['--project', str(proj), 'import', '--client', 'opencode', '--session', sid, '--budget', '1']
+                  for c in calls()))
 
         def plugin_loaded():
             text = (work / 'native.log').read_text()
@@ -214,8 +222,9 @@ if len(sys.argv) >= 2 and sys.argv[1] == 'slice' and 'after-compaction' in sys.a
             e[:2] == ['event', 'session.compaction.ended'] for e in debug_events()), 15))
 
         api('session/' + sid + '/prompt', {'text': 'WHAT WAS THE CONSTRAINT'})
-        check('the context hook calls `recall slice after-compaction` for this session', wait_for(
-            lambda: ['slice', 'after-compaction', '--client', 'opencode', '--session', sid] in calls(), 10))
+        check('the context hook calls `recall --project <this project> slice after-compaction` for this session',
+              wait_for(lambda: ['--project', str(proj), 'slice', 'after-compaction', '--client', 'opencode',
+                                '--session', sid] in calls(), 10))
         time.sleep(1.0)
 
         context = api('session/' + sid + '/context')['data']

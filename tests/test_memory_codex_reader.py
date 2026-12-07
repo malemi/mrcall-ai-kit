@@ -164,5 +164,230 @@ class CodexFileChangeTests(unittest.TestCase):
         self.assertEqual(sorted(turn.files), ['/repo/widget.py', '/repo/widget_test.py'])
 
 
+class CodexContentItemKindsTests(unittest.TestCase):
+    """D10 (native): the client's own mark of an injected class lives at
+    `payload.internal_chat_message_metadata_passthrough.content_item_kinds`, not directly on
+    `payload` — reading the wrong place left an AGENTS.md dump stored as `unknown`, never
+    `client`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.day_dir = base / 'codex-home/sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+
+    def test_nested_content_item_kinds_marks_an_instruction_dump_as_injected(self):
+        session_id = '01afixturecontentkinds00000000000a'
+        records = [
+            _record('session_meta', {'id': session_id, 'session_id': session_id, 'cwd': '/repo',
+                                      'source': 'vscode', 'originator': 'codex-tui'}, at='2026-01-01T00:00:00Z'),
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'ck-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FIXTURE-AGENTSMD-DUMP instructions follow'}],
+                'internal_chat_message_metadata_passthrough': {
+                    'content_item_kinds': ['agents_md.instructions', 'environments.environment_context']}}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:02Z', 'payload': {
+                'type': 'message', 'id': 'ck-msg-2', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FIXTURE-TYPED-TWO hello'}],
+                'internal_chat_message_metadata_passthrough': {'content_item_kinds': ['user.text']}}},
+        ]
+        path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        from memory.reader import session_file
+        entry = session_file(path, 'codex', session_id)
+        result = codex_reader.read_session(entry, None)
+        marks = {message.id: message.client_marked_origin for message in result.messages}
+        self.assertEqual(marks['ck-msg-1'], 'injected')
+        self.assertIsNone(marks['ck-msg-2'])
+
+
+class CodexCompactionSizeTests(unittest.TestCase):
+    """D7/check 9: a compaction's size is the input tokens of the last request before it, from
+    the `token_count` event's own `info`, with the model window in force — never the thread's
+    cumulative `token_usage_record`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.day_dir = base / 'codex-home/sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+
+    def _token_count(self, at, input_tokens, window=258400):
+        return {'type': 'event_msg', 'timestamp': at, 'payload': {
+            'type': 'token_count',
+            'info': {'last_token_usage': {'input_tokens': input_tokens}, 'model_context_window': window}}}
+
+    def test_compaction_size_comes_from_token_count_not_cumulative_usage(self):
+        session_id = '01afixturecompactsize000000000000a'
+        records = [
+            _record('session_meta', {'id': session_id, 'session_id': session_id, 'cwd': '/repo',
+                                      'source': 'vscode', 'originator': 'codex-tui'}, at='2026-01-01T00:00:00Z'),
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'cs-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FIXTURE-CS-ONE'}]}},
+            self._token_count('2026-01-01T00:00:02Z', 220000),
+            # A huge, unrelated cumulative counter: must never leak into pre_tokens.
+            {'type': 'token_usage_record', 'timestamp': '2026-01-01T00:00:02Z',
+             'payload': {'thread_token_usage': {'total_tokens': 999999999}}},
+            _record('compacted', {'message': ''}, at='2026-01-01T00:00:03Z'),
+            self._token_count('2026-01-01T00:00:04Z', 4000),
+        ]
+        path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        from memory.reader import session_file
+        entry = session_file(path, 'codex', session_id)
+        result = codex_reader.read_session(entry, None)
+        # The reader may report the one logical compaction as two list entries within a single
+        # call (the first sighting with its post size still unknown, a second once a later
+        # `token_count` fills it in) — `store.insert_compaction`'s own upsert is what collapses
+        # these to one row (CodexIncrementalReadTests covers that collapsing through the real
+        # importer); here, the LAST entry for this `at` carries the final, correct values.
+        same_at = [c for c in result.compactions if c.at == result.compactions[-1].at]
+        compaction = same_at[-1]
+        self.assertEqual(compaction.pre_tokens, 220000)
+        self.assertEqual(compaction.post_tokens, 4000)
+        self.assertEqual(compaction.window, 258400)
+
+
+class CodexIncrementalReadTests(unittest.TestCase):
+    """The reader resumes an uncompressed, already-seen rollout from its own byte offset,
+    parsing only what was appended since the last call (the hook's one-second budget on a large,
+    live rollout depends on this), without losing or duplicating anything the full-file read
+    would have found."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        self.day_dir = base / 'codex-home/sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+        self.path = self.day_dir / 'rollout-2026-01-01T00-00-00-01aincrementalfixture00000000a.jsonl'
+        self.session_id = '01aincrementalfixture00000000a'
+
+    def _write(self, records, mode='w'):
+        with open(self.path, mode) as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+
+    def test_second_call_sees_only_new_messages_and_keeps_the_open_turns_files(self):
+        from memory.reader import session_file
+        cwd = str(self.repo)
+        self._write([
+            _record('session_meta', {'id': self.session_id, 'session_id': self.session_id, 'cwd': cwd,
+                                      'source': 'vscode', 'originator': 'codex-tui'}, at='2026-01-01T00:00:00Z'),
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'inc-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FIXTURE-INC-ONE edit the widget'}]}},
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:02Z', 'payload': {'type': 'item_completed', 'item': {
+                'type': 'FileChange', 'changes': {'/repo/one.py': {'type': 'update'}}}}},
+        ])
+        entry = session_file(self.path, 'codex', self.session_id)
+        first = codex_reader.read_session(entry, None)
+        self.assertEqual([m.id for m in first.messages], ['inc-msg-1'])
+        self.assertEqual(sorted(first.turns[0].files), ['/repo/one.py'])
+
+        # Grow the live file: a second FileChange on the SAME still-open turn, then a new turn.
+        self._write([
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:03Z', 'payload': {'type': 'item_completed', 'item': {
+                'type': 'FileChange', 'changes': {'/repo/two.py': {'type': 'add'}}}}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:04Z', 'payload': {
+                'type': 'message', 'id': 'inc-answer-1', 'role': 'assistant',
+                'content': [{'type': 'output_text', 'text': 'FIXTURE-INC-ANSWER'}]}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:05Z', 'payload': {
+                'type': 'message', 'id': 'inc-msg-2', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FIXTURE-INC-TWO'}]}},
+        ], mode='a')
+        second = codex_reader.read_session(entry, first.cursor)
+        # Only the new message is reported this call (the first one is already stored).
+        self.assertEqual([m.id for m in second.messages], ['inc-msg-2'])
+        # The turn that was still open across both calls carries BOTH files, not only the new one.
+        first_turn = next(t for t in second.turns if t.id == 'inc-msg-1')
+        self.assertEqual(sorted(first_turn.files), ['/repo/one.py', '/repo/two.py'])
+        self.assertEqual(first_turn.final_answer, 'FIXTURE-INC-ANSWER')
+
+        # Importing both calls through the real importer stores each message/turn exactly once.
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        env = dict(os.environ, CODEX_HOME=str(self.day_dir.parents[3]),
+                  CLAUDE_CONFIG_DIR=str(Path(self.tmp.name) / 'claude-home-unused'),
+                  MRCALL_KIT_MEMORY_HOME=str(Path(self.tmp.name) / 'memory-store'))
+        importer.import_project(self.repo, env=env, clients=['codex'])
+        conn = store.open_project_db(self.repo, env)
+        count = conn.execute("SELECT count(*) AS n FROM messages WHERE client='codex'").fetchone()['n']
+        turn_files = conn.execute(
+            "SELECT files_json FROM turns WHERE turn_id='inc-msg-1'").fetchone()['files_json']
+        conn.close()
+        self.assertEqual(count, 2)
+        self.assertIn('two.py', turn_files)
+        self.assertIn('one.py', turn_files)
+
+
+class CodexUnreadableAndUnfamiliarTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.day_dir = base / 'codex-home/sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+
+    def test_unreadable_rollout_raises_readererror_not_a_crash(self):
+        from memory.reader import ReaderError, session_file
+        session_id = '01afixtureunreadable0000000000000a'
+        path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        path.write_text(json.dumps(_record('session_meta', {'id': session_id}, '2026-01-01T00:00:00Z')) + '\n')
+        os.chmod(path, 0)
+        try:
+            entry = session_file(path, 'codex', session_id)
+            with self.assertRaises(ReaderError):
+                codex_reader.read_session(entry, None)
+        finally:
+            os.chmod(path, 0o600)
+
+    def test_unfamiliar_record_type_is_a_finding_not_skipped_silently(self):
+        from memory.reader import session_file
+        session_id = '01afixtureunfamiliar00000000000000a'
+        records = [
+            _record('session_meta', {'id': session_id, 'session_id': session_id, 'cwd': '/repo',
+                                      'source': 'vscode', 'originator': 'codex-tui'}, at='2026-01-01T00:00:00Z'),
+            _record('brand_new_record_kind', {'x': 1}, at='2026-01-01T00:00:01Z'),
+        ]
+        path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        entry = session_file(path, 'codex', session_id)
+        result = codex_reader.read_session(entry, None)
+        self.assertEqual(len(result.findings), 1)
+        self.assertEqual(result.findings[0]['kind'], 'unfamiliar-record-type')
+
+    def test_recognised_but_unacted_on_kinds_never_become_findings(self):
+        from memory.reader import session_file
+        session_id = '01afixtureknownkinds0000000000000a'
+        records = [
+            _record('session_meta', {'id': session_id, 'session_id': session_id, 'cwd': '/repo',
+                                      'source': 'vscode', 'originator': 'codex-tui'}, at='2026-01-01T00:00:00Z'),
+            _record('turn_context', {}, at='2026-01-01T00:00:01Z'),
+            _record('world_state', {}, at='2026-01-01T00:00:02Z'),
+            _record('inter_agent_communication_metadata', {}, at='2026-01-01T00:00:03Z'),
+            {'type': 'token_usage_record', 'timestamp': '2026-01-01T00:00:04Z',
+             'payload': {'thread_token_usage': {'total_tokens': 1}}},
+        ]
+        path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        entry = session_file(path, 'codex', session_id)
+        result = codex_reader.read_session(entry, None)
+        self.assertEqual(result.findings, [])
+
+
 if __name__ == '__main__':
     unittest.main()

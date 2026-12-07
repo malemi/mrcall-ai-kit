@@ -6,6 +6,7 @@ below is invented for this test. Run: python3 tests/test_memory_opencode_reader.
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -69,7 +70,8 @@ def build_fixture(env):
         {'type': 'tool', 'name': 'edit', 'state': {'status': 'completed', 'input': {'filePath': '/fixture/project/a.py'}}},
         {'type': 'tool', 'name': 'task', 'state': {'status': 'completed', 'input': {'task_id': 'ses_child'},
                                                     'metadata': {'sessionId': 'ses_child'}}},
-    ]})
+    ], 'tokens': {'input': 100, 'output': 20, 'reasoning': 5, 'cache': {'read': 10, 'write': 0}},
+       'model': {'providerID': 'fixture', 'id': 'fixture-model'}})
     insert_msg('ses_A', 'compaction', 4, 1400, {'reason': 'auto'})
     insert_msg('ses_A', 'user', 5, 1500, {'text': 'FIXTURE-TYPED-TWO after compaction'})
 
@@ -84,6 +86,12 @@ def build_fixture(env):
     insert_v2('ses_B', None, PROJECT, 'fixture-model', time_viewed=None)
     insert_msg('ses_B', 'user', 0, 2000, {'text': '"FIXTURE-RUN-PROMPT one two"'})
     insert_msg('ses_B', 'assistant', 1, 2100, {'content': [{'type': 'text', 'text': 'FIXTURE-RUN-ANSWER'}]})
+
+    # Session D: started in a subdirectory of the project; its command still lives at the
+    # project root, not beside this session's own working directory.
+    insert_v2('ses_D', None, PROJECT + '/sub', 'fixture-model', time_viewed=6000)
+    insert_msg('ses_D', 'user', 0, 3000, {'text': 'EXPANDED-FIXTURE for GADGET, go.'})
+    insert_msg('ses_D', 'assistant', 1, 3100, {'content': [{'type': 'text', 'text': 'FIXTURE-ANSWER-SUB'}]})
 
     # Session C: legacy-only (v1 shape), never migrated to session_v2 at all.
     conn.execute('INSERT INTO session VALUES(?,?,?,?,?,?,?,?,?)',
@@ -142,13 +150,17 @@ def main():
             os.environ[key] = value
         PROJECT = str(root / 'project')
         Path(PROJECT).mkdir(parents=True)
+        (Path(PROJECT) / 'sub').mkdir()
+        subprocess.run(['git', 'init', '-q', PROJECT], check=True)
+        subprocess.run(['git', '-C', PROJECT, '-c', 'user.email=x@y', '-c', 'user.name=x',
+                        'commit', '-q', '--allow-empty', '-m', 'fixture'], check=True)
         build_command_template(env)
         db_path = build_fixture(env)
 
         files = list(oc.discover_session_files(env))
         ids = {f.session_id for f in files}
-        check('discovers the two migrated root sessions and the legacy-only one, not the child',
-              ids == {'ses_A', 'ses_B', 'ses_C'})
+        check('discovers the root sessions and the legacy-only one, not the child',
+              ids == {'ses_A', 'ses_B', 'ses_C', 'ses_D'})
 
         entry_a = next(f for f in oc.discover_session_files(env) if f.session_id == 'ses_A')
         result = oc.read_session(entry_a, None, env)
@@ -162,6 +174,8 @@ def main():
         check('post-compaction message is ordinary (not itself marked)',
               marks['FIXTURE-TYPED-TWO after compaction'] is None)
         check('one compaction recorded', len(result.compactions) == 1 and result.compactions[0].trigger == 'auto')
+        check('compaction size is the preceding assistant message\'s own token fields, not absent',
+              result.compactions[0].pre_tokens == 135 and result.compactions[0].model == 'fixture/fixture-model')
         check('three turns recorded (closed at each later user message)', len(result.turns) == 3)
         cwd, model, front_end = oc.session_meta(result.cursor)
         check('front_end is tui for a viewed session', front_end == 'tui')
@@ -173,6 +187,11 @@ def main():
         check('front_end is None for a never-viewed session', front_end_b is None)
         check('a run-shaped quoted prompt carries no client mark (plugin/DB cannot tell it apart; stated limit)',
               result_b.messages[0].client_marked_origin is None)
+
+        entry_d = next(f for f in oc.discover_session_files(env) if f.session_id == 'ses_D')
+        result_d = oc.read_session(entry_d, None, env)
+        check('a project command still expanded in a session started in a subdirectory is recognised',
+              result_d.messages[0].client_marked_origin == 'injected')
 
         # Incremental re-read: nothing new should be returned on a second call with the advanced cursor.
         again = oc.read_session(entry_a, result.cursor, env)

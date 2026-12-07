@@ -95,11 +95,19 @@ def project_slug(root):
     return f'{safe}-{digest}'
 
 
-def project_db_path(root, env=None):
-    directory = ensure_private_dir(store_root(env) / 'projects')
+def project_db_path(root, env=None, ensure=True):
+    """The project's database path. `ensure=False` only computes the path, creating no directory
+    — a check for whether a store already exists must never itself create one (a reading
+    command or a hook with no store for the repository "answers that there is none and creates
+    nothing")."""
+    directory = store_root(env) / 'projects'
+    if ensure:
+        ensure_private_dir(directory)
     return directory / (project_slug(root) + '.sqlite')
 
 
-def catalog_db_path(env=None):
-    directory = ensure_private_dir(store_root(env))
+def catalog_db_path(env=None, ensure=True):
+    directory = store_root(env)
+    if ensure:
+        ensure_private_dir(directory)
     return directory / 'catalog.sqlite'

@@ -2,11 +2,12 @@
 
 Reading messages, turns, files, commands and compactions from rollout files is new code: the
 Codex supervision transport reads live messages through the app-server, not from the rollout
-(design contract, section 2). This reader re-reads the whole file on every call rather than
-resuming from a byte offset, unlike the Claude reader: `shared/memory/importer.py` only calls it
-for a file whose size or inode changed since the last import, so the cost falls on a changed
-file, not on every import, and a rollout is at most a few MB. A compressed `.jsonl.zst` rollout
-is decompressed into memory through the `zstd` program and read the same way.
+(design contract, section 2). An uncompressed, already-seen rollout is resumed from its own byte
+offset — the one carried in `cursor['raw_offset']` — reading and parsing only what was appended
+since the last call; a hook's own one-second budget depends on this for a large, live rollout
+(measured: 4.6s per `Stop` re-reading a 168 MB file in full). A file seen for the first time, or
+a compressed `.jsonl.zst` one (decompressed into memory through the `zstd` program; immutable
+once written, so never resumed), is still read whole.
 """
 import importlib.util
 import json
@@ -117,38 +118,88 @@ def _session_id_and_worker(path):
     return (own_id or parent_id), is_worker
 
 
+_DISCOVERY_CACHE_NAME = 'codex-discovery-cache.json'
+
+
+def _discovery_cache_path(env):
+    return paths.store_root(env) / _DISCOVERY_CACHE_NAME
+
+
+def _load_discovery_cache(env):
+    try:
+        with open(_discovery_cache_path(env), 'r', encoding='utf-8') as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_discovery_cache(env, cache):
+    try:
+        path = paths.ensure_private_dir(paths.store_root(env)) / _DISCOVERY_CACHE_NAME
+        tmp = path.with_suffix('.tmp')
+        with open(tmp, 'w', encoding='utf-8') as handle:
+            json.dump(cache, handle)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        pass  # a cache is an optimization only; losing it costs speed, never correctness.
+
+
 def discover_session_files(env=None, deadline=None):
     """`deadline`, a `time.monotonic()` value, bounds discovery itself: the first-line check
     below spawns `zstd` per compressed file, which a budgeted caller (the startup slice) must be
-    able to cut short before it, not only between the entries this generator yields."""
+    able to cut short before it, not only between the entries this generator yields.
+
+    `_session_id_and_worker`'s result for an unchanged file (same inode/mtime/size) is cached
+    across calls, under the store root, never the client's own store: a no-op re-import
+    otherwise still spawns `zstd` once per compressed rollout just to resolve an identity that
+    cannot have changed (measured: tens of seconds across hundreds of files). The cache is an
+    accelerator only — a stale or unreadable cache file is silently rebuilt, never trusted over
+    the file's own current stat.
+    """
     env = os.environ if env is None else env
     root = paths.codex_home(env) / 'sessions'
     if not root.is_dir():
         return
-    for day_dir in sorted(root.glob('*/*/*')):
-        if deadline is not None and time.monotonic() > deadline:
-            return
-        if not day_dir.is_dir():
-            continue
-        names = sorted(entry.name for entry in day_dir.iterdir()
-                       if entry.name.startswith('rollout-') and (entry.name.endswith('.jsonl') or entry.name.endswith('.jsonl.zst')))
-        for name in names:
+    cache = _load_discovery_cache(env)
+    cache_dirty = False
+    try:
+        for day_dir in sorted(root.glob('*/*/*')):
             if deadline is not None and time.monotonic() > deadline:
                 return
-            path = day_dir / name
-            name_id = _thread_id_from_name(name)
-            try:
-                info = path.stat()
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-                    yield session_file(path, CLIENT, name_id, unreadable='ownership/type refused')
+            if not day_dir.is_dir():
+                continue
+            names = sorted(entry.name for entry in day_dir.iterdir()
+                           if entry.name.startswith('rollout-') and (entry.name.endswith('.jsonl') or entry.name.endswith('.jsonl.zst')))
+            for name in names:
+                if deadline is not None and time.monotonic() > deadline:
+                    return
+                path = day_dir / name
+                name_id = _thread_id_from_name(name)
+                try:
+                    info = path.stat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                        yield session_file(path, CLIENT, name_id, unreadable='ownership/type refused')
+                        continue
+                except OSError as error:
+                    yield session_file(path, CLIENT, name_id, unreadable=str(error))
                     continue
-            except OSError as error:
-                yield session_file(path, CLIENT, name_id, unreadable=str(error))
-                continue
-            session_id, is_worker = _session_id_and_worker(path)
-            if is_worker:
-                continue
-            yield session_file(path, CLIENT, session_id or name_id)
+                key = str(path)
+                stamp = [info.st_mtime_ns, info.st_size]
+                cached = cache.get(key)
+                if isinstance(cached, list) and len(cached) == 4 and cached[0] == stamp[0] and cached[1] == stamp[1]:
+                    session_id, is_worker = cached[2], cached[3]
+                else:
+                    session_id, is_worker = _session_id_and_worker(path)
+                    cache[key] = [stamp[0], stamp[1], session_id, is_worker]
+                    cache_dirty = True
+                if is_worker:
+                    continue
+                yield session_file(path, CLIENT, session_id or name_id)
+    finally:
+        if cache_dirty:
+            _save_discovery_cache(env, cache)
 
 
 def _read_bytes(path):
@@ -165,7 +216,13 @@ def _read_bytes(path):
         except (OSError, subprocess.CalledProcessError) as error:
             raise ReaderError('zstd decompression failed for ' + str(path) + ': ' + str(error)) from error
         return result.stdout
-    return path.read_bytes()
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        # A file the user cannot read (checked here, not only at discovery time, which only
+        # catches ownership/type, not a permission bit) is a finding, never a crash of the whole
+        # import run (design contract, "Nothing skipped silently").
+        raise ReaderError('Codex rollout unreadable: ' + str(path) + ': ' + str(error)) from error
 
 
 def _text_of(content):
@@ -175,18 +232,81 @@ def _text_of(content):
                      if isinstance(block, dict) and block.get('type') in TEXT_KINDS and isinstance(block.get('text'), str))
 
 
+def _content_item_kinds(payload):
+    """What the client marks a `response_item` message's content as (design contract, "What the
+    client marks"). Native evidence: this lives under `payload.internal_chat_message_metadata_
+    passthrough.content_item_kinds`, not directly on `payload` — reading it from the wrong place
+    left every injected class (an AGENTS.md/instructions dump, a Stop-hook continuation, a skill
+    body) `unknown` instead of `client` (native defect D10)."""
+    meta = payload.get('internal_chat_message_metadata_passthrough')
+    kinds = meta.get('content_item_kinds') if isinstance(meta, dict) else None
+    return kinds if isinstance(kinds, list) else None
+
+
+# Top-level `"type"` values actually observed on this machine's real rollouts (FINDINGS.txt and
+# direct inspection), beside the ones this reader acts on (`session_meta`, `event_msg`,
+# `response_item`, `compacted`): recognised, deliberately not acted on, never "unfamiliar".
+_OTHER_KNOWN_KINDS = ('token_usage_record', 'turn_context', 'world_state', 'inter_agent_communication_metadata')
+
+
+def _new_lines(path, cursor):
+    """The lines to parse this call, and the new cursor fields describing how far they reach.
+
+    Returns `(lines, fresh, raw_offset)`. `fresh` is True when this is a first read (or a
+    compressed/immutable rollout, always read whole): every piece of per-session state the
+    caller carries across calls (`meta`, the one still-open turn, the compaction/token-size
+    trackers) starts over. `False` resumes from `cursor['raw_offset']`, reading and parsing only
+    what the file gained since then, split at the last confirmed newline so an in-progress
+    trailing write (not yet newline-terminated) is left whole for the next call, exactly as the
+    Claude reader already does.
+    """
+    compressed = path.name.endswith('.zst')
+    resumable = (not compressed and cursor.get('raw_path') == str(path)
+                and isinstance(cursor.get('raw_offset'), int) and cursor['raw_offset'] >= 0)
+    if not resumable:
+        data = _read_bytes(path)
+        return data.splitlines(), True, (None if compressed else len(data))
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ReaderError('Codex rollout ownership/type refused: ' + str(path))
+        with open(path, 'rb') as handle:
+            handle.seek(cursor['raw_offset'])
+            tail = handle.read()
+    except OSError as error:
+        raise ReaderError('Codex rollout unreadable: ' + str(path) + ': ' + str(error)) from error
+    end = tail.rfind(b'\n')
+    lines = tail[:end].split(b'\n') if end >= 0 else []
+    return lines, False, cursor['raw_offset'] + end + 1
+
+
 def read_session(entry, cursor):
-    data = _read_bytes(entry.path)
-    meta = {'cwd': None, 'model': None, 'front_end': None, 'session_id': entry.session_id}
-    turns_map = {}
+    cursor = dict(cursor) if isinstance(cursor, dict) else {}
+    path = Path(entry.path)
+    lines, fresh, raw_offset = _new_lines(path, cursor)
+
+    if fresh:
+        meta = {'cwd': None, 'model': None, 'front_end': None, 'session_id': entry.session_id}
+        current_turn = None
+        turns_map = {}
+        last_context_tokens = last_context_window = None
+        pending_compaction = None
+    else:
+        meta = {'cwd': cursor.get('cwd'), 'model': cursor.get('model'), 'front_end': cursor.get('front_end'),
+                'session_id': cursor.get('session_id') or entry.session_id}
+        current_turn = cursor.get('current_turn')
+        open_turn = cursor.get('open_turn')
+        turns_map = {current_turn: dict(open_turn)} if current_turn is not None and isinstance(open_turn, dict) else {}
+        last_context_tokens = cursor.get('last_context_tokens')
+        last_context_window = cursor.get('last_context_window')
+        pending = cursor.get('pending_compaction')
+        pending_compaction = dict(pending) if isinstance(pending, dict) else None
+
     messages = []
     compactions = []
     findings = []
-    current_turn = None
-    last_usage_total = None
-    pending_compaction = None
-    for number, line in enumerate(data.splitlines(), 1):
-        line = line.strip()
+    for number, line in enumerate(lines, 1):
+        line = line.strip() if isinstance(line, bytes) else line.strip()
         if not line:
             continue
         try:
@@ -220,16 +340,31 @@ def read_session(entry, cursor):
                     turn = turns_map.setdefault(current_turn, {'started_at': at, 'ended_at': at, 'final_answer': None})
                     turn.setdefault('files', []).extend(path for path in changes if isinstance(path, str))
                     turn['ended_at'] = at
-        elif kind == 'token_usage_record':
-            total = (payload.get('thread_token_usage') or {}).get('total_tokens')
-            if isinstance(total, (int, float)):
-                last_usage_total = total
-                if pending_compaction is not None and pending_compaction['post_tokens'] is None:
-                    pending_compaction['post_tokens'] = total
+        elif kind == 'event_msg' and payload.get('type') == 'token_count':
+            # Compaction sizes are context sizes, not the thread's cumulative counter (design
+            # contract, "Compaction sizes"; native D7): the input tokens of the *last* request
+            # and the model window in force, from this record's own `info`, never
+            # `token_usage_record`'s `thread_token_usage` (cumulative over the whole thread).
+            info = payload.get('info') if isinstance(payload.get('info'), dict) else {}
+            last_usage = info.get('last_token_usage') if isinstance(info.get('last_token_usage'), dict) else {}
+            tokens = last_usage.get('input_tokens')
+            window = info.get('model_context_window')
+            if isinstance(tokens, (int, float)):
+                last_context_tokens = tokens
+                if isinstance(window, (int, float)):
+                    last_context_window = window
+                if pending_compaction is not None and pending_compaction.get('post_tokens') is None:
+                    pending_compaction['post_tokens'] = tokens
+                    if isinstance(window, (int, float)):
+                        pending_compaction['window'] = window
+                    compactions.append(dict(pending_compaction))
                     pending_compaction = None
+        elif kind == 'event_msg':
+            pass  # a recognised envelope whose own payload.type this reader does not act on
         elif kind == 'compacted':
-            compaction = {'at': at, 'trigger': None, 'pre_tokens': last_usage_total, 'post_tokens': None}
-            compactions.append(compaction)
+            compaction = {'at': at, 'trigger': None, 'pre_tokens': last_context_tokens,
+                          'post_tokens': None, 'window': last_context_window}
+            compactions.append(dict(compaction))
             pending_compaction = compaction
         elif kind == 'response_item' and payload.get('type') in TOOL_CALL_TYPES:
             # Keyed by the triggering user message's own id, the same turn_id every message and
@@ -243,10 +378,10 @@ def read_session(entry, cursor):
             role = payload.get('role')
             msg_id = payload.get('id')
             text = _text_of(payload.get('content'))
-            kinds = payload.get('content_item_kinds')
+            kinds = _content_item_kinds(payload)
             if role == 'user':
                 marked = None
-                if isinstance(kinds, list) and kinds and any(item not in ('user.text', 'user.image') for item in kinds):
+                if kinds and any(item not in ('user.text', 'user.image') for item in kinds):
                     marked = 'injected'
                 current_turn = msg_id
                 turns_map.setdefault(msg_id, {'started_at': at, 'ended_at': at, 'final_answer': None})
@@ -256,13 +391,26 @@ def read_session(entry, cursor):
                 turn['ended_at'] = at
                 if text.strip():
                     turn['final_answer'] = text
+        elif kind in _OTHER_KNOWN_KINDS:
+            pass
+        else:
+            # "A truncated or corrupt file, a file the user cannot read and an unfamiliar record
+            # type are each stored as a finding" (design contract, "Nothing skipped silently").
+            findings.append({'path': entry.path, 'kind': 'unfamiliar-record-type', 'detail': f'type {kind}', 'at': at})
+
     turns = [Turn(turn_id, info['started_at'], info['ended_at'], info['final_answer'],
                   info.get('files', []), info.get('commands', []))
              for turn_id, info in turns_map.items()]
-    compaction_objs = [Compaction(record['at'], record['trigger'], record['pre_tokens'], record['post_tokens'], meta['model'], None)
-                       for record in compactions]
-    new_cursor = {'offset': len(data), 'session_id': meta['session_id'], 'cwd': meta['cwd'],
-                  'model': meta['model'], 'front_end': meta['front_end']}
+    compaction_objs = [Compaction(record['at'], record['trigger'], record['pre_tokens'], record.get('post_tokens'),
+                                  meta['model'], record.get('window'))
+                      for record in compactions]
+    new_cursor = {
+        'raw_path': str(path), 'raw_offset': raw_offset,
+        'session_id': meta['session_id'], 'cwd': meta['cwd'], 'model': meta['model'], 'front_end': meta['front_end'],
+        'current_turn': current_turn, 'open_turn': turns_map.get(current_turn) if current_turn is not None else None,
+        'last_context_tokens': last_context_tokens, 'last_context_window': last_context_window,
+        'pending_compaction': pending_compaction,
+    }
     return ScanResult(new_cursor, messages, turns, compaction_objs, findings)
 
 

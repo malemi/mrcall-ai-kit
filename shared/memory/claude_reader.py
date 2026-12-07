@@ -7,7 +7,7 @@ import stat
 import time
 
 from . import paths
-from .reader import ReaderError, ScanResult, Message, Turn, Compaction, PromptEntry, session_file
+from .reader import ReaderError, ScanResult, Message, Turn, Compaction, PromptEntry, session_file, finding
 
 
 CLIENT = 'claude'
@@ -60,6 +60,7 @@ def read_session(entry, cursor):
         state, ended, raw_messages = _scan.scan_claude_session(entry.path, cursor, light=False)
     except _scan.ScanError as error:
         raise ReaderError(str(error)) from error
+    findings = [finding(entry.path, item['kind'], item['detail']) for item in state.pop('_findings', [])]
     messages = []
     for item in raw_messages:
         marked = None
@@ -79,7 +80,7 @@ def read_session(entry, cursor):
     compactions = [Compaction(record.get('at'), record.get('trigger'), record.get('pre_tokens'),
                                record.get('post_tokens'), state.get('model'), None)
                    for record in state.get('compactions', [])]
-    return ScanResult(state, messages, turns, compactions, [])
+    return ScanResult(state, messages, turns, compactions, findings)
 
 
 def session_meta(cursor):

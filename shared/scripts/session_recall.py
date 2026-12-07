@@ -2,6 +2,7 @@
 """Build or search the discardable index of a frozen project corpus."""
 import argparse
 from contextlib import closing
+import datetime
 import hashlib
 import json
 import os
@@ -235,6 +236,12 @@ def _refresh(root, importer, budget=10):
         return None
 
 
+def _readable_time(at):
+    if at is None:
+        return "unknown time"
+    return datetime.datetime.fromtimestamp(at, tz=datetime.timezone.utc).isoformat(timespec="seconds")
+
+
 def cmd_search(args, importer, mpaths, mstore):
     roots = _project_roots(args, mpaths, mstore)
     terms = " ".join(args.query).split()
@@ -250,7 +257,7 @@ def cmd_search(args, importer, mpaths, mstore):
             session_clause = "AND session_id=?" if args.session else ""
             params = [match] + ([args.session] if args.session else [])
             rows = conn.execute(
-                f"SELECT text, locator, client, session_id, at, origin FROM search "
+                f"SELECT text, locator, reference, client, session_id, at, origin FROM search "
                 f"WHERE search MATCH ? AND {clause} {session_clause} ORDER BY at DESC", params).fetchall()
             hits += [dict(row, project=root) for row in rows]
             if args.context:
@@ -265,7 +272,12 @@ def cmd_search(args, importer, mpaths, mstore):
         return
     print(f"{len(hits)} matching passages.")
     for hit in hits:
-        print(f"\n{hit['locator']}  {hit['client']}/{hit['session_id']}  {hit['origin']}  {hit['at']}")
+        # Every hit reports what a reader in another client can cite: an operator message's own
+        # stable `op-` reference where it has one, the locator otherwise, and a readable time
+        # rather than raw epoch seconds (D6: a reader cited the locator, not something it could
+        # paste into `recall show`).
+        cite = hit["reference"] or hit["locator"]
+        print(f"\n{cite}  {hit['client']}/{hit['session_id']}  {hit['origin']}  {_readable_time(hit['at'])}")
         print(hit["text"])
         for turn in hit.get("context", []):
             print(f"  turn {turn['turn_id']} answer={turn['final_answer']!r} files={turn['files']} commands={turn['commands']}")
@@ -436,29 +448,98 @@ def cmd_forget(args, importer, mpaths, mstore):
     print(f"Removed {db_path}.")
 
 
-def cmd_hook(args, importer, mpaths, mstore):
-    payload = json.loads(sys.stdin.read() or "{}")
+def _hook_log(mpaths, client, event, detail):
+    try:
+        log_path = mpaths.store_root() / "hook.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a") as handle:
+            handle.write(f"{client} {event} {detail}\n")
+    except Exception:
+        pass  # the hook entry itself must never fail because its own logging did.
+
+
+def _do_hook(client, event, payload, importer, mpaths, slices):
+    """The hook's actual work, independent of how `client`/`event`/`payload` were obtained
+    (argparse's own `hook` subcommand, or the tolerant entry point below that bypasses it)."""
     cwd = payload.get("cwd") or str(Path.cwd())
     root = mpaths.project_root(cwd)
     if root is None:
         return
+    db_path = mpaths.project_db_path(root, ensure=False)
+    profile = Path(root) / "docs" / ".doc-profile"
+    if not db_path.exists() and not profile.exists():
+        # Dormant outside a harness repository: "a hook creates a project's store at its first
+        # event when the repository carries the harness profile; elsewhere a store exists only
+        # after `recall import` was run there by hand" (design contract 5a; D8).
+        return
     try:
         # Imports this hook's own session only (design contract 5a; gap G): a whole-catalog scan,
         # even budgeted, measured over one second end to end on this machine's real stores.
-        importer.import_session(root, args.client, payload.get("session_id"), path=payload.get("transcript_path"))
+        importer.import_session(root, client, payload.get("session_id"), path=payload.get("transcript_path"))
     except Exception as exc:
-        log_path = mpaths.store_root() / "hook.log"
-        with open(log_path, "a") as handle:
-            handle.write(f"{args.client} {args.event} {exc}\n")
+        _hook_log(mpaths, client, event, exc)
         return
     session_id = payload.get("session_id")
-    if args.event == "SessionStart" and payload.get("source") == "compact" and session_id:
-        text = slices.after_compaction_slice(root, args.client, session_id)
+    if event == "SessionStart" and payload.get("source") == "compact" and session_id:
+        text = slices.after_compaction_slice(root, client, session_id)
         if text:
             print(text)
-    elif args.event == "PreCompact" and args.client == "claude":
+    elif event == "PreCompact" and client == "claude":
         print("<mrcall-kit-memory kind=\"after-compaction\">The session's own operator messages and latest "
               "checkpoint are restored after this compaction; summarize accordingly.</mrcall-kit-memory>")
+
+
+def cmd_hook(args, importer, mpaths, mstore):
+    payload = json.loads(sys.stdin.read() or "{}")
+    _do_hook(args.client, args.event, payload, importer, mpaths, slices)
+
+
+def _parse_hook_argv(raw_args):
+    """`event` (the first token that is not a flag or a flag's value) and `--client`/`--client=`,
+    read without argparse's strict validation: a hook is fired by the client from a registered
+    command string, never typed by hand, so a missing or malformed argument (an old or
+    differently-registered command, a bad event name) must never make this exit nonzero (D1).
+    Either comes back `None` when absent; the caller logs and exits 0 regardless."""
+    event, client = None, None
+    index = 0
+    while index < len(raw_args):
+        token = raw_args[index]
+        if token == "--client" and index + 1 < len(raw_args):
+            client = raw_args[index + 1]
+            index += 2
+            continue
+        if token.startswith("--client="):
+            client = token.split("=", 1)[1]
+            index += 1
+            continue
+        if event is None and not token.startswith("-"):
+            event = token
+        index += 1
+    return event, client
+
+
+def run_hook_entry(raw_args, importer, mpaths, mstore):
+    """The hook entry point: exits 0 whatever happens — bad arguments, a missing `--client`, an
+    unreadable or malformed stdin payload, any exception doing the actual import — and prints
+    only what `_do_hook` itself decides the client should receive. Everything else goes to the
+    store root's log, which `recall status` shows (D1: a nonzero exit from a Stop hook reads as
+    "keep working" to Claude Code and Codex, which re-prompted/looped on the previous, argparse-
+    validated `hook` subcommand's `--client`-required exit 2)."""
+    event, client = _parse_hook_argv(raw_args)
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except Exception as exc:
+        _hook_log(mpaths, client, event, f"unreadable hook input: {exc}")
+        return
+    if not isinstance(payload, dict):
+        payload = {}
+    if not client or not event:
+        _hook_log(mpaths, client, event, "hook invoked without a recognised --client or event")
+        return
+    try:
+        _do_hook(client, event, payload, importer, mpaths, slices)
+    except Exception as exc:
+        _hook_log(mpaths, client, event, exc)
 
 
 # Startup reads what the store already holds; it does not wait on a fresh import of the client
@@ -469,7 +550,11 @@ STARTUP_REFRESH_BUDGET = 0.3
 def cmd_slice(args, importer, mpaths, mstore):
     if args.kind == "startup":
         root = _resolve_project(args, mpaths)
-        refreshed = _refresh(root, importer, budget=STARTUP_REFRESH_BUDGET)
+        # A store that does not exist yet is never created just to answer the startup text (same
+        # rule as `slices.startup_slice` itself): the bounded top-up below only ever refreshes a
+        # store that already exists, by hand or by an activated hook.
+        existed = mpaths.project_db_path(root, ensure=False).exists()
+        refreshed = _refresh(root, importer, budget=STARTUP_REFRESH_BUDGET) if existed else None
         result = slices.startup_slice(root)
         if result is not None:
             result["import_incomplete"] = bool(refreshed and refreshed.get("timed_out"))
@@ -482,6 +567,9 @@ def cmd_slice(args, importer, mpaths, mstore):
 def recall_main(argv):
     global slices, register
     importer, mpaths, mstore, slices, register = _load_memory()
+    if argv and argv[0] == "hook":
+        run_hook_entry(argv[1:], importer, mpaths, mstore)
+        return
     # Two parents for the same three flags, so --project/--all-projects/--json work both before
     # and after the subcommand name (the contract and the generated docs use both orders). The
     # subparser copy defaults to SUPPRESS: argparse reparses the shared namespace at the
@@ -548,7 +636,12 @@ def recall_main(argv):
 
     # A bare query with no subcommand name is a search, unless it collides with a subcommand
     # word. The query can follow --project/--all-projects/--json given first, so the first
-    # token that is not one of those flags or a flag's value decides, not simply argv[0].
+    # token that is not one of those flags or a flag's value decides, not simply argv[0]. A
+    # search-specific flag given before any query word (`recall --operator TERM...`, the plan's
+    # own verification-1 form) also starts with "-" and must still get "search" inserted ahead
+    # of it: only the three flags advanced over above are ever top-level, so anything else here,
+    # dash or not, belongs to a subcommand (D5: this used to stop at any leading "-" and leave
+    # `--operator` to the top-level parser, which does not know it, exit 2).
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -558,7 +651,7 @@ def recall_main(argv):
             index += 1
         else:
             break
-    if index >= len(argv) or (argv[index] not in sub.choices and not argv[index].startswith("-")):
+    if index >= len(argv) or argv[index] not in sub.choices:
         argv = argv[:index] + ["search"] + argv[index:]
 
     args = parser.parse_args(argv)

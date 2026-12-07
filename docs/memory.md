@@ -78,6 +78,41 @@ several physical rollout files, chained by the client's own `history_base`;
 they are read as the separate files they are but stored as the one session
 they represent.
 
+A repeated prompt, and two pastes whose surrounding text happens to be
+identical, each keep their own distinct, stable reference: the reference is
+derived from the prompt-history entry's own fixed position among entries
+with that same normalized text, never from processing order or from which
+of the file-backed and history-only paths happened to store it, so the same
+message gets the same reference whether its session file exists, has been
+deleted on the same store, or is read fresh into a store that never saw it
+at all.
+
+Codex's own rollout re-reads only what a growing file gained since the last
+import (a byte offset, not the whole file) once it has been read at least
+once; a compressed `.jsonl.zst` rollout, read at most once, is always read
+whole. A Claude Code or Codex file the operator cannot read, a line that
+fails to parse (other than a live file's still-growing last line), and a
+record of a type this import does not recognise at all are each a finding
+`recall status` shows, and the rest of that file, and every other file,
+still import.
+
+## Compaction sizes
+
+`recall status` lists the context size recorded at every compaction, per
+client and model. "Size" is a context size, read at the point the client
+itself recorded it, never a cumulative counter: on Codex, the input tokens
+of the last request before the compaction and the model window in force,
+from that request's own `token_count` record — never the thread's
+cumulative `token_usage_record` counter, which only ever grows and is not a
+context size at all. On OpenCode, the compaction's own row carries no size;
+the size is the last assistant message's own token fields (input, both
+cache directions, output, reasoning) summed, the one source a compaction
+row sits right after. Claude Code's own `compactMetadata` already carries
+pre/post token counts directly. A compaction recorded more than once across
+separate imports (Codex re-reports every compaction its rollout still
+holds; OpenCode's token sizes may only become knowable on a later read) is
+one row, filled in as its size becomes known, never duplicated.
+
 ## Commands
 
 Every form is invoked the same way in every client:
@@ -100,10 +135,27 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 
 `--project PATH` names another project; `--all-projects` widens a search
 beyond the current one. `--json` works on every reading command. A term that
-is also a subcommand name is searched with `recall search WORD`. Exit status
-is 0 on success, including an empty result, and 1 on a refusal or failure with
-one line on standard error; a hook entry always exits 0 and logs its own
-failure, which `recall status` shows.
+is also a subcommand name is searched with `recall search WORD`; a leading
+flag of a bare search (`recall --operator TERM...`, as the plan's own
+verification 1 writes it) is recognised the same way. Exit status is 0 on
+success, including an empty result, and 1 on a refusal or failure with one
+line on standard error. A search result cites the operator message's own
+stable `op-` reference (never a bare internal locator) so a reader in
+another client can paste it into `recall show`, and a readable time rather
+than raw epoch seconds.
+
+A hook entry (what the client itself runs, never typed by hand) always exits
+0, whatever it is given — a missing or unrecognised `--client`, an unreadable
+or malformed payload on standard input, an exception doing the import — and
+prints only what the client is meant to receive; every failure instead goes
+to the store root's own log, which `recall status` shows. A nonzero exit
+from a turn-end hook reads as "the turn is not finished" to Claude Code and
+Codex, so this holds regardless of what `recall on` happens to have
+registered. A hook creates a project's store at its first event only when
+the repository already carries the harness profile (`docs/.doc-profile`);
+elsewhere — and for every reading command or the startup text when no store
+exists yet — the store is created only by a `recall import` run there by
+hand, never implicitly.
 
 ## Origin
 
@@ -116,6 +168,16 @@ a complete prompt history, anything else is `unknown` — this covers headless
 and scripted runs; where no complete prompt history exists (OpenCode), a
 remaining message of a root session is `operator` only if the session started
 after activation. The measured support for each rule, per client, is below.
+
+On OpenCode specifically: a project command's installed `.md` body is found
+whether the session's own working directory is the project root or one of
+its subdirectories (the command lives at the project root; the search walks
+up from the session's own directory to it). OpenCode's prompt history
+carries no session at all, so a textual match against it is sound evidence
+only for a session the client's full terminal (TUI) could actually have
+produced it in: a `run`/headless session's message that happens to equal an
+unsent TUI draft elsewhere in the history is coincidence, never promoted to
+`operator`, and stays `unknown`.
 
 The ledger check only ever has something to consult for a message that
 carries the identifier supervision's own ledger would have recorded it
@@ -134,25 +196,39 @@ anything to consult there — a stated limit, not a silent gap.
 
 `doc-check.py --startup --json` gains a `memory` member when the feature is
 installed and a store exists for the repository: the project's open operator
-messages, newest first, and the closing exchange of its most recent session,
-inside the kit's memory envelope, bounded to 4,096 bytes for the member; what
-does not fit is counted, not dropped silently. `doc-start` reports it like any
-other startup fact and names `recall` for a full search, another session or
-another project. A missing feature or store adds nothing; a slow or failing
+messages, newest first, and the closing exchange of its most recent session
+— that session's own *last operator message* and that turn's final answer,
+never a message of another origin shown as the operator's, even when a
+later, non-operator message (an injected skill body, a cross-session
+notice) is the newest thing in the store — inside the kit's memory envelope,
+bounded to a hard 4,096 UTF-8 bytes for the member, envelope included. A
+message too long for what is left is cut in place with a visible mark (and,
+after a compaction, its own reference) rather than dropped outright; what
+does not fit — count and bytes — is both in the returned member's own
+fields and stated in the text itself, never silently lost. `doc-start`
+reports it like any other startup fact and names `recall` for a full
+search, another session or another project. A missing feature or store
+(never created just to answer this) adds nothing; a slow or failing
 `recall` adds an advisory and never fails the mechanical gate. A doc-harness
 installation without the feature behaves exactly as it did before this
 milestone.
 
 After a compaction, the session is given its own operator messages back,
-verbatim, with its latest checkpoint when one exists. Claude Code and Codex
-receive it through the `SessionStart`/`compact` hook each offers. OpenCode has
-no hook after a compaction; the plugin instead carries the text through its
-`context` hook, which reaches only the next primary request and is never
-persisted to any stored message — the one path, of the three the probe found,
-that satisfies both "no extra turn is spent" and "never stored as a new
-operator message" at once (measured-support table above). The checkpoint
-itself — the hand-off a session writes as its context grows — is M3; M2
-delivers only the transport that would carry it.
+verbatim, with its latest checkpoint when one exists, bounded to a hard
+8,192 UTF-8 bytes, envelope included, with the same cut-in-place-with-a-mark
+and counted-omission rule as the startup member above. Claude Code and
+Codex receive it through the `SessionStart`/`compact` hook each offers.
+OpenCode has no hook after a compaction; the plugin instead carries the text
+through its `context` hook, which reaches only the next primary request and
+is never persisted to any stored message — the one path, of the three the
+probe found, that satisfies both "no extra turn is spent" and "never stored
+as a new operator message" at once (measured-support table above). Because
+OpenCode itself never stores this text anywhere, the client's own record
+cannot show that it was delivered; the plugin's own debug log and the
+store's record of the `recall slice after-compaction` call that produced it
+are the only evidence — a stated limit, not something this milestone works
+around. The checkpoint itself — the hand-off a session writes as its
+context grows — is M3; M2 delivers only the transport that would carry it.
 
 ## Measured support
 
@@ -198,7 +274,16 @@ equivalent.
 - A turn run from a directory outside every project (a parent, meta-repository
   directory) reaches a child project only through the files it changed; a
   turn with no attributable file write from such a directory is recorded
-  nowhere, in no project's store.
+  nowhere, in no project's store. A relative path in an edit (a client tool
+  may record one instead of an absolute path) is resolved against *that
+  turn's own* working directory, never against the importer process's own
+  current directory, so a relative edit from one project's session never
+  leaks into whichever project happens to be the importer's `cwd` at read
+  time. A file reached through a symlink into the repository — the real
+  path a client's own config directory may symlink into a checkout, as
+  OpenCode's does for this repository — counts as the repository's own file
+  once resolved, the same as any other path; it still has to be *changed*
+  (not merely read) by the turn for that turn to belong here.
 - Codex's own hook payload may name a session by a segment file that
   continues an earlier one the current import run has not yet (re-)discovered
   — the turn-end/session-end hook's own targeted, single-file import,

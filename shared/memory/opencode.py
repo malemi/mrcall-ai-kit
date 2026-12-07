@@ -86,12 +86,23 @@ def _check_owned_file(path):
 
 
 def _connect_ro(path):
+    """Opens the client's own database, creating or modifying nothing beside it. A WAL-mode
+    database needs its own `-shm`/`-wal` files for a connection to track the write-ahead log,
+    and SQLite creates them if absent even for a `mode=ro` connection; `immutable=1` tells it
+    there is nothing to track because nothing will change underneath this read, which is true
+    exactly when no `-wal` file exists yet (design contract, privacy; native defect "privacy:
+    writes outside root" — `opencode.db-wal`/`-shm` were being created by a plain `mode=ro` open).
+    When a `-wal` file *does* exist (a concurrent writer may still append to it), this opens
+    plain `mode=ro` instead, consistent with a concurrent reader already being safe (probe
+    evidence, 0 errors in thousands of concurrent reads during writes)."""
     try:
         _check_owned_file(path)
     except OSError as error:
         raise ReaderError(str(error)) from error
+    wal_present = Path(str(path) + '-wal').exists()
+    mode = 'mode=ro' if wal_present else 'mode=ro&immutable=1'
     try:
-        conn = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=10)
+        conn = sqlite3.connect(f'file:{path}?{mode}', uri=True, timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA busy_timeout=10000')
         conn.execute('SELECT 1').fetchone()
@@ -103,10 +114,13 @@ def _connect_ro(path):
 def _model_label(raw):
     if not raw:
         return None
-    try:
-        value = json.loads(raw)
-    except (TypeError, ValueError):
-        return raw if isinstance(raw, str) else None
+    if isinstance(raw, dict):
+        value = raw
+    else:
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return raw if isinstance(raw, str) else None
     if not isinstance(value, dict):
         return None
     provider, model_id = value.get('providerID'), value.get('id')
@@ -256,10 +270,34 @@ def _opencode_config_dir(env):
     return base / 'opencode'
 
 
+def _project_opencode_dirs(working_dir):
+    """Every `.opencode` directory between `working_dir` and its own project root, inclusive,
+    nearest first: a session started in a subdirectory still finds the project's own commands,
+    which OpenCode keeps at the project root, not necessarily beside the session's own working
+    directory (design contract, "OpenCode origin" — "a project command expanded in a session
+    started in a subdirectory is recognised as a command")."""
+    if not working_dir:
+        return []
+    current = Path(working_dir)
+    project_root = paths.project_root(working_dir)
+    dirs = [current / '.opencode']
+    if project_root is None:
+        return dirs
+    while str(current) != project_root:
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+        dirs.append(current / '.opencode')
+        if str(current) == project_root:
+            break
+    return dirs
+
+
 def _command_templates(working_dir, env):
     """(prefix, suffix) pairs from every installed command's `$ARGUMENTS` body, project and global."""
     env = os.environ if env is None else env
-    roots = [Path(working_dir) / '.opencode'] if working_dir else []
+    roots = _project_opencode_dirs(working_dir)
     roots.append(_opencode_config_dir(env))
     pairs = []
     for root in roots:
@@ -312,6 +350,21 @@ def _session_meta_row(conn, session_id, fallback_dir, fallback_model):
     return fallback_dir, fallback_model, False
 
 
+def _token_size(tokens):
+    """The context size a compaction's own row never carries directly: the sum of the last
+    assistant message's own token fields (input, both cache directions, output, reasoning) —
+    what the verifier's independent count used (design contract, "Compaction sizes": "on OpenCode
+    what its compaction row records"); `None` when no assistant message with a usable `tokens`
+    field preceded it."""
+    if not isinstance(tokens, dict):
+        return None
+    cache = tokens.get('cache') if isinstance(tokens.get('cache'), dict) else {}
+    parts = (tokens.get('input'), cache.get('read'), cache.get('write'), tokens.get('output'), tokens.get('reasoning'))
+    if any(not isinstance(part, (int, float)) for part in parts):
+        return None
+    return sum(parts)
+
+
 def read_session(entry, cursor, env=None):
     cursor = dict(cursor) if isinstance(cursor, dict) else {}
     v1_seen = set(cursor.get('v1_seen') or [])
@@ -325,6 +378,8 @@ def read_session(entry, cursor, env=None):
         messages, turns, compactions = [], [], []
         current = None
         new_v1_seen = set(v1_seen)
+        last_assistant_tokens = None
+        last_assistant_model = None
 
         for at, typ, mid, data, parts, is_new in rows:
             if parts is not None and is_new:
@@ -354,12 +409,19 @@ def read_session(entry, cursor, env=None):
                     child_files, child_commands = _child_activity(conn, child_id)
                     current['files'].extend(child_files)
                     current['commands'].extend(child_commands)
+                if isinstance(data.get('tokens'), dict) and not data.get('error'):
+                    last_assistant_tokens = data['tokens']
+                    last_assistant_model = data.get('model') if isinstance(data.get('model'), dict) else None
             elif typ == 'compaction' and is_new:
-                compactions.append(Compaction(at, data.get('reason'), None, None, model, None))
+                size = _token_size(last_assistant_tokens)
+                compactions.append(Compaction(at, data.get('reason'), size, None,
+                                              _model_label(last_assistant_model) or model, None))
             if parts is not None and is_new:
                 for part in parts:
                     if isinstance(part, dict) and part.get('type') == 'compaction':
-                        compactions.append(Compaction(at, 'auto' if part.get('auto') else 'manual', None, None, model, None))
+                        size = _token_size(last_assistant_tokens)
+                        compactions.append(Compaction(at, 'auto' if part.get('auto') else 'manual', size, None,
+                                                      _model_label(last_assistant_model) or model, None))
         if current is not None:
             turns.append(Turn(current['id'], current['started_at'], current['ended_at'], current['final_answer'],
                               current['files'], current['commands']))

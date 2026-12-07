@@ -150,12 +150,29 @@ def claude_fresh_state(path):
             'cwd': None, 'entrypoint': None, 'model': None, 'compactions': []}
 
 
+# Every top-level `"type"` this scanner acts on, plus every one actually observed on this
+# machine's real Claude Code session files (180 files, every one of this project's and its
+# probes' sessions) that it does not: routine client-side bookkeeping records (a mode change, a
+# title, a cost snapshot, a file-history delta, ...) this importer has no reason to read, never
+# "unfamiliar". Only a genuinely novel top-level type is a finding.
+_KNOWN_RECORD_TYPES = (
+    'user', 'assistant', 'system', 'attachment', 'queue-operation',
+    'api-request', 'api-request-blob', 'api-request-shape', 'atis-latch', 'last-prompt', 'mode',
+    'permission-mode', 'bridge-session', 'session-owner', 'ai-title', 'custom-title', 'agent-name',
+    'file-history-snapshot', 'file-history-delta', 'tools-used', 'cost-state', 'frame-link',
+    'artifact-autoreact-ledger', 'artifact-comment-monitor',
+)
+
+
 def scan_claude_session(path, state, light=False):
     """Read what one Claude Code session file gained since `state`.
 
-    Returns the new state, the turns that ended and the user messages found. Raises `ScanError`
-    when the file is not an owned regular file; every JSON/line error is skipped, never raised,
-    because a live file's last line may be partial.
+    Returns the new state, the turns that ended and the user messages found, plus (in
+    `state['_findings']`, this call's own increment only, never carried forward) a finding for an
+    unparsable line that is not the very last one read this call (that last one may still be a
+    live file's in-progress write — never a finding) and for a record whose top-level `type` this
+    scanner does not recognise at all. Raises `ScanError` when the file is not an owned regular
+    file, or cannot be read at all (a permission bit `os.stat` alone does not catch).
     """
     info = os.stat(path)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
@@ -167,19 +184,27 @@ def scan_claude_session(path, state, light=False):
     else:
         state = claude_fresh_state(path)
         state['inode'] = info.st_ino
-    with open(path, 'rb') as stream:
-        stream.seek(state['offset'])
-        data = stream.read()
+    try:
+        with open(path, 'rb') as stream:
+            stream.seek(state['offset'])
+            data = stream.read()
+    except OSError as error:
+        raise ScanError('Claude history unreadable: ' + str(path) + ': ' + str(error)) from error
     end = data.rfind(b'\n')
     lines = data[:end].split(b'\n') if end >= 0 else []
     state['offset'] += end + 1
-    ended, messages = [], []
-    for line in lines:
+    ended, messages, findings = [], [], []
+    last_index = len(lines) - 1
+    for index, line in enumerate(lines):
         if not line.strip():
             continue
         try:
             item = json.loads(line)
         except ValueError:
+            if index != last_index:
+                # Not the last line read this call, so not a live file's in-progress write: a
+                # genuine corruption, never skipped silently.
+                findings.append({'kind': 'unparsable-line', 'detail': f'line {index + 1}'})
             continue
         if not isinstance(item, dict):
             continue
@@ -281,6 +306,13 @@ def scan_claude_session(path, state, light=False):
                 _unqueue(state['queue'], _digest(content), event, _queued_kind(content))
             elif item.get('operation') in ('popAll', 'clear'):
                 state['queue'], state['dequeued'] = [], 0
+        elif kind not in _KNOWN_RECORD_TYPES:
+            findings.append({'kind': 'unfamiliar-record-type', 'detail': f'type {kind}'})
+    # Overwritten, never accumulated: only this call's own new findings, since this call only
+    # ever looks at lines it has not seen before (an earlier call's findings are already a
+    # catalog row by the time `claude_reader.read_session` reports them; see store.record_finding's
+    # own de-duplication for why re-reporting an old one, if it ever happened, would be harmless).
+    state['_findings'] = findings
     return state, ended, messages
 
 

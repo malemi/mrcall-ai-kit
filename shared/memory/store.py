@@ -28,11 +28,14 @@ CREATE TABLE IF NOT EXISTS compactions(
     pre_tokens INTEGER, post_tokens INTEGER, model TEXT, window_size INTEGER);
 -- A reader that re-reads a whole file on every call (Codex) re-emits every compaction record
 -- it still holds; the index below makes a second sighting of the same recorded compaction a
--- no-op instead of a duplicate row.
-CREATE UNIQUE INDEX IF NOT EXISTS compactions_idx ON compactions(client, session_id, at, pre_tokens, post_tokens);
+-- no-op instead of a duplicate row. Keyed on (client, session_id, at) only, never on pre/post
+-- tokens: SQL treats NULL as distinct from NULL, so a compaction first seen with its post size
+-- still unknown (NULL) would otherwise insert a fresh row every time the file grows and that
+-- size becomes known, instead of filling the one row in (store.insert_compaction's upsert).
+CREATE UNIQUE INDEX IF NOT EXISTS compactions_idx ON compactions(client, session_id, at);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     text, locator UNINDEXED, client UNINDEXED, session_id UNINDEXED, at UNINDEXED,
-    origin UNINDEXED, is_operator UNINDEXED);
+    origin UNINDEXED, is_operator UNINDEXED, reference UNINDEXED);
 CREATE TABLE IF NOT EXISTS checkpoints(
     client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT);
 """
@@ -138,7 +141,8 @@ def upsert_turn(conn, client, session_id, turn):
           json.dumps(list(turn.files or [])), json.dumps(list(turn.commands or []))))
     locator = f'{client}:{session_id}:turn:{turn.id}'
     if turn.final_answer and not conn.execute('SELECT 1 FROM search WHERE locator=?', (locator,)).fetchone():
-        conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator) VALUES(?,?,?,?,?,?,0)',
+        conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator, reference) '
+                     'VALUES(?,?,?,?,?,?,0,NULL)',
                      (turn.final_answer, locator, client, session_id, turn.ended_at, 'assistant'))
     return is_new
 
@@ -171,20 +175,36 @@ def insert_message(conn, client, session_id, msg_id, turn_id, at, text, origin, 
     if cursor.rowcount == 0:
         return False
     locator = f'{client}:{session_id}:msg:{msg_id}'
-    conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator) VALUES(?,?,?,?,?,?,?)',
-                 (text, locator, client, session_id, at, origin, 1 if origin == 'operator' else 0))
+    conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator, reference) '
+                 'VALUES(?,?,?,?,?,?,?,?)',
+                 (text, locator, client, session_id, at, origin, 1 if origin == 'operator' else 0, reference))
     return True
 
 
 def insert_compaction(conn, client, session_id, compaction):
-    """Returns True when a new row was written, False on an idempotent repeat (gap F)."""
-    cursor = conn.execute("""
-        INSERT INTO compactions(client, session_id, at, trigger_kind, pre_tokens, post_tokens, model, window_size)
-        VALUES(?,?,?,?,?,?,?,?)
-        ON CONFLICT(client, session_id, at, pre_tokens, post_tokens) DO NOTHING
-    """, (client, session_id, compaction.at, compaction.trigger, compaction.pre_tokens,
-          compaction.post_tokens, compaction.model, compaction.window))
-    return cursor.rowcount > 0
+    """Insert or fill in one compaction, keyed on (client, session_id, at). Returns True only for
+    a genuinely new row (gap F's counting rule); a growth that only fills in a previously-unknown
+    size (pre/post tokens, model, window) updates the existing row in place instead of adding a
+    second one — a reader that re-emits the same compaction on every call (Codex) must not
+    duplicate it once its post size becomes known."""
+    existing = conn.execute(
+        'SELECT 1 FROM compactions WHERE client=? AND session_id=? AND at=?',
+        (client, session_id, compaction.at)).fetchone()
+    if existing is None:
+        conn.execute("""
+            INSERT INTO compactions(client, session_id, at, trigger_kind, pre_tokens, post_tokens, model, window_size)
+            VALUES(?,?,?,?,?,?,?,?)
+        """, (client, session_id, compaction.at, compaction.trigger, compaction.pre_tokens,
+              compaction.post_tokens, compaction.model, compaction.window))
+        return True
+    conn.execute("""
+        UPDATE compactions SET
+            trigger_kind=COALESCE(trigger_kind, ?), pre_tokens=COALESCE(pre_tokens, ?),
+            post_tokens=COALESCE(post_tokens, ?), model=COALESCE(model, ?), window_size=COALESCE(window_size, ?)
+        WHERE client=? AND session_id=? AND at=?
+    """, (compaction.trigger, compaction.pre_tokens, compaction.post_tokens, compaction.model, compaction.window,
+          client, session_id, compaction.at))
+    return False
 
 
 def record_finding(catalog_conn, client, path, kind, detail, at):

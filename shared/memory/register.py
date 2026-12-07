@@ -68,8 +68,8 @@ def events(runtime: str) -> tuple[str, ...]:
     raise ValueError(runtime)
 
 
-def command(event: str) -> str:
-    return f'python3 "{recall_entry()}" hook {event}'
+def command(event: str, runtime: str) -> str:
+    return f'python3 "{recall_entry()}" hook {event} --client {runtime}'
 
 
 def settings_path(runtime: str) -> Path:
@@ -81,7 +81,7 @@ def settings_path(runtime: str) -> Path:
 
 
 def hook_for(event: str, runtime: str) -> dict[str, object]:
-    hook: dict[str, object] = {"type": "command", "command": command(event)}
+    hook: dict[str, object] = {"type": "command", "command": command(event, runtime)}
     # Claude Code gives a SessionEnd hook about 1.4s (probe,
     # memory-probes-20261207/claude/NOTES.txt); Codex caps SessionEnd at 3s
     # regardless of what is asked (probe, .../codex/FINDINGS.txt Q2 EXTRA SRC).

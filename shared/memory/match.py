@@ -11,11 +11,18 @@ import re
 
 _WS = re.compile(r'\s+')
 _HISTORY_PLACEHOLDER = re.compile(r'\[(?:Pasted text #\d+(?: \+\d+ lines?)?|Image #\d+)\]')
-_SESSION_PASTE = re.compile(r'<pasted_content[^>]*>.*?</pasted_content>', re.S)
+# The real closing tag carries the same `id="..."` attribute as the opening one (probe evidence,
+# memory-probes-20261207/claude/paste.out), not a bare `</pasted_content>`.
+_SESSION_PASTE = re.compile(r'<pasted_content[^>]*>.*?</pasted_content[^>]*>', re.S)
 _MARK = '￼'
+# Codex's own skill-mention form in the prompt history is a markdown link, `[$name](path)`; the
+# rollout stores only the bare `$name` the operator actually typed (design contract, "Matching
+# and references"). Reduced to the bare form before the generic placeholder/paste normalization.
+_CODEX_SKILL_LINK = re.compile(r'\[(\$[\w-]+)\]\([^)]*\)')
 
 
 def normalize(text):
+    text = _CODEX_SKILL_LINK.sub(r'\1', text)
     text = _SESSION_PASTE.sub(_MARK, text)
     text = _HISTORY_PLACEHOLDER.sub(_MARK, text)
     return _WS.sub(' ', text).strip()

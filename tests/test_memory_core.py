@@ -5,15 +5,18 @@ Fixtures below are invented (text, identifiers, paths); none come from a real se
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'shared'))
 
-from memory import origin, importer, store, match  # noqa: E402
+from memory import origin, importer, store, match, paths, register, slices  # noqa: E402
 
 CLI = ROOT / 'shared/scripts/session_recall.py'
 
@@ -46,12 +49,19 @@ class OriginRuleTests(unittest.TestCase):
 
 class PasteMatchTests(unittest.TestCase):
     def test_placeholder_and_expanded_paste_match(self):
+        # The real closing tag carries the same `id="..."` as the opening one (probe evidence,
+        # memory-probes-20261207/claude/paste.out), not a bare `</pasted_content>`.
         prompt = 'See this:\n[Pasted text #2 +3 lines]\nthanks'
-        message = 'See this:\n\n\n<pasted_content id="abc">\nsome pasted body\nmore\n</pasted_content>\n\nthanks'
+        message = 'See this:\n\n\n<pasted_content id="abc">\nsome pasted body\nmore\n</pasted_content id="abc">\n\nthanks'
         self.assertTrue(match.matches(prompt, message))
 
     def test_unrelated_text_does_not_match(self):
         self.assertFalse(match.matches('hello there', 'completely different text'))
+
+    def test_codex_skill_mention_markdown_link_matches_the_bare_rollout_form(self):
+        history_entry = '[$fxskill](/home/u/.agents/skills/fxskill/SKILL.md) do the FIXTURE-TASK now'
+        rollout_text = '$fxskill do the FIXTURE-TASK now'
+        self.assertTrue(match.matches(history_entry, rollout_text))
 
 
 class ImporterFixtureTests(unittest.TestCase):
@@ -535,6 +545,536 @@ class LedgerConsultationTests(unittest.TestCase):
         row = conn.execute("SELECT origin FROM messages WHERE msg_id='peer-unknown-1'").fetchone()
         conn.close()
         self.assertEqual(row['origin'], 'inter-agent')
+
+
+class RepeatedPromptAndPasteReferenceTests(unittest.TestCase):
+    """Stable references: a repeated prompt, and two pastes with the same surrounding text, each
+    keep their own reference — the same before and after the session file is deleted, and
+    nothing gets stored twice (verifier reproduction e_refs.py, reran against this fix)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fx').mkdir(parents=True)
+        self.store = base / 'memory-store'
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(self.store))
+        self.session_path = self.claude_home / 'projects/-fx/sid.jsonl'
+
+    def _records(self, cwd):
+        paste_sess = ('Look at this:\n\n<pasted_content id="ab12">\nFXPASTEBODY line one\nline two\n'
+                      '</pasted_content id="ab12">\n\nwhat do you think')
+        def cl_user(uid, text, at, idx):
+            return {'type': 'user', 'uuid': uid, 'sessionId': 'sid', 'timestamp': at, 'cwd': cwd,
+                    'entrypoint': 'cli', 'origin': {'kind': 'human'},
+                    'turnOrigin': True, 'turnPosition': {'turnIndex': idx},
+                    'message': {'role': 'user', 'content': text}}
+        return [
+            cl_user('u1', 'FXCONT continue', '2026-11-01T00:01:00Z', 1),
+            cl_user('u2', 'FXOTHER something else', '2026-11-01T00:02:00Z', 2),
+            cl_user('u3', 'FXCONT continue', '2026-11-01T00:03:00Z', 3),
+            cl_user('u4', paste_sess.replace('FXPASTEBODY', 'FXPASTETWO'), '2026-11-01T00:04:00Z', 4),
+        ], paste_sess
+
+    def test_repeated_prompt_and_pastes_keep_distinct_stable_references(self):
+        cwd = str(self.repo)
+        records, paste_sess = self._records(cwd)
+        first = {'type': 'user', 'uuid': 'u0', 'sessionId': 'sid', 'timestamp': '2026-11-01T00:00:00Z', 'cwd': cwd,
+                'origin': {'kind': 'human'},  # no promptSource: "first prompt of a session" (as observed)
+                'message': {'role': 'user', 'content': paste_sess}}
+        with open(self.session_path, 'w') as handle:
+            for record in [first] + records:
+                handle.write(json.dumps(record) + '\n')
+        paste_hist = 'Look at this:\n[Pasted text #1 +2 lines]\nwhat do you think'
+        history_path = self.claude_home / 'history.jsonl'
+        with open(history_path, 'w') as handle:
+            for entry in [
+                {'display': paste_hist, 'pastedContents': {'1': {'id': 1, 'content': 'FXPASTEBODY line one\nline two'}},
+                 'timestamp': 1700000000000, 'project': cwd, 'sessionId': 'sid'},
+                {'display': 'FXCONT continue', 'pastedContents': {}, 'timestamp': 1700000010000, 'project': cwd, 'sessionId': 'sid'},
+                {'display': 'FXOTHER something else', 'pastedContents': {}, 'timestamp': 1700000020000, 'project': cwd, 'sessionId': 'sid'},
+                {'display': 'FXCONT continue', 'pastedContents': {}, 'timestamp': 1700000030000, 'project': cwd, 'sessionId': 'sid'},
+                {'display': paste_hist, 'pastedContents': {'1': {'id': 1, 'contentHash': 'deadbeef'}},
+                 'timestamp': 1700000040000, 'project': cwd, 'sessionId': 'sid'},
+            ]:
+                handle.write(json.dumps(entry) + '\n')
+
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        before = {row['msg_id']: row['reference'] for row in conn.execute(
+            "SELECT msg_id, reference FROM messages WHERE client='claude' AND session_id='sid'")}
+        conn.close()
+        self.assertEqual(len(set(before.values())), 5, before)  # five distinct messages, five distinct references
+        self.assertEqual(before['u1'] == before['u3'], False)  # the repeated "FXCONT continue" keeps two refs
+        self.assertEqual(before['u0'] == before['u4'], False)  # the two pastes keep two refs
+
+        self.session_path.unlink()
+        env2 = dict(self.env, MRCALL_KIT_MEMORY_HOME=str(Path(self.tmp.name) / 'memory-store-2'))
+        importer.import_project(self.repo, env=env2, clients=['claude'])
+        conn2 = store.open_project_db(self.repo, env2)
+        after = {row['msg_id']: row['reference'] for row in conn2.execute(
+            "SELECT msg_id, reference FROM messages WHERE client='claude' AND session_id='sid'")}
+        conn2.close()
+        self.assertEqual(len(after), 5)
+        self.assertEqual(sorted(before.values()), sorted(after.values()),
+                         'every reference the file-backed import gave survives the file disappearing')
+
+
+class RelativeEditPathScopeTests(unittest.TestCase):
+    """A relative path a client's edit tool records is resolved against the session's own
+    working directory, never against the importer's own current directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+
+    def make_repo(self, name):
+        repo = self.base / name
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        return repo
+
+    def test_relative_edit_path_does_not_leak_into_whichever_project_the_importer_runs_from(self):
+        repo_a = self.make_repo('repo-a')  # the importer will run with this as cwd
+        repo_b = self.make_repo('repo-b')  # the session whose relative edit must stay scoped to B
+        directory = self.claude_home / 'projects/-rel'
+        directory.mkdir(parents=True)
+        session_id = 'srel'
+        records = [
+            {'type': 'user', 'uuid': 'r1', 'sessionId': session_id, 'timestamp': '2026-01-01T00:00:00Z',
+             'cwd': str(repo_b), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FIXTURE-RELPATH-EDIT edit relative'}},
+            {'type': 'assistant', 'uuid': 'ra1', 'sessionId': session_id, 'timestamp': '2026-01-01T00:00:05Z',
+             'message': {'role': 'assistant', 'model': 'fixture-model', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': 'done'},
+                                     {'type': 'tool_use', 'name': 'Edit', 'input': {'file_path': 'relative/f.txt'}}]}},
+        ]
+        with open(directory / f'{session_id}.jsonl', 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        previous_cwd = os.getcwd()
+        os.chdir(repo_a)  # the importer's own process cwd happens to be a DIFFERENT project
+        try:
+            importer.import_project(repo_a, env=self.env, clients=['claude'])
+        finally:
+            os.chdir(previous_cwd)
+        conn_a = store.open_project_db(repo_a, self.env)
+        leaked = conn_a.execute("SELECT 1 FROM messages WHERE text LIKE '%RELPATH-EDIT%'").fetchone()
+        conn_a.close()
+        self.assertIsNone(leaked, "repo B's relative-path edit must never appear in repo A's store")
+
+
+class StartupAndAfterCompactionSliceTests(unittest.TestCase):
+    """UTF-8 byte bounds, the operator-only closing exchange, and "no store, creates nothing"."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects/-fx').mkdir(parents=True)
+        self.store_root = self.base / 'memory-store'
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(self.store_root),
+                        MRCALL_KIT_HOME=str(self.base / 'kit'))
+        (self.base / 'kit').mkdir()
+        (self.base / 'kit' / 'memory.on').write_text('1000')
+        # `paths.kit_home()` (and so `paths.is_active()`/`_activation_time()`, which
+        # `importer.import_project` calls in-process, not through a subprocess) always reads the
+        # real `os.environ`, never the `env` dict passed around here: set it for real, restored
+        # after the test.
+        self._previous_kit_home = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = str(self.base / 'kit')
+        self.addCleanup(self._restore_kit_home)
+
+    def _restore_kit_home(self):
+        if self._previous_kit_home is None:
+            os.environ.pop('MRCALL_KIT_HOME', None)
+        else:
+            os.environ['MRCALL_KIT_HOME'] = self._previous_kit_home
+
+    def write_session(self, session_id, records):
+        path = self.claude_home / 'projects/-fx' / f'{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        return path
+
+    def test_no_store_yet_answers_none_and_creates_nothing(self):
+        result = slices.startup_slice(self.repo, self.env)
+        self.assertIsNone(result)
+        self.assertFalse(Path(self.env['MRCALL_KIT_MEMORY_HOME']).exists())
+        self.assertEqual(slices.after_compaction_slice(self.repo, 'claude', 'nope', self.env), '')
+        self.assertFalse(Path(self.env['MRCALL_KIT_MEMORY_HOME']).exists())
+
+    def test_startup_member_stays_within_the_utf8_bound_with_many_multibyte_open_messages(self):
+        cwd = str(self.repo)
+        records = []
+        for index in range(60):
+            records.append({'type': 'user', 'uuid': f'u{index}', 'sessionId': 'sbnd', 'timestamp': f'2026-01-01T00:{index:02d}:00Z',
+                            'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                            'turnOrigin': True, 'turnPosition': {'turnIndex': index},
+                            'message': {'role': 'user', 'content': f'FXOPEN{index:02d} ' + ('é€漢' * 40)}})
+        self.write_session('sbnd', records)
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        result = slices.startup_slice(self.repo, self.env)
+        self.assertIsNotNone(result)
+        self.assertLessEqual(result['bytes'], slices.STARTUP_BOUND)
+        self.assertEqual(result['bytes'], len(result['text'].encode('utf-8')))
+        self.assertGreater(result['remaining_bytes'], 0)
+
+    def test_closing_exchange_is_the_last_operator_message_never_an_injected_one(self):
+        cwd = str(self.repo)
+        records = [
+            {'type': 'user', 'uuid': 'c1', 'sessionId': 'scl', 'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd,
+             'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FXCLOSEOP real operator'}},
+            {'type': 'assistant', 'uuid': 'ca', 'sessionId': 'scl', 'timestamp': '2026-01-01T00:00:05Z',
+             'message': {'role': 'assistant', 'model': 'fixture-model', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': 'FXCLOSEANSWER'}]}},
+            {'type': 'user', 'uuid': 'c2', 'sessionId': 'scl', 'timestamp': '2026-01-01T00:01:00Z', 'cwd': cwd,
+             'isMeta': True, 'origin': {'kind': 'human'},
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 1},
+             'message': {'role': 'user', 'content': 'FXCLOSEINJ skill body injected'}},
+        ]
+        self.write_session('scl', records)
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        result = slices.startup_slice(self.repo, self.env)
+        self.assertIn('FXCLOSEOP', result['text'])
+        self.assertIn('FXCLOSEANSWER', result['text'])
+        self.assertNotIn('FXCLOSEINJ', result['text'])
+
+    def test_after_compaction_bounds_a_single_huge_message_with_a_cut_mark_and_reference(self):
+        cwd = str(self.repo)
+        records = [{'type': 'user', 'uuid': 'h1', 'sessionId': 'sah', 'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd,
+                    'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                    'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+                    'message': {'role': 'user', 'content': 'FXAFTHUGE ' + ('y' * 12000)}}]
+        self.write_session('sah', records)
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        text = slices.after_compaction_slice(self.repo, 'claude', 'sah', self.env)
+        self.assertLessEqual(len(text.encode('utf-8')), slices.AFTER_COMPACTION_BOUND)
+        self.assertIn('FXAFTHUGE', text)
+        self.assertIn('op-', text)  # the cut message's own reference stays visible
+
+
+class HookEntryTests(unittest.TestCase):
+    """D1 (a hook always exits 0, and every command `recall on` registers is one the entry
+    accepts) and D8 (a hook creates a store only where the repository carries the harness
+    profile, elsewhere only "by hand"/`recall import`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.base / 'claude-home-unused'),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'),
+                        MRCALL_KIT_HOME=str(self.base / 'kit'))
+
+    def run_hook(self, args, stdin_payload):
+        return subprocess.run([sys.executable, str(CLI), 'hook', *args], cwd=str(self.repo),
+                              input=json.dumps(stdin_payload), text=True, capture_output=True, env=self.env)
+
+    def test_every_registered_hook_command_is_accepted_and_exits_0(self):
+        for runtime, events in (('claude', register.CLAUDE_EVENTS), ('codex', register.CODEX_EVENTS)):
+            for event in events:
+                command = register.command(event, runtime)
+                tokens = shlex.split(command)
+                self.assertEqual(tokens[0], 'python3')
+                hook_args = tokens[2:]  # drop `python3 "<entry>"`; the rest is what the client actually runs
+                self.assertEqual(hook_args[:2], ['hook', event])
+                self.assertIn('--client', hook_args)
+                self.assertIn(runtime, hook_args)
+                payload = {'session_id': 'sid-reg', 'cwd': str(self.repo), 'source': 'compact',
+                          'transcript_path': str(self.base / 'nonexistent.jsonl')}
+                result = subprocess.run([sys.executable, str(CLI), *hook_args], cwd=str(self.repo),
+                                        input=json.dumps(payload), text=True, capture_output=True, env=self.env)
+                self.assertEqual(result.returncode, 0, f'{runtime} {event}: {result.stderr}')
+
+    def test_hook_entry_exits_0_on_a_missing_client(self):
+        # The exact bug: the command string `recall on` used to register (before D1's fix) left
+        # `--client` off, which the strict `hook` subcommand's `required=True` turned into exit 2
+        # — read by Claude Code/Codex as "keep working" and looped (native evidence).
+        result = self.run_hook(['Stop'], {'session_id': 'sid', 'cwd': str(self.repo)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def test_hook_entry_exits_0_on_an_unreadable_stdin_payload(self):
+        result = subprocess.run([sys.executable, str(CLI), 'hook', 'Stop', '--client', 'claude'],
+                                cwd=str(self.repo), input='not json at all {{{', text=True,
+                                capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hook_entry_exits_0_on_a_bad_event_name(self):
+        result = self.run_hook(['NotARealEvent', '--client', 'claude'], {'session_id': 'sid', 'cwd': str(self.repo)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hook_creates_no_store_outside_a_harness_repository(self):
+        result = self.run_hook(['Stop', '--client', 'claude'],
+                               {'session_id': 'sid', 'cwd': str(self.repo), 'transcript_path': str(self.base / 'none.jsonl')})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(Path(self.env['MRCALL_KIT_MEMORY_HOME']).exists(),
+                         'docs/.doc-profile is absent and no store existed yet: the hook must create none')
+
+    def test_hook_creates_a_store_when_the_repository_carries_the_harness_profile(self):
+        (self.repo / 'docs').mkdir()
+        (self.repo / 'docs' / '.doc-profile').write_text('leaf\n')
+        claude_home = self.base / 'claude-home'
+        (claude_home / 'projects/-fx').mkdir(parents=True)
+        session_path = claude_home / 'projects/-fx' / 'sid.jsonl'
+        with open(session_path, 'w') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'u1', 'sessionId': 'sid', 'timestamp': '2026-01-01T00:00:00Z',
+                                     'cwd': str(self.repo), 'message': {'role': 'user', 'content': 'FXPROFILE hello'}}) + '\n')
+        env = dict(self.env, CLAUDE_CONFIG_DIR=str(claude_home))
+        result = subprocess.run([sys.executable, str(CLI), 'hook', 'Stop', '--client', 'claude'], cwd=str(self.repo),
+                                input=json.dumps({'session_id': 'sid', 'cwd': str(self.repo), 'transcript_path': str(session_path)}),
+                                text=True, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(paths.project_db_path(self.repo, env, ensure=False).exists())
+
+
+class ActivationTimeTests(unittest.TestCase):
+    """D4: the activation flag is written as ISO-8601 text (`register.write_flag`) and must be
+    read back as that same time, not silently fall back to "now" (which made every message
+    `imported`, never `open`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects/-fx').mkdir(parents=True)
+        (self.base / 'kit').mkdir()
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'),
+                        MRCALL_KIT_HOME=str(self.base / 'kit'))
+        # See StartupAndAfterCompactionSliceTests.setUp: `register.write_flag`/`paths.kit_home`
+        # always read the real `os.environ`.
+        self._previous_kit_home = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = str(self.base / 'kit')
+        self.addCleanup(self._restore_kit_home)
+
+    def _restore_kit_home(self):
+        if self._previous_kit_home is None:
+            os.environ.pop('MRCALL_KIT_HOME', None)
+        else:
+            os.environ['MRCALL_KIT_HOME'] = self._previous_kit_home
+
+    def test_a_message_after_the_real_iso_activation_flag_starts_open(self):
+        register.write_flag(dry_run=False)  # the real function under test: writes ISO-8601 text
+        flag_text = (self.base / 'kit' / 'memory.on').read_text()
+        self.assertIn('T', flag_text)  # confirms this is really ISO text, not a bare float
+        after = time.time() + 5
+        with open(self.claude_home / 'projects/-fx/sid.jsonl', 'w') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'u1', 'sessionId': 'sid', 'timestamp':
+                                     time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(after)), 'cwd': str(self.repo),
+                                     'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                                     'message': {'role': 'user', 'content': 'FXAFTERACT hello'}}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute("SELECT state FROM messages WHERE msg_id='u1'").fetchone()
+        conn.close()
+        self.assertEqual(row['state'], 'open')
+
+
+class SearchOutputTests(unittest.TestCase):
+    """D6: a search hit prints a citable `op-` reference (not a locator) and a readable time
+    (not raw epoch seconds)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fx').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        with open(self.claude_home / 'projects/-fx/sid.jsonl', 'w') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'u1', 'sessionId': 'sid', 'timestamp': '2026-01-02T03:04:05Z',
+                                     'cwd': str(self.repo), 'entrypoint': 'cli', 'origin': {'kind': 'human'},
+                                     'promptSource': 'typed', 'message': {'role': 'user', 'content': 'FXSEARCHCITE hello'}}) + '\n')
+
+    def test_search_output_shows_the_reference_and_a_readable_time(self):
+        result = subprocess.run([sys.executable, str(CLI), 'FXSEARCHCITE'], cwd=str(self.repo),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('op-', result.stdout)
+        self.assertIn('2026-01-02', result.stdout)
+        self.assertNotIn('locator', result.stdout)
+
+
+class HistoryOnlyProjectResolutionCacheTests(unittest.TestCase):
+    """`_history_only_sessions` calls a reader's own `history_project` (a `git` subprocess) once
+    per distinct `entry.project` string, not once per history-only session: measured on this
+    machine's real Claude prompt history, 1,615 sessions sharing a handful of working
+    directories took 5.6s unmemoized, blowing straight through the startup budget."""
+
+    class _StubEntry:
+        def __init__(self, project, at):
+            self.project = project
+            self.at = at
+            self.text = f'FIXTURE-TEXT {project} {at}'
+            self.incomplete = False
+
+    class _StubReader:
+        def __init__(self, resolver):
+            self.calls = []
+            self._resolver = resolver
+
+        def history_project(self, entry):
+            self.calls.append(entry.project)
+            return self._resolver(entry.project)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.env = dict(os.environ, MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+
+    def test_project_resolution_is_memoized_by_project_string(self):
+        root = str(self.repo)
+        reader = self._StubReader(lambda project: root if project == root else None)
+        history_by_session = {}
+        for index in range(300):  # many sessions, only two distinct project strings
+            project = root if index % 2 == 0 else '/somewhere/else'
+            history_by_session[f'sess-{index}'] = [(self._StubEntry(project, 1700000000.0 + index), 0)]
+        catalog = store.open_catalog_db(self.env)
+        project_db = store.open_project_db(self.repo, self.env)
+        try:
+            result = importer._history_only_sessions(reader, 'claude', project_db, catalog, root,
+                                                      history_by_session, set())
+        finally:
+            project_db.close()
+            catalog.close()
+        self.assertEqual(result['sessions_added'], 150)  # only the ones matching `root`
+        self.assertEqual(len(set(reader.calls)), 2, 'history_project was called once per distinct project string')
+        self.assertLess(len(reader.calls), 300, 'history_project must not be called once per session')
+
+    def test_a_past_deadline_stops_the_loop_without_raising(self):
+        root = str(self.repo)
+        reader = self._StubReader(lambda project: root)
+        history_by_session = {f'sess-{i}': [(self._StubEntry(root, 1700000000.0 + i), 0)] for i in range(5)}
+        catalog = store.open_catalog_db(self.env)
+        project_db = store.open_project_db(self.repo, self.env)
+        try:
+            result = importer._history_only_sessions(reader, 'claude', project_db, catalog, root,
+                                                      history_by_session, set(), deadline=time.monotonic() - 1)
+        finally:
+            project_db.close()
+            catalog.close()
+        self.assertEqual(result['sessions_added'], 0)
+
+
+class OpenCodeRunPromptOriginTests(unittest.TestCase):
+    """OpenCode origin: a `run` prompt that happens to equal an unsent draft in the text-only
+    prompt history is not the operator's — the history has no session to scope the match to, so
+    without this gate a `run`/headless session's own message would wrongly borrow a TUI draft's
+    coincidental textual match."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.data_home = self.base / 'data'
+        self.state_home = self.base / 'state'
+        (self.data_home / 'opencode').mkdir(parents=True)
+        (self.state_home / 'opencode').mkdir(parents=True)
+        self.env = dict(os.environ, XDG_DATA_HOME=str(self.data_home), XDG_STATE_HOME=str(self.state_home),
+                        XDG_CONFIG_HOME=str(self.base / 'config'), HOME=str(self.base),
+                        CLAUDE_CONFIG_DIR=str(self.base / 'claude-home-unused'),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+
+    def test_run_session_message_equal_to_an_unsent_tui_draft_stays_unknown(self):
+        import sqlite3
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_memory_opencode_reader import SCHEMA  # noqa: E402 (the fixture's own real-shaped schema)
+        db_path = self.data_home / 'opencode' / 'opencode.db'
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript(SCHEMA)
+        conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    ('run1', 'p', None, str(self.repo), 't', '2.0.32', 'build', None, 1000, 2000, None))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m1', 'run1', 'user', 0, 1000, json.dumps({'text': 'FXDRAFTTEXT never sent in the tui'})))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m2', 'run1', 'assistant', 1, 1100, json.dumps({'content': [{'type': 'text', 'text': 'ok'}]})))
+        conn.commit()
+        conn.close()
+        (self.state_home / 'opencode' / 'prompt-history.jsonl').write_text(
+            json.dumps({'text': 'FXDRAFTTEXT never sent in the tui'}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['opencode'])
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute("SELECT origin FROM messages WHERE client='opencode' AND msg_id='m1'").fetchone()
+        conn.close()
+        self.assertEqual(row['origin'], 'unknown')
+
+
+class BareOperatorQueryTests(unittest.TestCase):
+    """D5: `recall --operator TERM...`, the plan's own verification-1 form, must not exit 2."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fx').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        with open(self.claude_home / 'projects/-fx/sid.jsonl', 'w') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'u1', 'sessionId': 'sid', 'timestamp': '2026-01-02T03:04:05Z',
+                                     'cwd': str(self.repo), 'entrypoint': 'cli', 'origin': {'kind': 'human'},
+                                     'promptSource': 'typed', 'message': {'role': 'user', 'content': 'FXBAREOP hello'}}) + '\n')
+
+    def test_bare_operator_flag_before_the_query_is_accepted(self):
+        result = subprocess.run([sys.executable, str(CLI), '--operator', 'FXBAREOP'], cwd=str(self.repo),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('FXBAREOP', result.stdout)
 
 
 if __name__ == '__main__':

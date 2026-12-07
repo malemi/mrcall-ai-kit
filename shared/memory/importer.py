@@ -6,7 +6,8 @@ per-file cursor) means a session whose turns touch two projects is read once for
 that imports it; this costs a repeat parse in that rare case and keeps every project's import
 independent and correct without a shared cache of parsed messages.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
+import datetime
 import hashlib
 import importlib
 import importlib.util
@@ -40,18 +41,28 @@ def _belongs(working_dir, root):
     return resolved == str(root) if resolved else False
 
 
-def _touches(turn, root):
+def _touches(turn, root, working_dir=None):
     """Whether any file `turn` changed lies under `root`: design contract, "Store" — "a turn
     belongs to the repository of its working directory and to any repository whose files it
     changed, so work done from a meta-repository reaches the child it touched" (gap I). A plain
     path prefix check, not a `git rev-parse` per file: the importer already runs once per project
-    per file, and every reader's `files` are the client's own absolute paths."""
+    per file, and every reader's `files` are the client's own absolute paths.
+
+    A relative path in an edit (a client tool may record one) is resolved against the session's
+    own working directory, never against this process's current directory — resolving it with
+    the importer's own `os.getcwd()` would make a turn of one project appear to touch whichever
+    other project happened to be the caller's cwd at import time."""
     prefix = str(Path(root).resolve()) + os.sep
+    base = Path(working_dir) if working_dir else None
     for file_path in (turn.files or ()):
+        path = Path(file_path)
         try:
-            resolved = str(Path(file_path).resolve())
+            if not path.is_absolute() and base is not None:
+                resolved = str((base / path).resolve())
+            else:
+                resolved = str(path.resolve())
         except OSError:
-            resolved = str(file_path)
+            resolved = str(path)
         if resolved == prefix[:-1] or resolved.startswith(prefix):
             return True
     return False
@@ -108,9 +119,22 @@ def _ledger_known(client_ids):
 
 
 def _activation_time():
+    """The flag's own recorded time (`register.write_flag` writes an ISO-8601 UTC timestamp),
+    falling back to a bare float for a flag written some other way. Falling back to "now" on any
+    parse failure made every message `imported`, never `open` (every message's own time is
+    necessarily before "now" at read time): parse both shapes, and raise only on genuine
+    corruption/absence, which the caller already treats as "not active"."""
     try:
-        return float(paths.activation_flag_path().read_text().strip())
-    except (OSError, ValueError):
+        text = paths.activation_flag_path().read_text().strip()
+    except OSError:
+        return time.time()
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        return datetime.datetime.fromisoformat(text).timestamp()
+    except ValueError:
         return time.time()
 
 
@@ -118,50 +142,70 @@ def _reference(client, session_id, key):
     return 'op-' + hashlib.sha256(f'{client}:{session_id}:{key}'.encode()).hexdigest()[:10]
 
 
-def _history_key(entry):
+def _history_key(entry, occurrence=0):
     """The part of a reference that depends only on the prompt-history entry itself, never on a
     session file's own internal id — so a message matched to this entry gets the same reference
     whether or not its session file still exists (design contract section 3, "stable references";
     gap A: "the same stable reference it had, or would have had, while the session file
-    existed")."""
-    return 'hist:' + match.normalize(entry.text)
+    existed"). `occurrence` disambiguates a repeated prompt or a paste with the same surrounding
+    text (whose normalized text is therefore identical to an earlier entry's): it is the entry's
+    own, fixed position among entries of this session/client with that same normalized text,
+    computed once in `_load_prompt_history` from the history alone — never from which message or
+    import run happens to consume it — so two distinct entries that normalize alike keep two
+    distinct, stable references "the same before and after the session file is deleted"."""
+    base = 'hist:' + match.normalize(entry.text)
+    return base if occurrence == 0 else f'{base}:{occurrence}'
 
 
 def _load_prompt_history(reader, env):
     """Every prompt-history entry, indexed for the origin rule's rule 3.
 
-    `by_session[session_id]` holds entries with a session id (Claude Code, Codex); `loose` holds
-    every entry's text for a client whose history carries none (OpenCode), matched by text alone.
-    Drafts and image placeholders are kept out of the match pools (never silently dropped from
-    the source iteration itself) because neither can ever be the text of a real message.
+    `by_session[session_id]` holds `(entry, occurrence)` pairs with a session id (Claude Code,
+    Codex); `loose` holds the same pairs for a client whose history carries none (OpenCode),
+    matched by text alone. `occurrence` is the 0-based count of earlier entries in the same pool
+    with an equal normalized text (see `_history_key`). Drafts and image placeholders are kept
+    out of the match pools (never silently dropped from the source iteration itself) because
+    neither can ever be the text of a real message.
     """
     by_session = defaultdict(list)
     loose = []
     if not hasattr(reader, 'read_prompt_history'):
         return by_session, loose
+    seen = Counter()
     for entry in reader.read_prompt_history(env):
         if entry.is_draft or entry.is_placeholder or not entry.text:
             continue
+        normalized = match.normalize(entry.text)
+        pool_key = entry.session_id or None
+        occurrence = seen[(pool_key, normalized)]
+        seen[(pool_key, normalized)] += 1
         if entry.session_id:
-            by_session[entry.session_id].append(entry)
+            by_session[entry.session_id].append((entry, occurrence))
         else:
-            loose.append(entry)
+            loose.append((entry, occurrence))
     return by_session, loose
 
 
-def _match_prompt(by_session, loose, session_id, text):
-    """(matched, entry): `matched` is True/False once a prompt history exists for this
-    client/session, or `None` when there is none at all to match against. `entry` is the
-    `PromptEntry` that matched, when one did, so the caller can derive a reference from the
-    history entry itself rather than from the session file's own message id."""
+def _match_prompt(by_session, loose, session_id, text, skip=0):
+    """(matched, (entry, occurrence)): `matched` is True/False once a prompt history exists for
+    this client/session, or `None` when there is none at all to match against. `skip` is how many
+    earlier operator messages of this session already consumed an entry with this normalized
+    text (a DB-grounded count the caller supplies), so a second occurrence of a repeated prompt
+    or paste is matched to the SECOND history entry with that text, not the first one again."""
     if not by_session and not loose:
         return None, None
-    for candidate in by_session.get(session_id, ()):
+    seen = 0
+    for candidate, occurrence in by_session.get(session_id, ()):
         if match.matches(candidate.text, text):
-            return True, candidate
-    for candidate in loose:
+            if seen == skip:
+                return True, (candidate, occurrence)
+            seen += 1
+    seen = 0
+    for candidate, occurrence in loose:
         if match.matches(candidate.text, text):
-            return True, candidate
+            if seen == skip:
+                return True, (candidate, occurrence)
+            seen += 1
     return False, None
 
 
@@ -208,7 +252,7 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
     # A turn whose working directory is elsewhere still belongs to `root` when it changed one of
     # this project's own files (gap I: "a session started in a parent directory" — a turn run
     # from a meta-repository that edited a file inside this child repository).
-    turns = result.turns if own_belongs else [turn for turn in result.turns if _touches(turn, root)]
+    turns = result.turns if own_belongs else [turn for turn in result.turns if _touches(turn, root, working_dir)]
     belongs = bool(own_belongs or turns)
     for finding in result.findings:
         detail = finding.get('detail') if isinstance(finding, dict) else finding.detail
@@ -231,19 +275,44 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
         started_after = activated and (first_at or 0) >= _activation_time()
         ledger_ids = [message.client_id for message in messages if getattr(message, 'client_id', None)]
         known_ids = _ledger_known(ledger_ids)
+        # OpenCode's prompt history is text-only (no session, no time): a textual match against
+        # it is only meaningful evidence for a session the TUI itself could have produced it in.
+        # A `run`/headless session's prompt happening to equal an unrelated, unsent TUI draft is
+        # coincidence, never the operator's (design contract, "OpenCode origin"); gating the pool
+        # per session rather than trusting rule 4's plain no-match keeps that prompt `unknown`.
+        loose_for_matching = ([] if (client == 'opencode' and front_end != 'tui') else history_loose)
+        # How many existing operator messages of this session already carry a given normalized
+        # text: the skip count that lets a repeated prompt or a paste with the same surrounding
+        # text match the *next* history entry with that text, not the first one again (stable
+        # references across the session file's own disappearance; design contract, "Matching and
+        # references").
+        existing_norm_counts = Counter(
+            match.normalize(row['text']) for row in project_db.execute(
+                'SELECT text FROM messages WHERE client=? AND session_id=? AND origin=?',
+                (client, session_id, 'operator')).fetchall())
         for message in messages:
             if store.message_exists(project_db, client, session_id, message.id):
                 continue
-            prompt_match, matched_entry = _match_prompt(history_by_session, history_loose, session_id, message.text)
+            normalized = match.normalize(message.text)
+            skip = existing_norm_counts[normalized]
+            prompt_match, matched_pair = _match_prompt(history_by_session, loose_for_matching, session_id,
+                                                        message.text, skip=skip)
             decided, rule = origin.classify(
                 message.text, message.at, message.client_marked_origin, prompt_match,
                 complete_history, started_after, known_to_ledger=getattr(message, 'client_id', None) in known_ids)
             if decided == 'operator':
-                key = _history_key(matched_entry) if matched_entry is not None else 'msg:' + str(message.id)
-                incomplete = bool(matched_entry is not None and matched_entry.incomplete)
+                if matched_pair is not None:
+                    candidate, occurrence = matched_pair
+                    key = _history_key(candidate, occurrence)
+                    incomplete = bool(candidate.incomplete)
+                else:
+                    key = 'msg:' + str(message.id)
+                    incomplete = False
                 state = 'imported' if not activated or (message.at or 0) < _activation_time() else 'open'
                 added = _insert_operator_message(project_db, client, session_id, message.id, message.turn_id,
                                                  message.at, message.text, rule, key, state, incomplete)
+                if added:
+                    existing_norm_counts[normalized] += 1
             else:
                 added = store.insert_message(project_db, client, session_id, message.id, message.turn_id,
                                              message.at, message.text, decided, rule, None, None)
@@ -268,54 +337,73 @@ def _merge(totals, increment):
         totals[key] = totals.get(key, 0) + value
 
 
-def _history_only_sessions(reader, client, project_db, catalog, root, history_by_session, discovered_ids):
+def _history_only_sessions(reader, client, project_db, catalog, root, history_by_session, discovered_ids,
+                           deadline=None):
     """Sessions a client's prompt history still holds whose own file is gone (gap A): every
     message such a session has is the prompt history's own, in order, each stored exactly as a
     file-sourced operator message would be, under the same stable reference (`_history_key`).
     Only a reader that can tell which project a history-only session belongs to
     (`history_project`, Claude's own `project` field) participates; without it the entries stay
     unclassified rather than guessed into a project they may not belong to.
+
+    `history_project` resolves a project root with a `git` subprocess (`paths.project_root`);
+    called once per distinct `entry.project` string, memoized here, instead of once per
+    history-only session (measured: 1,615 sessions on this machine, almost all sharing a
+    handful of working directories, took 5.6s unmemoized — the startup budget's whole point).
+    `deadline`, a `time.monotonic()` value, additionally bounds the loop itself for whatever
+    distinct-project variety a cache cannot absorb.
     """
     if not hasattr(reader, 'history_project'):
         return {'messages_added': 0, 'sessions_added': 0}
+    project_cache = {}
+
+    def cached_project(entry):
+        key = getattr(entry, 'project', None)
+        if key not in project_cache:
+            project_cache[key] = reader.history_project(entry)
+        return project_cache[key]
+
     added_messages = added_sessions = 0
-    for session_id, entries in history_by_session.items():
+    for session_id, pairs in history_by_session.items():
+        if deadline is not None and time.monotonic() > deadline:
+            break
         if session_id in discovered_ids:
             continue
-        ordered = sorted(entries, key=lambda entry: entry.at if entry.at is not None else 0)
+        ordered = sorted(pairs, key=lambda pair: pair[0].at if pair[0].at is not None else 0)
         project = None
-        for entry in ordered:
-            project = reader.history_project(entry)
+        for entry, _occurrence in ordered:
+            project = cached_project(entry)
             if project:
                 break
         if project != str(root):
             continue
         session_existed = store.session_exists(project_db, client, session_id)
         if not session_existed:
-            first_at = next((entry.at for entry in ordered if entry.at is not None), None)
-            last_at = next((entry.at for entry in reversed(ordered) if entry.at is not None), None)
+            first_at = next((entry.at for entry, _occ in ordered if entry.at is not None), None)
+            last_at = next((entry.at for entry, _occ in reversed(ordered) if entry.at is not None), None)
             store.upsert_session(project_db, client, session_id, None, None, None, first_at, last_at)
             added_sessions += 1
-        # A session this project's store already held messages for (its file existed at an
-        # earlier import and has since been deleted — the realistic case, Claude's 30-day
-        # retention) must not have those same messages re-added from the history now that the
-        # file is gone: matched by normalized text, the same equality `match.matches` already
-        # used to store them the first time, since the file's own internal message id — unlike a
-        # reference derived from this entry — has no counterpart here to key `message_exists` on.
-        existing_texts = {match.normalize(row['text']) for row in project_db.execute(
-            'SELECT text FROM messages WHERE client=? AND session_id=?', (client, session_id)).fetchall()} \
-            if session_existed else set()
         activated = paths.is_active()
-        for index, entry in enumerate(ordered):
+        for index, (entry, occurrence) in enumerate(ordered):
             msg_id = 'hist-' + str(index)
             if store.message_exists(project_db, client, session_id, msg_id):
                 continue
-            normalized = match.normalize(entry.text)
-            if normalized in existing_texts:
+            # A session this project's store already held messages for (its file existed at an
+            # earlier import and has since been deleted — the realistic case, Claude's 30-day
+            # retention) must not have that same message re-added from the history now that the
+            # file is gone. `occurrence` is this entry's own fixed position among entries with
+            # this normalized text (computed once in `_load_prompt_history`, independent of
+            # whether the file ever existed), so the reference it derives is the exact one a
+            # file-backed import would have given this same entry — checking for that reference
+            # already distinguishes "already stored under this entry" from "a different entry
+            # with the same text, not yet stored" (gap A; "nothing is stored twice when both
+            # sources exist", and stable references for a repeated prompt or a paste with the
+            # same surrounding text).
+            key = _history_key(entry, occurrence)
+            reference = _reference(client, session_id, key)
+            if project_db.execute('SELECT 1 FROM messages WHERE reference=?', (reference,)).fetchone():
                 continue
-            existing_texts.add(normalized)
             state = 'imported' if not activated or (entry.at or 0) < _activation_time() else 'open'
-            key = _history_key(entry)
             if _insert_operator_message(project_db, client, session_id, msg_id, None, entry.at, entry.text,
                                         'history-only-session', key, state, entry.incomplete):
                 added_messages += 1
@@ -363,8 +451,11 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
                 if increment:
                     _merge(totals, increment)
             if not timed_out:
-                _merge(totals, _history_only_sessions(reader, client, project_db, catalog, root,
-                                                       history_by_session, discovered_ids))
+                increment = _history_only_sessions(reader, client, project_db, catalog, root,
+                                                   history_by_session, discovered_ids, deadline=deadline)
+                _merge(totals, increment)
+                if deadline is not None and time.monotonic() > deadline:
+                    timed_out = True
             if timed_out:
                 break
             stats[client] = totals
