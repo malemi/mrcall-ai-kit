@@ -22,7 +22,7 @@ set -euo pipefail
 #
 # Flags (any provided value skips its prompt):
 #   --environment claude|codex|opencode|all|both
-#   --features    doc-harness,orchestration,workers,migrate,router,reread,scope-guard,verification-warnings,supervision,shortcuts (or: all)
+#   --features    doc-harness,orchestration,workers,migrate,router,reread,scope-guard,verification-warnings,supervision,memory,shortcuts (or: all)
 #   --activate-scope-guard claude|codex|opencode|all (explicit hook opt-in)
 #   --mode        symlink|copy
 #   --on-exist    skip|overwrite|backup
@@ -73,7 +73,7 @@ Usage: ./install.sh [--environment claude|codex|opencode|all|both] [--features L
               its config directory and nothing reads them until it exists.
               Features that only make sense elsewhere are skipped with a note.
   --features: doc-harness, orchestration, workers, migrate, router, reread, scope-guard,
-              verification-warnings, supervision, shortcuts (comma list, or: all). Each is described below.
+              verification-warnings, supervision, memory, shortcuts (comma list, or: all). Each is described below.
   --activate-scope-guard: explicitly register scope-guard hooks/plugins for a
               comma-separated subset of claude,codex,opencode (or: all).
               --yes and --features scope-guard alone leave it dormant.
@@ -171,6 +171,14 @@ EOF
   echo
   echo "  verification-warnings [cross-tool -> every selected runtime; optional advisory]"
   echo "     installs:   receipt checks and optional notifications; dormant until explicit on. Native UI unverified."
+  echo
+  echo "  memory         [cross-tool -> every selected runtime; dormant until \`recall on\`]"
+  echo "     installs:   the recall entry point, the memory store/readers, a recall skill for"
+  echo "                 Claude Code and Codex, and the OpenCode plugin and command."
+  echo "     activation: \`recall on [CLIENT...]\` registers each client's turn-end/compaction"
+  echo "                 hooks (Claude Code, Codex) or plugin (OpenCode) and writes the kit's own"
+  echo "                 activation flag. Installing the feature alone creates no flag, no hook,"
+  echo "                 no store. Codex still requires the operator to trust the hooks once."
   echo "Destinations: Claude Code -> ~/.claude/{commands,skills,agents}/ ; Codex -> ~/.agents/skills/ + ~/.codex/{agents,AGENTS.md} ; OpenCode -> ~/.config/opencode/{commands,skills,agents}/"
   echo "Agents: every kit agent is rendered once per budget (low, medium, high), each with the"
   echo "        models the kit resolved for it. All three renderings go to ~/.config/mrcall-ai-kit/agents/;"
@@ -251,7 +259,7 @@ $WANT_CC || $WANT_CODEX || $WANT_OC || { echo "Nothing selected. Exiting." >&2; 
 
 # ── Resolve features (offer OC-only content only if OpenCode is selected) ───
 want_feature() { [[ ",$FEATURES," == *",$1,"* || "$FEATURES" == all ]]; }
-DO_DOC=false ; DO_ORCH=false ; DO_WORKERS=false ; DO_MIGRATE=false ; DO_ROUTER=false ; DO_SCOPE=false ; DO_SHORTCUTS=false ; DO_REREAD=false ; DO_WARNINGS=false ; DO_SUPERVISION=false
+DO_DOC=false ; DO_ORCH=false ; DO_WORKERS=false ; DO_MIGRATE=false ; DO_ROUTER=false ; DO_SCOPE=false ; DO_SHORTCUTS=false ; DO_REREAD=false ; DO_WARNINGS=false ; DO_SUPERVISION=false ; DO_MEMORY=false
 if [[ -n "$FEATURES" ]]; then
   want_feature doc-harness  && DO_DOC=true
   want_feature orchestration && DO_ORCH=true
@@ -263,6 +271,7 @@ if [[ -n "$FEATURES" ]]; then
   want_feature reread       && DO_REREAD=true
   want_feature verification-warnings && DO_WARNINGS=true
   want_feature supervision && DO_SUPERVISION=true
+  want_feature memory       && DO_MEMORY=true
 else
   need_tty_or_flag "--features"
   ask_yn "Install doc-harness (doc-create/start/end + doc-check + doc-critic)? [GLOBAL, cross-tool]" y && DO_DOC=true
@@ -280,6 +289,7 @@ else
   if $WANT_CODEX || $WANT_CC; then
     ask_yn "Install persistent supervision (dormant until supervisor activation)? [Claude Code + Codex]" n && DO_SUPERVISION=true
   fi
+  ask_yn "Install memory (recall across sessions and clients; dormant until recall on)? [GLOBAL, cross-tool]" n && DO_MEMORY=true
   ask_yn "Install shortcuts (nr, av — on-demand instruction overrides; typed commands on Claude Code/OpenCode, a model-invoked skill on Codex)? [GLOBAL, cross-tool]" n && DO_SHORTCUTS=true
 fi
 # OC-only features are meaningless without OpenCode selected.
@@ -509,6 +519,12 @@ if $DO_SUPERVISION; then
   done
   add_one "$SCRIPT_DIR/codex/supervision/transport.py" "$KIT_GLOBAL/supervision/codex_transport.py"
   add_one "$SCRIPT_DIR/claude/supervision/transport.py" "$KIT_GLOBAL/supervision/claude_transport.py"
+  # Both transports import the shared scanner; memory's recall entry point
+  # needs the same sibling file, so install it once regardless of which of
+  # the two features is selected (guarded below to avoid a duplicate entry).
+  if ! $DO_MEMORY; then
+    add_one "$SCRIPT_DIR/shared/session_scan.py" "$KIT_GLOBAL/session_scan.py"
+  fi
   $WANT_CODEX && add_one "$SCRIPT_DIR/codex/skills/supervisor" "$CODEX_SKILLS_DIR/supervisor"
   $WANT_CC && add_one "$SCRIPT_DIR/claude/skills/supervisor" "$CC_DIR/skills/supervisor"
   if ! $DO_WARNINGS; then
@@ -519,6 +535,36 @@ if $DO_SUPERVISION; then
     add_one "$SCRIPT_DIR/shared/scripts/doc-evidence.py" "$KIT_GLOBAL/doc-evidence.py"
     add_one "$SCRIPT_DIR/shared/scripts/skill-path.py" "$KIT_GLOBAL/skill-path.py"
     add_one "$SCRIPT_DIR/shared/templates/AGENTS.block.md" "$KIT_GLOBAL/AGENTS.block.md"
+  fi
+fi
+if $DO_MEMORY; then
+  # The entry point keeps the frozen-manifest mode of session_recall.py and
+  # becomes the `recall` command when invoked with any other form (plan,
+  # M2 "Deliverable"; design contract section 2). Installed without its .py
+  # suffix: every client and skill invokes it as .../recall.
+  add_one "$SCRIPT_DIR/shared/scripts/session_recall.py" "$KIT_GLOBAL/recall"
+  # The scanner module recall's readers and the supervision transports both
+  # import; installed as recall's own sibling so it resolves at
+  # $KIT_GLOBAL/session_scan.py regardless of which feature put it there.
+  add_one "$SCRIPT_DIR/shared/session_scan.py" "$KIT_GLOBAL/session_scan.py"
+  # One directory, one entry: shared/memory/ is a single Python package whose
+  # files belong to three different owners (core, OpenCode, register.py here).
+  # Installing it as one unit means none of their file lists has to be known
+  # here in advance.
+  add_one "$SCRIPT_DIR/shared/memory" "$KIT_GLOBAL/memory"
+  if $WANT_CC; then
+    add_one "$SCRIPT_DIR/claude/skills/recall" "$CC_DIR/skills/recall"
+  fi
+  if $WANT_CODEX; then
+    add_one "$SCRIPT_DIR/codex/skills/recall" "$CODEX_SKILLS_DIR/recall"
+  fi
+  if $WANT_OC; then
+    add_one "$SCRIPT_DIR/opencode/commands/recall.md" "$OC_DIR/commands/recall.md"
+    # Dormant location, outside $KIT_GLOBAL/memory (the whole-directory
+    # install above) so this entry never nests inside that symlinked tree.
+    # `recall on opencode` (shared/memory/register.py) symlinks it into the
+    # live plugin directory; installing the feature does not.
+    add_one "$SCRIPT_DIR/opencode/plugins/memory.ts" "$KIT_GLOBAL/memory-opencode/memory.ts"
   fi
 fi
 if $DO_SCOPE; then
@@ -948,5 +994,6 @@ fi
 $DO_SUPERVISION && echo "  Supervision installed but dormant (Codex and Claude Code): invoke the supervisor skill to set up dependencies and activate exact session bindings. Task and memory history survive uninstall."
 $DO_SUPERVISION && echo "  Protected goals: goal assets and Codex transport use copy mode; existing-file policy still applies. Separate root goal_setup.py provisioning is required; no goal service was activated."
 $DO_WARNINGS && echo "  Verification warnings installed: dormant unless explicitly registered; bind a known runtime session/task for advisories."
+$DO_MEMORY && echo "  Memory installed but dormant: run \"python3 $KIT_GLOBAL/recall on\" to register the hooks/plugin for the clients you selected. Nothing was registered or activated on this machine."
 $DO_SHORTCUTS && echo "  Shortcuts installed: /nr and /av on Claude Code/OpenCode; on Codex, ask for the nr or av skill by name."
 $DRY_RUN || echo "  Install log: $MANIFEST  (run ./uninstall.sh to undo exactly these)."

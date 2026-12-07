@@ -155,6 +155,17 @@ if [[ -f "$WARNINGS_REGISTER" && -v SRC_OF["$WARNINGS_REGISTER"] ]] && owned_ite
     fi
   done
 fi
+MEMORY_REGISTER="$KIT_GLOBAL/memory/register.py"
+if [[ -f "$MEMORY_REGISTER" && -v SRC_OF["$KIT_GLOBAL/memory"] ]] && owned_item "$KIT_GLOBAL/memory"; then
+  # recall's own CLI shape is `recall off [CLIENT...]` (action first; see
+  # shared/memory/register.py), unlike the runtime-first scope-guard/
+  # verification-warnings registration scripts above.
+  if $DRY_RUN; then
+    python3 "$MEMORY_REGISTER" unregister claude codex opencode --dry-run
+  else
+    python3 "$MEMORY_REGISTER" unregister claude codex opencode
+  fi
+fi
 AV_REGISTER="$KIT_GLOBAL/auto-av/auto_av.py"
 if [[ -f "$AV_REGISTER" && -v SRC_OF["$AV_REGISTER"] ]] && owned_item "$AV_REGISTER"; then
   for runtime in claude codex opencode; do

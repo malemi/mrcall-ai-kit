@@ -1,6 +1,7 @@
 import base64
 from datetime import datetime
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,34 @@ import subprocess
 import sys
 import time
 import uuid
+
+
+def _load_session_scan():
+    """The shared scanner module: installed at the kit root (one level above `supervision/`,
+    beside both features that import it), beside this file, or in the source tree.
+    """
+    candidates = [Path(__file__).resolve().parents[1] / 'session_scan.py',
+                  Path(__file__).with_name('session_scan.py'),
+                  Path(__file__).resolve().parents[2] / 'shared' / 'session_scan.py']
+    for source in candidates:
+        if source.exists():
+            spec = importlib.util.spec_from_file_location('ai_kit_session_scan', source)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise ImportError('shared session_scan module not found near ' + str(Path(__file__)))
+
+
+_session_scan_cache = None
+
+
+def session_scan():
+    # Loaded lazily: an installed copy of this file that lacks its session_scan sibling (an
+    # install.sh gap, not a behaviour one) still serves send/reconcile/metadata; only _scan needs it.
+    global _session_scan_cache
+    if _session_scan_cache is None:
+        _session_scan_cache = _load_session_scan()
+    return _session_scan_cache
 
 
 PROTOCOL = 1
@@ -407,198 +436,23 @@ class NativeTransport:
 
     @staticmethod
     def _stamp(value):
-        if not isinstance(value, str):
-            return None
-        try:
-            return datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value).timestamp()
-        except ValueError:
-            return None
+        return session_scan().stamp(value)
 
     @staticmethod
     def _text(content):
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return '\n'.join(block.get('text', '') for block in content
-                             if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str))
-        return ''
+        return session_scan().text_of(content)
 
     @staticmethod
     def _close(turn, status):
-        evidence = turn.get('evidence')
-        return {'id': turn['id'], 'status': evidence[0] if evidence else status, 'started_at': turn.get('started_at'),
-                'completed_at': evidence[1] if evidence and evidence[1] is not None else turn.get('last_at')}
-
-    @staticmethod
-    def _count(state, item, at, keep):
-        """Add one model message's tokens to the cumulative counter; its records repeat the same usage."""
-        message = item.get('message') if isinstance(item.get('message'), dict) else {}
-        usage = message.get('usage') if isinstance(message.get('usage'), dict) else None
-        if usage is None:
-            return
-        number = lambda key: usage[key] if type(usage.get(key)) is int and usage[key] > 0 else 0
-        read = [number('input_tokens'), number('cache_creation_input_tokens'), number('cache_read_input_tokens'), number('output_tokens')]
-        ident = message.get('id') if isinstance(message.get('id'), str) else item.get('uuid')
-        counted = state['recent'].get(ident) or [0, 0, 0, 0]
-        fresh, creation, cached, output = (max(0, new - old) for new, old in zip(read, counted))
-        state['recent'].pop(ident, None)
-        state['recent'][ident] = [max(new, old) for new, old in zip(read, counted)]
-        while len(state['recent']) > keep:
-            state['recent'].pop(next(iter(state['recent'])))
-        total = state['usage']
-        total['input'] += fresh + creation + cached
-        total['cached_input'] += cached
-        total['output'] += output
-        total['total'] += fresh + creation + cached + output
-        if at is not None:
-            total['at'] = at
+        return session_scan().close_turn(turn, status)
 
     def _scan(self, path, state, light=False):
         """Read what one session file gained since `state`. Returns the new state, the turns that ended and the messages found."""
-        info = os.stat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise DeliveryError('Claude history ownership/type refused: ' + str(path))
-        grown = (isinstance(state, dict) and state.get('path') == str(path) and state.get('inode') == info.st_ino
-                 and isinstance(state.get('offset'), int) and 0 <= state['offset'] <= info.st_size)
-        if grown:
-            state = json.loads(json.dumps(state))
-        else:
-            state = {'path': str(path), 'inode': info.st_ino, 'offset': 0, 'usage': dict.fromkeys(USAGE, 0) | {'at': None},
-                     'recent': {}, 'turn': None, 'queue': [], 'dequeued': 0, 'created_at': None, 'clock': None}
-        with open(path, 'rb') as stream:
-            stream.seek(state['offset'])
-            data = stream.read()
-        end = data.rfind(b'\n')
-        lines = data[:end].split(b'\n') if end >= 0 else []
-        state['offset'] += end + 1
-        ended, messages = [], []
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                item = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(item, dict):
-                continue
-            at = self._stamp(item.get('timestamp'))
-            if at is not None and state['created_at'] is None:
-                state['created_at'] = at
-            kind = item.get('type')
-            # A queued message is recorded when it is read and carries the time it was queued: the file's own clock says when it was read.
-            read_at = state.get('clock')
-            if at is not None and kind != 'attachment':
-                state['clock'] = at if read_at is None else max(read_at, at)
-            if kind == 'assistant':
-                self._count(state, item, at, 4 if light else 32)
-            if light or item.get('isSidechain'):
-                continue
-            turn = state['turn']
-            if kind == 'user':
-                origin = item.get('origin') if isinstance(item.get('origin'), dict) else {}
-                text = self._text((item.get('message') if isinstance(item.get('message'), dict) else {}).get('content'))
-                if origin.get('kind') and not item.get('toolUseResult'):
-                    position = item.get('turnPosition') if isinstance(item.get('turnPosition'), dict) else {}
-                    index = position.get('turnIndex')
-                    # A client that records no turn origin starts a turn at each message that follows an ended one.
-                    starts = (turn is None or index is None or index != turn.get('index')) if item.get('turnOrigin') else (turn is None or bool(turn.get('evidence')))
-                    if starts:
-                        if turn is not None:
-                            ended.append(self._close(turn, 'completed'))
-                        turn = state['turn'] = {'id': item.get('uuid'), 'index': index, 'started_at': at, 'last_at': at, 'evidence': None}
-                    sent = origin.get('msg_id') if origin.get('kind') == 'peer' else None
-                    if state.get('dequeued'):
-                        own = origin.get('kind') != 'human' and (origin.get('kind') != 'peer' or origin.get('handback') or origin.get('senderTaskId'))
-                        self._unqueue(state['queue'], self._digest(text), sent, 'internal' if own else 'prompt' if origin.get('kind') == 'human' else 'peer')
-                        state['dequeued'] = 0
-                    elif sent:
-                        self._unqueue(state['queue'], event=sent)
-                    messages.append(self._message(item.get('uuid'), turn, origin, at, text))
-                elif turn is not None:
-                    turn['last_at'] = at if at is not None else turn['last_at']
-                    stopped = bool(item.get('interruptedMessageId')) or text.startswith('[Request interrupted by user')
-                    turn['evidence'] = ['interrupted', at] if stopped else None
-            elif kind == 'assistant':
-                if turn is None:
-                    # Model activity outside a known turn, as when a hook makes an ended turn go on.
-                    turn = state['turn'] = {'id': item.get('uuid'), 'index': None, 'started_at': at, 'last_at': at, 'evidence': None}
-                turn['last_at'] = at if at is not None else turn['last_at']
-                reason = (item.get('message') if isinstance(item.get('message'), dict) else {}).get('stop_reason')
-                turn['evidence'] = ['completed', at] if reason in ('end_turn', 'stop_sequence') else None
-            elif kind == 'system' and item.get('subtype') == 'turn_duration' and turn is not None:
-                turn['evidence'] = ['completed', at]
-            elif kind == 'attachment':
-                attachment = item.get('attachment') if isinstance(item.get('attachment'), dict) else {}
-                origin = attachment.get('origin') if isinstance(attachment.get('origin'), dict) else {}
-                if attachment.get('type') == 'queued_command' and origin.get('kind'):
-                    if turn is not None:
-                        turn['last_at'] = at if at is not None else turn['last_at']
-                        turn['evidence'] = None
-                    if origin.get('kind') == 'peer' and origin.get('msg_id'):
-                        self._unqueue(state['queue'], event=origin['msg_id'])
-                    queued_at = self._stamp(attachment.get('timestamp')) or at
-                    messages.append(self._message(attachment.get('source_uuid') or item.get('uuid'), turn, origin,
-                                                  max(filter(None, (queued_at, read_at)), default=None), self._text(attachment.get('prompt'))))
-            elif kind == 'queue-operation':
-                content = item.get('content')
-                found = MARKED.search(content) if isinstance(content, str) else None
-                event = found.group(1) if found else None
-                if item.get('operation') == 'enqueue':
-                    state['queue'].append({'id': self._digest(content), 'client_id': event, 'at': at, 'kind': self._queued_kind(content)})
-                elif item.get('operation') == 'dequeue':
-                    # The record names no entry: the message that starts the next turn says which one left.
-                    if state.get('dequeued'):
-                        self._unqueue(state['queue'])
-                    state['dequeued'] = 1
-                elif item.get('operation') == 'remove':
-                    self._unqueue(state['queue'], self._digest(content), event, self._queued_kind(content))
-                elif item.get('operation') in ('popAll', 'clear'):
-                    state['queue'], state['dequeued'] = [], 0
-        return state, ended, messages
-
-    @staticmethod
-    def _digest(content):
-        return hashlib.sha256(content.encode()).hexdigest()[:16] if isinstance(content, str) else None
-
-    @staticmethod
-    def _queued_kind(content):
-        """What a queued entry is, from the envelope the client gives it.
-
-        `internal` is the session's own event, a task notification or a subagent's report: the client can hold one
-        while the session rests and it delays no message. `peer` is another session's message, `prompt` typed text.
-        """
-        head = content.lstrip()[:40] if isinstance(content, str) else ''
-        if head.startswith(('<task-notification', '<agent-message')):
-            return 'internal'
-        return 'peer' if head.startswith('<cross-session-message') else 'prompt'
-
-    @staticmethod
-    def _unqueue(queue, digest=None, event=None, kind=None):
-        """Drop the entry a record refers to: the same text, else the same kit event, else the oldest of its kind.
-
-        With nothing to match, the oldest entry leaves. A kit entry leaves only by its text or its event.
-        """
-        position = next((i for i, entry in enumerate(queue) if digest and entry['id'] == digest), None)
-        if position is None and event:
-            position = next((i for i, entry in enumerate(queue) if entry['client_id'] == event), None)
-        if position is None and kind:
-            position = next((i for i, entry in enumerate(queue) if entry.get('kind') == kind and entry['client_id'] is None), None)
-        if position is None and not (digest or event or kind) and queue:
-            position = 0
-        if position is not None:
-            del queue[position]
-
-    @staticmethod
-    def _message(ident, turn, origin, at, text):
-        """A message a session received. Only what a human typed is not inter-agent."""
-        if origin.get('kind') == 'peer':
-            # The client wraps a peer message in its own words; the registry keeps what the sender wrote.
-            body = origin.get('body')
-            start = text.find('<cross-session-message')
-            text = body if isinstance(body, str) and body.strip() else text[start:] if start > 0 else text
-        return {'id': ident, 'turn_id': turn['id'] if turn else None,
-                'client_id': origin.get('msg_id') if origin.get('kind') == 'peer' and isinstance(origin.get('msg_id'), str) else None,
-                'at': at, 'text': text, 'inter_agent': origin.get('kind') != 'human'}
+        scan = session_scan()
+        try:
+            return scan.scan_claude_session(path, state, light=light)
+        except scan.ScanError as exc:
+            raise DeliveryError(str(exc)) from exc
 
     def observe(self, thread_id, cursor=None, workers_since=None, history_turns=30):
         """One read of a session with no model call: its live state, queue, turns, messages and cumulative token counter."""

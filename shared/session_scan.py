@@ -1,0 +1,378 @@
+"""Session-file scanners for Claude Code and Codex, read by supervision and by memory.
+
+Pure, incremental readers: each function takes a file path and the caller's own cursor state
+and returns what the file gained since that cursor. No process is started and no network or
+socket is touched. `ScanError` marks an owned/typed-file problem the caller must decide how to
+report; every other failure is a plain `OSError`/`ValueError` the caller already expects.
+"""
+import hashlib
+import json
+import os
+import re
+import stat
+from datetime import datetime, timedelta, timezone
+
+
+class ScanError(RuntimeError):
+    """An owned/typed-file problem found while scanning a session file."""
+
+
+# The kit's own cross-session envelope marker (duplicated from shared/supervision/observe.py's
+# CLAUDE_ENVELOPE family so this module does not import supervision).
+MARKER = 'AI_KIT_SUPERVISION_EVENT '
+MARKED = re.compile(re.escape(MARKER) + r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})')
+USAGE = ('total', 'input', 'cached_input', 'output')
+
+
+# ---------------------------------------------------------------------------
+# Claude Code: one JSONL session file, read incrementally.
+# ---------------------------------------------------------------------------
+
+def stamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value).timestamp()
+    except ValueError:
+        return None
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(block.get('text', '') for block in content
+                         if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str))
+    return ''
+
+
+def close_turn(turn, status):
+    evidence = turn.get('evidence')
+    return {'id': turn['id'], 'status': evidence[0] if evidence else status, 'started_at': turn.get('started_at'),
+            'completed_at': evidence[1] if evidence and evidence[1] is not None else turn.get('last_at'),
+            'final_answer': turn.get('final_answer'),
+            'files': turn.get('files', []), 'commands': turn.get('commands', [])}
+
+
+FILE_TOOLS = ('Edit', 'Write', 'NotebookEdit', 'MultiEdit')
+COMMAND_TOOLS = ('Bash', 'BashOutput')
+
+
+def tool_calls(content):
+    """('file', path) or ('command', command line) for each tool call an assistant message made."""
+    found = []
+    if not isinstance(content, list):
+        return found
+    for block in content:
+        if not isinstance(block, dict) or block.get('type') != 'tool_use':
+            continue
+        name = block.get('name')
+        arguments = block.get('input') if isinstance(block.get('input'), dict) else {}
+        if name in FILE_TOOLS and isinstance(arguments.get('file_path'), str):
+            found.append(('file', arguments['file_path']))
+        elif name in COMMAND_TOOLS and isinstance(arguments.get('command'), str):
+            found.append(('command', arguments['command']))
+    return found
+
+
+def _count(state, item, at, keep):
+    """Add one model message's tokens to the cumulative counter; its records repeat the same usage."""
+    message = item.get('message') if isinstance(item.get('message'), dict) else {}
+    usage = message.get('usage') if isinstance(message.get('usage'), dict) else None
+    if usage is None:
+        return
+    number = lambda key: usage[key] if type(usage.get(key)) is int and usage[key] > 0 else 0
+    read = [number('input_tokens'), number('cache_creation_input_tokens'), number('cache_read_input_tokens'), number('output_tokens')]
+    ident = message.get('id') if isinstance(message.get('id'), str) else item.get('uuid')
+    counted = state['recent'].get(ident) or [0, 0, 0, 0]
+    fresh, creation, cached, output = (max(0, new - old) for new, old in zip(read, counted))
+    state['recent'].pop(ident, None)
+    state['recent'][ident] = [max(new, old) for new, old in zip(read, counted)]
+    while len(state['recent']) > keep:
+        state['recent'].pop(next(iter(state['recent'])))
+    total = state['usage']
+    total['input'] += fresh + creation + cached
+    total['cached_input'] += cached
+    total['output'] += output
+    total['total'] += fresh + creation + cached + output
+    if at is not None:
+        total['at'] = at
+
+
+def _digest(content):
+    return hashlib.sha256(content.encode()).hexdigest()[:16] if isinstance(content, str) else None
+
+
+def _queued_kind(content):
+    """What a queued entry is, from the envelope the client gives it.
+
+    `internal` is the session's own event, a task notification or a subagent's report: the client can hold one
+    while the session rests and it delays no message. `peer` is another session's message, `prompt` typed text.
+    """
+    head = content.lstrip()[:40] if isinstance(content, str) else ''
+    if head.startswith(('<task-notification', '<agent-message')):
+        return 'internal'
+    return 'peer' if head.startswith('<cross-session-message') else 'prompt'
+
+
+def _unqueue(queue, digest=None, event=None, kind=None):
+    """Drop the entry a record refers to: the same text, else the same kit event, else the oldest of its kind.
+
+    With nothing to match, the oldest entry leaves. A kit entry leaves only by its text or its event.
+    """
+    position = next((i for i, entry in enumerate(queue) if digest and entry['id'] == digest), None)
+    if position is None and event:
+        position = next((i for i, entry in enumerate(queue) if entry['client_id'] == event), None)
+    if position is None and kind:
+        position = next((i for i, entry in enumerate(queue) if entry.get('kind') == kind and entry['client_id'] is None), None)
+    if position is None and not (digest or event or kind) and queue:
+        position = 0
+    if position is not None:
+        del queue[position]
+
+
+def _message(ident, turn, origin, at, text):
+    """A message a session received. Only what a human typed is not inter-agent."""
+    if origin.get('kind') == 'peer':
+        # The client wraps a peer message in its own words; the registry keeps what the sender wrote.
+        body = origin.get('body')
+        start = text.find('<cross-session-message')
+        text = body if isinstance(body, str) and body.strip() else text[start:] if start > 0 else text
+    return {'id': ident, 'turn_id': turn['id'] if turn else None,
+            'client_id': origin.get('msg_id') if origin.get('kind') == 'peer' and isinstance(origin.get('msg_id'), str) else None,
+            'at': at, 'text': text, 'inter_agent': origin.get('kind') != 'human',
+            'origin_kind': origin.get('kind'), 'prompt_source': None}
+
+
+def claude_fresh_state(path):
+    return {'path': str(path), 'inode': None, 'offset': 0, 'usage': dict.fromkeys(USAGE, 0) | {'at': None},
+            'recent': {}, 'turn': None, 'queue': [], 'dequeued': 0, 'created_at': None, 'clock': None,
+            'cwd': None, 'entrypoint': None, 'model': None, 'compactions': []}
+
+
+def scan_claude_session(path, state, light=False):
+    """Read what one Claude Code session file gained since `state`.
+
+    Returns the new state, the turns that ended and the user messages found. Raises `ScanError`
+    when the file is not an owned regular file; every JSON/line error is skipped, never raised,
+    because a live file's last line may be partial.
+    """
+    info = os.stat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise ScanError('Claude history ownership/type refused: ' + str(path))
+    grown = (isinstance(state, dict) and state.get('path') == str(path) and state.get('inode') == info.st_ino
+             and isinstance(state.get('offset'), int) and 0 <= state['offset'] <= info.st_size)
+    if grown:
+        state = json.loads(json.dumps(state))
+    else:
+        state = claude_fresh_state(path)
+        state['inode'] = info.st_ino
+    with open(path, 'rb') as stream:
+        stream.seek(state['offset'])
+        data = stream.read()
+    end = data.rfind(b'\n')
+    lines = data[:end].split(b'\n') if end >= 0 else []
+    state['offset'] += end + 1
+    ended, messages = [], []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        at = stamp(item.get('timestamp'))
+        if at is not None and state['created_at'] is None:
+            state['created_at'] = at
+        if state.get('cwd') is None and isinstance(item.get('cwd'), str):
+            state['cwd'] = item['cwd']
+        if state.get('entrypoint') is None and isinstance(item.get('entrypoint'), str):
+            state['entrypoint'] = item['entrypoint']
+        kind = item.get('type')
+        # A queued message is recorded when it is read and carries the time it was queued: the file's own clock says when it was read.
+        read_at = state.get('clock')
+        if at is not None and kind != 'attachment':
+            state['clock'] = at if read_at is None else max(read_at, at)
+        if kind == 'assistant':
+            _count(state, item, at, 4 if light else 32)
+        if light or item.get('isSidechain'):
+            continue
+        turn = state['turn']
+        if kind == 'user':
+            origin = item.get('origin') if isinstance(item.get('origin'), dict) else {}
+            text = text_of((item.get('message') if isinstance(item.get('message'), dict) else {}).get('content'))
+            if origin.get('kind') and not item.get('toolUseResult'):
+                position = item.get('turnPosition') if isinstance(item.get('turnPosition'), dict) else {}
+                index = position.get('turnIndex')
+                # A client that records no turn origin starts a turn at each message that follows an ended one.
+                starts = (turn is None or index is None or index != turn.get('index')) if item.get('turnOrigin') else (turn is None or bool(turn.get('evidence')))
+                if starts:
+                    if turn is not None:
+                        ended.append(close_turn(turn, 'completed'))
+                    turn = state['turn'] = {'id': item.get('uuid'), 'index': index, 'started_at': at, 'last_at': at, 'evidence': None}
+                sent = origin.get('msg_id') if origin.get('kind') == 'peer' else None
+                if state.get('dequeued'):
+                    own = origin.get('kind') != 'human' and (origin.get('kind') != 'peer' or origin.get('handback') or origin.get('senderTaskId'))
+                    _unqueue(state['queue'], _digest(text), sent, 'internal' if own else 'prompt' if origin.get('kind') == 'human' else 'peer')
+                    state['dequeued'] = 0
+                elif sent:
+                    _unqueue(state['queue'], event=sent)
+                message = _message(item.get('uuid'), turn, origin, at, text)
+                message['prompt_source'] = item.get('promptSource')
+                message['is_meta'] = bool(item.get('isMeta'))
+                messages.append(message)
+            elif turn is not None:
+                turn['last_at'] = at if at is not None else turn['last_at']
+                stopped = bool(item.get('interruptedMessageId')) or text.startswith('[Request interrupted by user')
+                turn['evidence'] = ['interrupted', at] if stopped else None
+        elif kind == 'assistant':
+            if turn is None:
+                # Model activity outside a known turn, as when a hook makes an ended turn go on.
+                turn = state['turn'] = {'id': item.get('uuid'), 'index': None, 'started_at': at, 'last_at': at, 'evidence': None}
+            turn['last_at'] = at if at is not None else turn['last_at']
+            message = item.get('message') if isinstance(item.get('message'), dict) else {}
+            reason = message.get('stop_reason')
+            turn['evidence'] = ['completed', at] if reason in ('end_turn', 'stop_sequence') else None
+            text = text_of(message.get('content'))
+            if text.strip():
+                turn['final_answer'] = text
+            model = message.get('model')
+            if isinstance(model, str) and model:
+                state['model'] = model
+            for block in tool_calls(message.get('content')):
+                if block[0] == 'file':
+                    turn.setdefault('files', []).append(block[1])
+                elif block[0] == 'command':
+                    turn.setdefault('commands', []).append(block[1])
+        elif kind == 'system' and item.get('subtype') == 'turn_duration' and turn is not None:
+            turn['evidence'] = ['completed', at]
+        elif kind == 'system' and item.get('subtype') == 'compact_boundary':
+            meta = item.get('compactMetadata') if isinstance(item.get('compactMetadata'), dict) else {}
+            state.setdefault('compactions', []).append({
+                'at': at, 'trigger': meta.get('trigger'), 'pre_tokens': meta.get('preTokens'), 'post_tokens': meta.get('postTokens')})
+        elif kind == 'attachment':
+            attachment = item.get('attachment') if isinstance(item.get('attachment'), dict) else {}
+            origin = attachment.get('origin') if isinstance(attachment.get('origin'), dict) else {}
+            if attachment.get('type') == 'queued_command' and origin.get('kind'):
+                if turn is not None:
+                    turn['last_at'] = at if at is not None else turn['last_at']
+                    turn['evidence'] = None
+                if origin.get('kind') == 'peer' and origin.get('msg_id'):
+                    _unqueue(state['queue'], event=origin['msg_id'])
+                queued_at = stamp(attachment.get('timestamp')) or at
+                message = _message(attachment.get('source_uuid') or item.get('uuid'), turn, origin,
+                                   max(filter(None, (queued_at, read_at)), default=None), text_of(attachment.get('prompt')))
+                message['prompt_source'] = 'queued'
+                messages.append(message)
+        elif kind == 'queue-operation':
+            content = item.get('content')
+            found = MARKED.search(content) if isinstance(content, str) else None
+            event = found.group(1) if found else None
+            if item.get('operation') == 'enqueue':
+                state['queue'].append({'id': _digest(content), 'client_id': event, 'at': at, 'kind': _queued_kind(content)})
+            elif item.get('operation') == 'dequeue':
+                # The record names no entry: the message that starts the next turn says which one left.
+                if state.get('dequeued'):
+                    _unqueue(state['queue'])
+                state['dequeued'] = 1
+            elif item.get('operation') == 'remove':
+                _unqueue(state['queue'], _digest(content), event, _queued_kind(content))
+            elif item.get('operation') in ('popAll', 'clear'):
+                state['queue'], state['dequeued'] = [], 0
+    return state, ended, messages
+
+
+# ---------------------------------------------------------------------------
+# Codex: a rollout file (JSONL, optionally zstd-compressed), read incrementally.
+# ---------------------------------------------------------------------------
+
+def parse_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    text = value[:-1] + '+00:00' if value.endswith('Z') else value
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def complete_lines(handle, start):
+    handle.seek(start)
+    data = handle.read()
+    parts = data.rsplit(b'\n', 1)
+    if len(parts) == 1:
+        return [], start
+    body = parts[0]
+    offset = start + len(body) + 1
+    if not body:
+        return [], offset
+    return [line.decode('utf-8', 'replace') for line in body.split(b'\n')], offset
+
+
+def relevant_line(line):
+    return 'token_usage_record' in line or 'token_count' in line
+
+
+def scan_rollout(path, cursor_rollout):
+    """Read a Codex rollout's token-usage and rate-limit records since `cursor_rollout`.
+
+    Returns `(usage, allowance, new_cursor, ok)`. `ok` is False when the file is not an owned
+    regular file at the given path; the caller then keeps its previous cursor unchanged.
+    """
+    try:
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise OSError('rollout path missing or not absolute')
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise OSError('rollout path not a regular file owned by the current user')
+    except OSError:
+        return None, None, cursor_rollout, False
+
+    usage = cursor_rollout.get('usage')
+    allowance = cursor_rollout.get('allowance')
+    inode, size = info.st_ino, info.st_size
+    try:
+        with open(path, 'rb') as handle:
+            stored_inode = cursor_rollout.get('inode')
+            stored_offset = cursor_rollout.get('offset')
+            # The same file, grown: read what was appended. A rotated rollout has another path and is read afresh.
+            if cursor_rollout.get('path') == path and stored_inode == inode and isinstance(stored_offset, int) and size >= stored_offset:
+                lines, new_offset = complete_lines(handle, stored_offset)
+            else:
+                window_start = max(0, size - 8 * 1024 * 1024)
+                lines, new_offset = complete_lines(handle, window_start)
+                if not any(relevant_line(line) for line in lines):
+                    lines, new_offset = complete_lines(handle, 0)
+            for line in lines:
+                if not relevant_line(line):
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                if record.get('type') == 'token_usage_record':
+                    thread_usage = (record.get('payload') or {}).get('thread_token_usage')
+                    if isinstance(thread_usage, dict):
+                        usage = {'total': thread_usage.get('total_tokens'), 'input': thread_usage.get('input_tokens'),
+                                  'cached_input': thread_usage.get('cached_input_tokens'),
+                                  'output': thread_usage.get('output_tokens'),
+                                  'at': parse_timestamp(record.get('timestamp'))}
+                elif record.get('type') == 'event_msg':
+                    payload = record.get('payload') or {}
+                    if payload.get('type') == 'token_count':
+                        rate_limits = payload.get('rate_limits') or {}
+                        primary = rate_limits.get('primary') or {}
+                        allowance = {'used_percent': primary.get('used_percent'),
+                                      'window_minutes': primary.get('window_minutes'),
+                                      'resets_at': primary.get('resets_at'),
+                                      'plan_type': rate_limits.get('plan_type'),
+                                      'at': parse_timestamp(record.get('timestamp'))}
+    except OSError:
+        return None, None, cursor_rollout, False
+
+    new_cursor = {'path': path, 'inode': inode, 'offset': new_offset, 'usage': usage, 'allowance': allowance}
+    return usage, allowance, new_cursor, True

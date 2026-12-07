@@ -25,6 +25,14 @@ affected knowledge after repository/worktree/instruction changes or context loss
    block source work until addressed within scope. Advisories never block and
    authorize no edits, renames, trimming, or extra reads. Mechanical success
    establishes no semantic confidence. A missing checker is a setup failure.
+   With the memory feature installed and a store for this repository, the
+   result also carries a `memory` member: this project's open operator
+   messages and the closing exchange of its most recent session, from any
+   client. Report it like the other facts and name `recall` for anything it
+   does not cover — a full search, another session, another project. A
+   missing member means no store or a disabled feature, not that nothing was
+   said; a `memory` advisory means the call failed or was slow, never a gate
+   failure.
 3. The lead reads the complete `AGENTS.md`, `docs/README.md`, and
    `docs/active-context.md` unless those exact documents are already in context.
    List the top-level `docs/` names to map the knowledge base. Read relevant
@@ -47,7 +55,9 @@ count worker overhead separately. Never delegate required lead orientation.
 Output one concise summary: `Context loaded. N docs indexed. Baseline <sha or
 invalid> (<N content commits behind HEAD>; working tree clean|dirty).
 Mechanical gate: clean|violations. Open plans: <all paths/statuses or none>.
-Open issues: <all open/unknown paths/statuses or none>. Semantic review: not run.`
+Open issues: <all open/unknown paths/statuses or none>. Memory: <open_total
+open operator message(s), newest first, or none|not installed>. Semantic
+review: not run.`
 Reproduce every violation and advisory beneath it unchanged; do not open their
 named files merely to assess them. No greeting or narrative. Startup alone
 never authorizes edits, baseline advancement, release, or a semantic audit.

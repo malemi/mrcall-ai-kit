@@ -1,0 +1,85 @@
+"""Store root, project identity and client-store locations for the memory feature."""
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+
+
+def kit_home():
+    return Path(os.environ.get('MRCALL_KIT_HOME', str(Path.home() / '.config/mrcall-ai-kit'))).absolute()
+
+
+def store_root(env=None):
+    env = os.environ if env is None else env
+    explicit = env.get('MRCALL_KIT_MEMORY_HOME')
+    if explicit:
+        return Path(explicit).absolute()
+    xdg = env.get('XDG_STATE_HOME')
+    base = Path(xdg).absolute() if xdg else Path.home() / '.local/state'
+    return base / 'mrcall-ai-kit' / 'memory'
+
+
+def activation_flag_path():
+    return kit_home() / 'memory.on'
+
+
+def is_active():
+    return activation_flag_path().exists()
+
+
+def ensure_private_dir(path):
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+def ensure_private_file_mode(path):
+    os.chmod(path, 0o600)
+
+
+def claude_config_dir(env=None):
+    env = os.environ if env is None else env
+    return Path(env.get('CLAUDE_CONFIG_DIR', str(Path.home() / '.claude'))).absolute()
+
+
+def codex_home(env=None):
+    env = os.environ if env is None else env
+    return Path(env.get('CODEX_HOME', str(Path.home() / '.codex'))).absolute()
+
+
+def opencode_data_dir(env=None):
+    env = os.environ if env is None else env
+    xdg = env.get('XDG_DATA_HOME')
+    base = Path(xdg).absolute() if xdg else Path.home() / '.local/share'
+    return base / 'opencode'
+
+
+def project_root(start=None):
+    """The Git repository root of `start` (default: the current directory), or None outside one."""
+    start = Path.cwd() if start is None else Path(start)
+    try:
+        output = subprocess.run(['git', '-C', str(start), 'rev-parse', '--show-toplevel'],
+                                 capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if output.returncode != 0:
+        return None
+    return str(Path(output.stdout.strip()).resolve())
+
+
+def project_slug(root):
+    """A filesystem-safe, stable name for a project's database file."""
+    digest = hashlib.sha256(str(root).encode()).hexdigest()[:16]
+    tail = Path(root).name or 'root'
+    safe = ''.join(char if char.isalnum() or char in '-_' else '-' for char in tail)[:40]
+    return f'{safe}-{digest}'
+
+
+def project_db_path(root, env=None):
+    directory = ensure_private_dir(store_root(env) / 'projects')
+    return directory / (project_slug(root) + '.sqlite')
+
+
+def catalog_db_path(env=None):
+    directory = ensure_private_dir(store_root(env))
+    return directory / 'catalog.sqlite'

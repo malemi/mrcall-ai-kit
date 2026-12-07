@@ -207,6 +207,31 @@ recorded execution, not natural-language claims. Native display visibility and
 OpenCode 2 remain unverified.
 
 
+<!-- capability: memory | proof: skills/recall/SKILL.md | covers: recall -->
+## `recall` — this project's own record of earlier sessions
+
+Reach for it when a question depends on what was actually said or decided
+earlier — a correction, a rejected alternative, a reason — not only on what
+the current documents say now. A private, per-machine store holds every
+session a maintainer ran against this project in Claude Code, Codex and
+OpenCode, read from the clients' own session files and prompt histories, so a
+session in one client can recall what happened in another.
+
+Install the `memory` feature, then run `recall on [CLIENT...]` to register
+that client's turn-end/compaction hooks (Claude Code, Codex) or plugin
+(OpenCode); installing the feature alone creates no flag, no hook, no store.
+`recall TERM...` searches, newest first; `recall session`, `recall show`,
+`recall open` and `recall status` cover a session's own messages, one
+message's context, this project's still-open messages, and the store's own
+health. `recall off` reverses activation; `recall forget` removes the store.
+
+`doc-check.py --startup --json` carries a bounded `memory` member once a
+store exists, so startup already surfaces what is open; reach for `recall`
+itself for a full search, another session or another project. Only a message
+the kit matched to something the operator actually typed is ever `operator`;
+everything else is marked `kit`, `client`, `inter-agent` or `unknown`, and is
+never read back as the maintainer's own words.
+
 <!-- capability: supervision | proof: skills/supervisor/SKILL.md | covers: supervisor -->
 ## Persistent supervision — Codex/Claude sessions and their workers
 

@@ -1,0 +1,21 @@
+---
+description: Search this project's session memory, or manage the store (status/import/open/forget).
+---
+# Recall
+
+Searches what the operator said and what each turn did, across every session of this project in
+Claude Code, Codex and OpenCode. Private: the record lives outside this repository and is never
+copied into a tracked file, a commit message or a reply shown elsewhere.
+
+Run: `python3 ~/.config/mrcall-ai-kit/recall $ARGUMENTS`
+
+Common forms:
+- `recall TERM...` — full-text search, newest first. Add `--operator` for operator messages
+  only, `--context N` for N surrounding turns, `--json` for machine output.
+- `recall session [ID]` — one session's operator messages in order, no query needed.
+- `recall open` — this project's still-open operator messages.
+- `recall status` — store size, counts, findings, and what each client still needs for
+  activation.
+
+With no arguments, run `recall status` and summarize it. Never invent a reference or a quote: if
+a search returns nothing, say so plainly instead of guessing what the operator meant.

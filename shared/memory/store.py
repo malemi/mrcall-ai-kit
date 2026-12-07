@@ -1,0 +1,196 @@
+"""The per-project SQLite store and the store-root catalog of client files."""
+from contextlib import closing
+import json
+import os
+import sqlite3
+import time
+
+from . import paths
+
+
+PROJECT_SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS sessions(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, working_dir TEXT, front_end TEXT, model TEXT,
+    first_at REAL, last_at REAL, PRIMARY KEY(client, session_id));
+CREATE TABLE IF NOT EXISTS turns(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+    started_at REAL, ended_at REAL, final_answer TEXT, files_json TEXT, commands_json TEXT,
+    PRIMARY KEY(client, session_id, turn_id));
+CREATE TABLE IF NOT EXISTS messages(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, turn_id TEXT,
+    at REAL, text TEXT NOT NULL, origin TEXT NOT NULL, origin_rule TEXT NOT NULL,
+    reference TEXT, state TEXT, reconciled_to TEXT,
+    PRIMARY KEY(client, session_id, msg_id));
+CREATE UNIQUE INDEX IF NOT EXISTS messages_reference_idx ON messages(reference) WHERE reference IS NOT NULL;
+CREATE TABLE IF NOT EXISTS compactions(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, trigger_kind TEXT,
+    pre_tokens INTEGER, post_tokens INTEGER, model TEXT, window_size INTEGER);
+-- A reader that re-reads a whole file on every call (Codex) re-emits every compaction record
+-- it still holds; the index below makes a second sighting of the same recorded compaction a
+-- no-op instead of a duplicate row.
+CREATE UNIQUE INDEX IF NOT EXISTS compactions_idx ON compactions(client, session_id, at, pre_tokens, post_tokens);
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+    text, locator UNINDEXED, client UNINDEXED, session_id UNINDEXED, at UNINDEXED,
+    origin UNINDEXED, is_operator UNINDEXED);
+CREATE TABLE IF NOT EXISTS checkpoints(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT);
+"""
+
+CATALOG_SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS files(
+    client TEXT NOT NULL, path TEXT NOT NULL, session_id TEXT NOT NULL, project_root TEXT NOT NULL,
+    kind TEXT NOT NULL, inode INTEGER, size INTEGER, cursor TEXT, status TEXT, last_scanned_at REAL,
+    working_dir TEXT,
+    PRIMARY KEY(client, path, session_id, project_root));
+CREATE TABLE IF NOT EXISTS findings(
+    client TEXT, path TEXT, kind TEXT, detail TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS prompt_history_seen(
+    client TEXT NOT NULL, key TEXT NOT NULL, project_root TEXT NOT NULL,
+    PRIMARY KEY(client, key, project_root));
+CREATE TABLE IF NOT EXISTS projects(
+    root TEXT PRIMARY KEY, db_path TEXT NOT NULL, activated_at REAL);
+"""
+
+
+def _busy_connect(path):
+    paths.ensure_private_dir(path.parent)
+    conn = sqlite3.connect(str(path), timeout=10, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA busy_timeout=10000')
+    paths.ensure_private_file_mode(path) if path.exists() else None
+    return conn
+
+
+def open_project_db(root, env=None):
+    path = paths.project_db_path(root, env)
+    conn = _busy_connect(path)
+    conn.executescript(PROJECT_SCHEMA)
+    paths.ensure_private_file_mode(path)
+    return conn
+
+
+def open_catalog_db(env=None):
+    path = paths.catalog_db_path(env)
+    conn = _busy_connect(path)
+    conn.executescript(CATALOG_SCHEMA)
+    paths.ensure_private_file_mode(path)
+    return conn
+
+
+def register_project(catalog_conn, root, env=None):
+    db_path = str(paths.project_db_path(root, env))
+    catalog_conn.execute(
+        'INSERT INTO projects(root, db_path, activated_at) VALUES(?,?,?) '
+        'ON CONFLICT(root) DO UPDATE SET db_path=excluded.db_path',
+        (str(root), db_path, time.time()))
+
+
+def upsert_session(conn, client, session_id, working_dir, front_end, model, first_at, last_at):
+    conn.execute("""
+        INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at)
+        VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(client, session_id) DO UPDATE SET
+            working_dir=COALESCE(excluded.working_dir, working_dir),
+            front_end=COALESCE(excluded.front_end, front_end),
+            model=COALESCE(excluded.model, model),
+            first_at=MIN(COALESCE(first_at, excluded.first_at), COALESCE(excluded.first_at, first_at)),
+            last_at=MAX(COALESCE(last_at, excluded.last_at), COALESCE(excluded.last_at, last_at))
+    """, (client, session_id, working_dir, front_end, model, first_at, last_at))
+
+
+def get_turn(conn, client, session_id, turn_id):
+    row = conn.execute('SELECT * FROM turns WHERE client=? AND session_id=? AND turn_id=?',
+                       (client, session_id, turn_id)).fetchone()
+    if row is None:
+        return None
+    result = dict(row)
+    result['files'] = json.loads(result.pop('files_json') or '[]')
+    result['commands'] = json.loads(result.pop('commands_json') or '[]')
+    return result
+
+
+def upsert_turn(conn, client, session_id, turn):
+    conn.execute("""
+        INSERT INTO turns(client, session_id, turn_id, started_at, ended_at, final_answer, files_json, commands_json)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(client, session_id, turn_id) DO UPDATE SET
+            ended_at=COALESCE(excluded.ended_at, ended_at),
+            final_answer=COALESCE(excluded.final_answer, final_answer),
+            files_json=CASE WHEN excluded.files_json != '[]' THEN excluded.files_json ELSE files_json END,
+            commands_json=CASE WHEN excluded.commands_json != '[]' THEN excluded.commands_json ELSE commands_json END
+    """, (client, session_id, turn.id, turn.started_at, turn.ended_at, turn.final_answer,
+          json.dumps(list(turn.files or [])), json.dumps(list(turn.commands or []))))
+    locator = f'{client}:{session_id}:turn:{turn.id}'
+    if turn.final_answer and not conn.execute('SELECT 1 FROM search WHERE locator=?', (locator,)).fetchone():
+        conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator) VALUES(?,?,?,?,?,?,0)',
+                     (turn.final_answer, locator, client, session_id, turn.ended_at, 'assistant'))
+
+
+def message_exists(conn, client, session_id, msg_id):
+    return conn.execute('SELECT 1 FROM messages WHERE client=? AND session_id=? AND msg_id=?',
+                        (client, session_id, msg_id)).fetchone() is not None
+
+
+def insert_message(conn, client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state):
+    conn.execute("""
+        INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state, reconciled_to)
+        VALUES(?,?,?,?,?,?,?,?,?,?,NULL)
+        ON CONFLICT(client, session_id, msg_id) DO NOTHING
+    """, (client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state))
+    locator = f'{client}:{session_id}:msg:{msg_id}'
+    conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator) VALUES(?,?,?,?,?,?,?)',
+                 (text, locator, client, session_id, at, origin, 1 if origin == 'operator' else 0))
+
+
+def insert_compaction(conn, client, session_id, compaction):
+    conn.execute("""
+        INSERT INTO compactions(client, session_id, at, trigger_kind, pre_tokens, post_tokens, model, window_size)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(client, session_id, at, pre_tokens, post_tokens) DO NOTHING
+    """, (client, session_id, compaction.at, compaction.trigger, compaction.pre_tokens,
+          compaction.post_tokens, compaction.model, compaction.window))
+
+
+def record_finding(catalog_conn, client, path, kind, detail, at):
+    exists = catalog_conn.execute(
+        'SELECT 1 FROM findings WHERE client=? AND path=? AND kind=? AND detail=?', (client, path, kind, detail)).fetchone()
+    if not exists:
+        catalog_conn.execute('INSERT INTO findings(client, path, kind, detail, at) VALUES(?,?,?,?,?)',
+                             (client, path, kind, detail, at))
+
+
+def get_file_state(catalog_conn, client, path, session_id, project_root):
+    # Keyed by session, not only by path: OpenCode's one database holds every session, so an
+    # unchanged inode/size must still let an unseen session_id through.
+    row = catalog_conn.execute('SELECT * FROM files WHERE client=? AND path=? AND session_id=? AND project_root=?',
+                               (client, str(path), session_id, str(project_root))).fetchone()
+    return dict(row) if row else None
+
+
+def put_file_state(catalog_conn, client, path, project_root, kind, session_id, inode, size, cursor, status, now, working_dir=None):
+    catalog_conn.execute("""
+        INSERT INTO files(client, path, session_id, project_root, kind, inode, size, cursor, status, last_scanned_at, working_dir)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(client, path, session_id, project_root) DO UPDATE SET
+            inode=excluded.inode, size=excluded.size,
+            cursor=excluded.cursor, status=excluded.status, last_scanned_at=excluded.last_scanned_at,
+            working_dir=COALESCE(excluded.working_dir, working_dir)
+    """, (client, str(path), session_id, str(project_root), kind, inode, size,
+          json.dumps(cursor) if cursor is not None else None, status, now, working_dir))
+
+
+def files_for_project(catalog_conn, project_root):
+    rows = catalog_conn.execute('SELECT * FROM files WHERE project_root=?', (str(project_root),)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def prompt_seen(catalog_conn, client, key, project_root):
+    return catalog_conn.execute('SELECT 1 FROM prompt_history_seen WHERE client=? AND key=? AND project_root=?',
+                                (client, key, str(project_root))).fetchone() is not None
+
+
+def mark_prompt_seen(catalog_conn, client, key, project_root):
+    catalog_conn.execute('INSERT OR IGNORE INTO prompt_history_seen(client, key, project_root) VALUES(?,?,?)',
+                         (client, key, str(project_root)))

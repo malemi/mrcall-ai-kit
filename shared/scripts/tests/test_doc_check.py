@@ -1264,5 +1264,113 @@ class ProtocolReleaseInvariantTests(unittest.TestCase):
         self.assertEqual(len(self.violations(payload)), 1)
 
 
+class DocCheckMemoryStartupTests(DocCheckTests):
+    """`doc-check.py --startup --json` gains a `memory` member (M2 design
+    contract, section 6) only when the installed `recall` entry point exists
+    and answers `recall slice startup --project ROOT --json`. `recall` itself
+    (shared/scripts/session_recall.py) is still being built by a concurrent
+    stream of this milestone; these tests stand in for it with a minimal
+    script that honours its documented contract — JSON on stdout, or `null`
+    when the repository has no store — so this checker's own logic is
+    verified independently of that other stream's completion.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        kit_home = tempfile.TemporaryDirectory()
+        self.addCleanup(kit_home.cleanup)
+        self.kit_home = Path(kit_home.name)
+        self.recall = self.kit_home / "recall"
+
+    def write_recall(self, body: str) -> None:
+        self.recall.write_text(body, encoding="utf-8")
+        self.recall.chmod(0o755)
+
+    def startup_with_recall(self, timeout: str | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
+        env = dict(os.environ)
+        env["MRCALL_KIT_HOME"] = str(self.kit_home)
+        if timeout is not None:
+            env["MRCALL_KIT_MEMORY_SLICE_TIMEOUT"] = timeout
+        result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        return result, json.loads(result.stdout)
+
+    def test_missing_entry_point_adds_nothing(self) -> None:
+        result, facts = self.startup_with_recall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("memory", facts)
+        self.assertNotIn("memory", facts["advisories"])
+
+    def test_installed_but_no_store_adds_nothing(self) -> None:
+        self.write_recall("import json\nprint(json.dumps(None))\n")
+        result, facts = self.startup_with_recall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("memory", facts)
+        self.assertNotIn("memory", facts["advisories"])
+
+    def test_store_present_adds_the_bounded_member_unchanged(self) -> None:
+        payload = {
+            "text": '<mrcall-kit-memory kind="startup">CANARY-19FA</mrcall-kit-memory>',
+            "bytes": 42, "bound": 4096, "open_total": 3, "open_shown": 1, "remaining_bytes": 900,
+        }
+        self.write_recall(f"import json\nprint(json.dumps({payload!r}))\n")
+        result, facts = self.startup_with_recall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(facts["memory"], payload)
+        self.assertNotIn("memory", facts["advisories"])
+
+    def test_failing_recall_is_an_advisory_never_a_gate_failure(self) -> None:
+        (self.root / "docs" / "execution-plans" / "broken.md").write_text(
+            "---\nstatus: nonsense\n---\n# Attempt\n", encoding="utf-8"
+        )
+        self.write_recall("import sys\nsys.stderr.write('CANARY-BOOM\\n')\nsys.exit(1)\n")
+        result, facts = self.startup_with_recall()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("PLAN STATUS", facts["violations"])
+        self.assertNotIn("memory", facts)
+        self.assertIn("CANARY-BOOM", facts["advisories"]["memory"][0])
+
+    def test_malformed_output_is_an_advisory(self) -> None:
+        self.write_recall("print('not json')\n")
+        result, facts = self.startup_with_recall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("memory", facts)
+        self.assertIn("did not return JSON", facts["advisories"]["memory"][0])
+
+    def test_slow_recall_is_an_advisory_never_a_gate_failure(self) -> None:
+        self.write_recall("import time\ntime.sleep(2)\n")
+        result, facts = self.startup_with_recall(timeout="0.2")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("memory", facts)
+        self.assertIn("did not finish within 0.2s", facts["advisories"]["memory"][0])
+
+    def test_non_json_startup_shares_the_same_facts(self) -> None:
+        payload = {"text": "x", "bytes": 1, "bound": 4096, "open_total": 1, "open_shown": 1, "remaining_bytes": 0}
+        self.write_recall(f"import json\nprint(json.dumps({payload!r}))\n")
+        env = dict(os.environ)
+        env["MRCALL_KIT_HOME"] = str(self.kit_home)
+        json_result, facts = self.startup_with_recall()
+        text_result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(text_result.returncode, 0, text_result.stdout + text_result.stderr)
+        memory_line = next(line for line in text_result.stdout.splitlines() if line.startswith("memory: "))
+        self.assertEqual(json.loads(memory_line.split(": ", 1)[1]), facts["memory"])
+
+    def test_plain_invocation_without_startup_never_calls_recall(self) -> None:
+        self.write_recall("import sys\nsys.exit(99)\n")
+        env = dict(os.environ)
+        env["MRCALL_KIT_HOME"] = str(self.kit_home)
+        result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root)],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("memory", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

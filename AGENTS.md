@@ -164,6 +164,9 @@ Codex and Claude persistent session supervision is documented in [`docs/supervis
 - `codex/` — Codex custom role agents and native skill entry points for the
   shared doc workflows, shortcuts and persistent supervision transport/skill.
 - `shared/supervision/` — persistent supervisor state, scheduler, policy and harness adapter.
+- `shared/memory/` — the `recall` command's store, readers and registration
+  (`shared/scripts/session_recall.py` is the entry point); see
+  [`docs/memory.md`](docs/memory.md).
 - `opencode/` — OpenCode-only: orchestration and its leads, the role agents
   (both rendered once per budget under `agents/<budget>/`), watchdog, and
   migration tooling.

@@ -1,0 +1,118 @@
+"""Claude Code session-file and prompt-history reader (reader interface in reader.py)."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import time
+
+from . import paths
+from .reader import ReaderError, ScanResult, Message, Turn, Compaction, PromptEntry, session_file
+
+
+CLIENT = 'claude'
+# Claude's prompt history is written by the interactive terminal only; a headless (`sdk`) prompt
+# has no entry there. The client still qualifies as "complete history" for the origin rule
+# because that front end's own record is complete, and an unmatched message of another front
+# end on this client is `unknown` (rule 4), never promoted by rule 5.
+COMPLETE_HISTORY = True
+
+
+def _load_session_scan():
+    source = Path(__file__).resolve().parents[1] / 'session_scan.py'
+    spec = importlib.util.spec_from_file_location('ai_kit_session_scan', source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_scan = _load_session_scan()
+
+
+def discover_session_files(env=None, deadline=None):
+    env = os.environ if env is None else env
+    base = paths.claude_config_dir(env) / 'projects'
+    if not base.is_dir():
+        return
+    for project_dir in sorted(base.glob('*')):
+        if deadline is not None and time.monotonic() > deadline:
+            return
+        if not project_dir.is_dir():
+            continue
+        for path in sorted(project_dir.glob('*.jsonl')):
+            if deadline is not None and time.monotonic() > deadline:
+                return
+            session_id = path.stem
+            try:
+                info = path.stat()
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    yield session_file(path, CLIENT, session_id, unreadable='ownership/type refused')
+                    continue
+            except OSError as error:
+                yield session_file(path, CLIENT, session_id, unreadable=str(error))
+                continue
+            yield session_file(path, CLIENT, session_id)
+
+
+def read_session(entry, cursor):
+    """`entry` is a `reader.SessionFile`; `cursor` the opaque state this reader returned before."""
+    try:
+        state, ended, raw_messages = _scan.scan_claude_session(entry.path, cursor, light=False)
+    except _scan.ScanError as error:
+        raise ReaderError(str(error)) from error
+    messages = []
+    for item in raw_messages:
+        marked = None
+        if item.get('is_meta'):
+            marked = 'injected'
+        elif item.get('origin_kind') == 'human' and item.get('prompt_source') in ('typed', 'queued'):
+            # A headless (`sdk`) prompt is also `origin_kind` human but carries no such mark:
+            # the probes found it unrecognised by the client's own terminal history either.
+            marked = 'typed'
+        elif item.get('inter_agent'):
+            marked = 'inter_agent'
+        messages.append(Message(item['id'], item.get('turn_id'), item.get('at'), item.get('text') or '',
+                                 marked, item.get('prompt_source')))
+    turns = [Turn(turn['id'], turn.get('started_at'), turn.get('completed_at'), turn.get('final_answer'),
+                  turn.get('files', []), turn.get('commands', []))
+             for turn in ended]
+    compactions = [Compaction(record.get('at'), record.get('trigger'), record.get('pre_tokens'),
+                               record.get('post_tokens'), state.get('model'), None)
+                   for record in state.get('compactions', [])]
+    return ScanResult(state, messages, turns, compactions, [])
+
+
+def session_meta(cursor):
+    """Working directory, model and front end this scan observed, for `store.upsert_session`."""
+    if not isinstance(cursor, dict):
+        return None, None, None
+    return cursor.get('cwd'), cursor.get('model'), (cursor.get('entrypoint') or 'interactive')
+
+
+def read_prompt_history(env=None):
+    env = os.environ if env is None else env
+    path = paths.claude_config_dir(env) / 'history.jsonl'
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ReaderError('Claude prompt history ownership/type refused: ' + str(path))
+    except FileNotFoundError:
+        return
+    with open(path, 'rb') as stream:
+        for line in stream:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            text = item.get('display')
+            if not isinstance(text, str):
+                continue
+            timestamp = item.get('timestamp')
+            at = timestamp / 1000 if isinstance(timestamp, (int, float)) else _scan.stamp(timestamp)
+            session_id = item.get('sessionId')
+            yield PromptEntry(CLIENT, session_id if isinstance(session_id, str) else None, at, text, False, False)

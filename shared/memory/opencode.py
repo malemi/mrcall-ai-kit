@@ -1,0 +1,443 @@
+"""OpenCode database and prompt-history reader (reader interface in reader.py).
+
+OpenCode keeps every session in one shared SQLite database, not one file per session, so
+`discover_session_files` yields one `SessionFile` per root session it finds there, all sharing
+the database's own path; `read_session` then scopes every query to that one session's rows,
+ordered by time. The live tables are `session_v2`/`session_message`; the legacy tables
+`session`/`message`/`part` hold a session's content from before its migration to v2 and are
+merged in by time, oldest first, with text assembled from a message's own parts.
+
+Turns are re-derived in full on every call (one indexed query per table, cheap even for the
+largest session on this machine: 45 sessions' `session_message` rows alone in well under a
+tenth of a second) and returned every time, because `store.upsert_turn` already dedupes its own
+search-index insert by locator and its `turns` table upsert is itself idempotent. Messages and
+compactions are filtered to new-since-cursor before being returned, because `store.insert_message`
+and `store.insert_compaction` are not idempotent against a repeat (the first inserts
+unconditionally into the FTS5 `search` table; the second has no unique constraint at all) — a
+reader that returned an already-seen message or compaction on a later call would duplicate it.
+
+Origin evidence this reader adds, beyond the generic rule in `origin.py`:
+
+  - A user message whose text is an installed command template's body with its `$ARGUMENTS`
+    placeholder filled in (prefix/suffix match against every `command`/`commands` directory
+    under the session's own working directory and under the client's global config directory,
+    both names because OpenCode itself scans both) is marked `client_marked_origin="injected"`,
+    which `origin.classify` already turns into `client` origin. Without this, a command
+    expansion falls through to the no-complete-history fallback and would read as the
+    operator's, which the design contract forbids.
+  - `session_meta(cursor)` reports a `front_end` of `"tui"` when `session_v2.time_viewed` is set
+    (OpenCode persists this the first time its full terminal client displays the session; a
+    headless `run`, `mini`, ACP or `serve` front end never sets it, confirmed against a native
+    probe: memory-probes-20261207/opencode/NOTES.txt) and `None` otherwise. Nothing distinguishes
+    a `run` prompt from a typed one at submission time: both reach the plugin's `prompt` hook
+    with the identical shape, and both are stored identically in `session_message`. This reader
+    cannot therefore mark a single message `operator` or `unknown` by itself; it reports the
+    session-level fact so the importer's call to `origin.classify` can treat a never-viewed
+    session like a client with a complete prompt history (no match there means `unknown`, never
+    a guess from the activation time) while still falling back to the activation-time guess for
+    a session OpenCode has genuinely never had a terminal look at. The one residual gap: a
+    brand-new interactive session's very first message can be imported before the client
+    records the view (the view event trails the first prompt by some tens to hundreds of
+    milliseconds in the probe), so that one message falls back to the activation-time guess too;
+    later reads of the same session see the session-level fact once the client has recorded it.
+    This moves a true operator message toward `unknown` in that narrow window, never a run
+    prompt toward `operator`, which is the safe direction and is the stated remaining limit.
+
+Files changed and commands run, per turn, including a subagent's own tool calls folded into the
+turn that spawned it (a `task` tool call's `input.task_id`/`state.metadata.sessionId` names the
+child session `discover_session_files` never yields on its own, since only root sessions are
+yielded): `turn_activity` below computes this from the same rows `read_session` reads.
+`shared/memory/reader.py`'s `Turn` namedtuple has no field for it yet (`id, started_at, ended_at,
+final_answer` only; `store.py`'s `turns` table has no files/commands columns either), so
+`read_session` returns turns without it today. Reported to the lead rather than changed here,
+since `reader.py` and `store.py` belong to the core stream; `turn_activity` stays ready to wire in
+once `Turn` carries the two fields.
+"""
+import json
+import os
+import sqlite3
+import stat
+from pathlib import Path
+
+from . import paths
+from .reader import ReaderError, ScanResult, Message, Turn, Compaction, PromptEntry, session_file, finding
+
+
+CLIENT = 'opencode'
+
+_FILE_TOOLS = ('edit', 'write')
+_COMMAND_TOOLS = ('bash', 'shell')
+_ARGUMENTS = '$ARGUMENTS'
+
+
+def _db_path(env=None):
+    return paths.opencode_data_dir(env) / 'opencode.db'
+
+
+def _state_dir(env=None):
+    env = os.environ if env is None else env
+    xdg = env.get('XDG_STATE_HOME')
+    base = Path(xdg).absolute() if xdg else Path.home() / '.local/state'
+    return base / 'opencode'
+
+
+def _check_owned_file(path):
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise ReaderError('OpenCode store ownership/type refused: ' + str(path))
+
+
+def _connect_ro(path):
+    try:
+        _check_owned_file(path)
+    except OSError as error:
+        raise ReaderError(str(error)) from error
+    try:
+        conn = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA busy_timeout=10000')
+        conn.execute('SELECT 1').fetchone()
+    except sqlite3.Error as error:
+        raise ReaderError('OpenCode database unavailable: ' + str(error)) from error
+    return conn
+
+
+def _model_label(raw):
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw if isinstance(raw, str) else None
+    if not isinstance(value, dict):
+        return None
+    provider, model_id = value.get('providerID'), value.get('id')
+    return f'{provider}/{model_id}' if provider and model_id else model_id or provider
+
+
+def discover_session_files(env=None):
+    env = os.environ if env is None else env
+    path = _db_path(env)
+    if not path.exists():
+        return
+    try:
+        conn = _connect_ro(path)
+    except ReaderError as error:
+        yield session_file(path, CLIENT, None, unreadable=str(error))
+        return
+    try:
+        rows = conn.execute(
+            'SELECT id, directory, model FROM session_v2 WHERE parent_id IS NULL ORDER BY time_created').fetchall()
+        v2_ids = {row['id'] for row in rows}
+        for row in rows:
+            yield session_file(path, CLIENT, row['id'], working_dir=row['directory'], model=_model_label(row['model']))
+        try:
+            legacy = conn.execute(
+                'SELECT id, directory, model FROM session WHERE parent_id IS NULL ORDER BY time_created').fetchall()
+        except sqlite3.OperationalError:
+            legacy = []
+        for row in legacy:
+            if row['id'] in v2_ids:
+                continue
+            yield session_file(path, CLIENT, row['id'], working_dir=row['directory'], model=_model_label(row['model']))
+    finally:
+        conn.close()
+
+
+def _text_of(parts):
+    return '\n'.join(part.get('text', '') for part in parts or []
+                      if isinstance(part, dict) and part.get('type') == 'text' and isinstance(part.get('text'), str))
+
+
+def _v1_rows(conn, session_id):
+    """Legacy message/part rows for one session, oldest first; text assembled from its parts."""
+    try:
+        messages = conn.execute(
+            'SELECT id, time_created, data FROM message WHERE session_id=? ORDER BY time_created, id',
+            (session_id,)).fetchall()
+    except sqlite3.OperationalError:
+        return
+    for row in messages:
+        try:
+            data = json.loads(row['data'])
+        except ValueError:
+            continue
+        role = data.get('role')
+        part_rows = conn.execute('SELECT data FROM part WHERE message_id=? ORDER BY time_created, id', (row['id'],)).fetchall()
+        parts = []
+        for part_row in part_rows:
+            try:
+                parts.append(json.loads(part_row['data']))
+            except ValueError:
+                continue
+        at = row['time_created'] / 1000.0
+        if role == 'user':
+            text = _text_of([part for part in parts if part.get('type') == 'text'])
+            yield row['id'], 'user', at, {'text': text}, parts
+        elif role == 'assistant':
+            content = [{'type': 'text', 'text': part.get('text', '')}
+                       for part in parts if part.get('type') == 'text' and not part.get('synthetic')]
+            content += [part for part in parts if part.get('type') == 'tool']
+            yield row['id'], 'assistant', at, {'content': content}, parts
+        else:
+            yield row['id'], role or 'system', at, data, parts
+
+
+def _v2_rows(conn, session_id, since_seq=-1):
+    for row in conn.execute(
+            'SELECT id, type, seq, time_created, data FROM session_message WHERE session_id=? AND seq > ? ORDER BY seq',
+            (session_id, since_seq)):
+        try:
+            data = json.loads(row['data'])
+        except ValueError:
+            continue
+        yield row['id'], row['type'], row['seq'], row['time_created'] / 1000.0, data
+
+
+def _has_v2_rows(conn, session_id):
+    return conn.execute('SELECT 1 FROM session_message WHERE session_id=? LIMIT 1', (session_id,)).fetchone() is not None
+
+
+def _merged_rows(conn, session_id, v1_seen, v2_seq):
+    """Every row of a session, oldest first: `(at, type, id, data, parts_or_none, is_new)`.
+
+    A real session migrated to v2 keeps its full content mirrored in the legacy `message`/`part`
+    tables too (observed: 74 legacy rows beside 75 live ones for the same session), so the
+    legacy tables are read only for a session version 1 never carried into `session_v2` at all
+    (`discover_session_files`'s v1-only root sessions); reading both for a migrated session would
+    double every message. `parts_or_none` is the legacy part list for a v1 row, `None` for a v2
+    one. `is_new` is False for a v1 row whose id is in `v1_seen` or a v2 row whose seq is not
+    greater than `v2_seq`.
+    """
+    rows = []
+    max_seq = v2_seq
+    if _has_v2_rows(conn, session_id):
+        for mid, typ, seq, at, data in _v2_rows(conn, session_id):
+            rows.append((at, typ, mid, data, None, seq > v2_seq))
+            max_seq = max(max_seq, seq)
+    else:
+        rows = [(at, typ, mid, data, parts, mid not in v1_seen) for mid, typ, at, data, parts in _v1_rows(conn, session_id)]
+    rows.sort(key=lambda item: item[0])
+    return rows, max_seq
+
+
+def _tool_activity(content_parts):
+    files, commands, child_sessions = [], [], []
+    for part in content_parts or []:
+        if not isinstance(part, dict) or part.get('type') != 'tool':
+            continue
+        state = part.get('state') or {}
+        tool_input = state.get('input') if isinstance(state.get('input'), dict) else {}
+        name = part.get('name') or part.get('tool')
+        if name in _FILE_TOOLS:
+            target = tool_input.get('filePath') or tool_input.get('path')
+            if isinstance(target, str) and target:
+                files.append(target)
+        elif name in _COMMAND_TOOLS:
+            command = tool_input.get('command')
+            if isinstance(command, str) and command:
+                commands.append(command)
+        elif name == 'task':
+            child_id = tool_input.get('task_id') or (state.get('metadata') or {}).get('sessionId')
+            if isinstance(child_id, str):
+                child_sessions.append(child_id)
+    return files, commands, child_sessions
+
+
+def _patch_files(parts):
+    files = []
+    for part in parts or []:
+        if isinstance(part, dict) and part.get('type') == 'patch' and isinstance(part.get('files'), list):
+            files.extend(path for path in part['files'] if isinstance(path, str))
+    return files
+
+
+def _opencode_config_dir(env):
+    xdg = env.get('XDG_CONFIG_HOME')
+    base = Path(xdg).absolute() if xdg else Path.home() / '.config'
+    return base / 'opencode'
+
+
+def _command_templates(working_dir, env):
+    """(prefix, suffix) pairs from every installed command's `$ARGUMENTS` body, project and global."""
+    env = os.environ if env is None else env
+    roots = [Path(working_dir) / '.opencode'] if working_dir else []
+    roots.append(_opencode_config_dir(env))
+    pairs = []
+    for root in roots:
+        for dirname in ('command', 'commands'):
+            directory = root / dirname
+            if not directory.is_dir():
+                continue
+            for candidate in sorted(directory.glob('*.md')):
+                try:
+                    text = candidate.read_text(encoding='utf-8')
+                except OSError:
+                    continue
+                body = text
+                if body.startswith('---\n'):
+                    end = body.find('\n---', 4)
+                    if end >= 0:
+                        body = body[end + 4:].lstrip('\n')
+                body = body.rstrip('\n')
+                if _ARGUMENTS in body:
+                    prefix, _, suffix = body.partition(_ARGUMENTS)
+                    pairs.append((prefix, suffix))
+                elif body:
+                    pairs.append((body, ''))
+    return pairs
+
+
+def _is_command_expansion(text, templates):
+    for prefix, suffix in templates:
+        if not prefix and not suffix:
+            continue
+        if not suffix:
+            if text == prefix:
+                return True
+            continue
+        if text.startswith(prefix) and text.endswith(suffix) and len(text) >= len(prefix) + len(suffix):
+            return True
+    return False
+
+
+def _session_meta_row(conn, session_id, fallback_dir, fallback_model):
+    meta = conn.execute('SELECT directory, model, time_viewed FROM session_v2 WHERE id=?', (session_id,)).fetchone()
+    if meta is not None:
+        return meta['directory'], _model_label(meta['model']), meta['time_viewed'] is not None
+    try:
+        legacy = conn.execute('SELECT directory, model FROM session WHERE id=?', (session_id,)).fetchone()
+    except sqlite3.OperationalError:
+        legacy = None
+    if legacy is not None:
+        return legacy['directory'], _model_label(legacy['model']), False
+    return fallback_dir, fallback_model, False
+
+
+def read_session(entry, cursor, env=None):
+    cursor = dict(cursor) if isinstance(cursor, dict) else {}
+    v1_seen = set(cursor.get('v1_seen') or [])
+    v2_seq = cursor.get('v2_seq', -1)
+    conn = _connect_ro(Path(entry.path))
+    try:
+        working_dir, model, viewed = _session_meta_row(conn, entry.session_id, entry.working_dir, entry.model)
+        templates = _command_templates(working_dir, env)
+        rows, max_seq = _merged_rows(conn, entry.session_id, v1_seen, v2_seq)
+
+        messages, turns, compactions = [], [], []
+        current = None
+        new_v1_seen = set(v1_seen)
+
+        for at, typ, mid, data, parts, is_new in rows:
+            if parts is not None and is_new:
+                new_v1_seen.add(mid)
+            if typ == 'user':
+                if current is not None:
+                    turns.append(Turn(current['id'], current['started_at'], current['ended_at'], current['final_answer']))
+                current = {'id': mid, 'started_at': at, 'ended_at': at, 'final_answer': None}
+                if is_new:
+                    text = data.get('text') or ''
+                    marked = 'injected' if _is_command_expansion(text, templates) else None
+                    messages.append(Message(mid, mid, at, text, marked, None))
+            elif typ == 'assistant':
+                if current is None:
+                    current = {'id': mid, 'started_at': at, 'ended_at': at, 'final_answer': None}
+                text = _text_of(data.get('content'))
+                if text:
+                    current['final_answer'] = text
+                current['ended_at'] = at
+            elif typ == 'compaction' and is_new:
+                compactions.append(Compaction(at, data.get('reason'), None, None, model, None))
+            if parts is not None and is_new:
+                for part in parts:
+                    if isinstance(part, dict) and part.get('type') == 'compaction':
+                        compactions.append(Compaction(at, 'auto' if part.get('auto') else 'manual', None, None, model, None))
+        if current is not None:
+            turns.append(Turn(current['id'], current['started_at'], current['ended_at'], current['final_answer']))
+
+        new_cursor = {'v1_seen': sorted(new_v1_seen), 'v2_seq': max_seq,
+                      'cwd': working_dir, 'model': model, 'front_end': 'tui' if viewed else None}
+        return ScanResult(new_cursor, messages, turns, compactions, [])
+    finally:
+        conn.close()
+
+
+def session_meta(cursor):
+    """Working directory, model and front end this scan observed, for `store.upsert_session`."""
+    if not isinstance(cursor, dict):
+        return None, None, None
+    return cursor.get('cwd'), cursor.get('model'), cursor.get('front_end')
+
+
+def turn_activity(path, session_id, env=None):
+    """Files changed and commands run per turn of one session, a subagent's own folded in.
+
+    Not part of the published reader interface (`reader.py`'s `Turn` has no field for it yet,
+    and neither does `store.py`'s `turns` table): the importer does not call this today. Returns
+    `{turn_id: {"files": [...], "commands": [...]}}` in first-seen order, ready for the day
+    `Turn` carries these two fields.
+    """
+    conn = _connect_ro(Path(path))
+    try:
+        rows, _max_seq = _merged_rows(conn, session_id, set(), -1)
+        activity = {}
+        current_turn = None
+        for at, typ, mid, data, parts, _is_new in rows:
+            if typ == 'user':
+                current_turn = mid
+                activity.setdefault(current_turn, {'files': [], 'commands': []})
+            elif typ == 'assistant' and current_turn is not None:
+                bucket = activity.setdefault(current_turn, {'files': [], 'commands': []})
+                files, commands, child_sessions = _tool_activity(data.get('content'))
+                bucket['files'].extend(files)
+                bucket['commands'].extend(commands)
+                if parts is not None:
+                    bucket['files'].extend(_patch_files(parts))
+                for child_id in child_sessions:
+                    child_files, child_commands = _child_activity(conn, child_id)
+                    bucket['files'].extend(child_files)
+                    bucket['commands'].extend(child_commands)
+        return activity
+    finally:
+        conn.close()
+
+
+def _child_activity(conn, child_session_id):
+    files, commands = [], []
+    for mid, typ, seq, at, data in _v2_rows(conn, child_session_id):
+        if typ == 'assistant':
+            f, c, _grandchildren = _tool_activity(data.get('content'))
+            files.extend(f)
+            commands.extend(c)
+    return files, commands
+
+
+def read_prompt_history(env=None):
+    env = os.environ if env is None else env
+    path = _state_dir(env) / 'prompt-history.jsonl'
+    try:
+        _check_owned_file(path)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise ReaderError(str(error)) from error
+    with open(path, 'rb') as stream:
+        for line in stream:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            if 'input' in item:
+                text = item.get('input')
+            else:
+                text = item.get('text')
+            if not isinstance(text, str) or not text:
+                continue
+            # OpenCode's history carries no session, time or explicit draft/sent flag (NOTES.txt):
+            # a cleared draft reads exactly like a sent prompt, so `is_draft` stays unestablished.
+            yield PromptEntry(CLIENT, None, None, text, False, False)

@@ -1,6 +1,7 @@
 """Codex local control socket adapter; no native database reads or writes."""
 import ast
 from datetime import datetime, timedelta, timezone
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,35 @@ import stat
 import subprocess
 import time
 import uuid
+
+
+def _load_session_scan():
+    """The shared scanner module: installed at the kit root (one level above `supervision/`,
+    beside both features that import it), beside this file, or in the source tree.
+    """
+    candidates = [Path(__file__).resolve().parents[1] / 'session_scan.py',
+                  Path(__file__).with_name('session_scan.py'),
+                  Path(__file__).resolve().parents[2] / 'shared' / 'session_scan.py']
+    for source in candidates:
+        if source.exists():
+            spec = importlib.util.spec_from_file_location('ai_kit_session_scan', source)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise ImportError('shared session_scan module not found near ' + str(Path(__file__)))
+
+
+_session_scan_cache = None
+
+
+def session_scan():
+    # Loaded lazily: an installed copy of this file that lacks its session_scan sibling (an
+    # install.sh gap, not a behaviour one) still serves send/reconcile/metadata; only the
+    # rollout/usage scan below needs it.
+    global _session_scan_cache
+    if _session_scan_cache is None:
+        _session_scan_cache = _load_session_scan()
+    return _session_scan_cache
 
 
 # Native history pages can include large tool outputs. Keep a finite receive
@@ -648,61 +678,7 @@ class NativeTransport:
             raise
 
     def _scan_rollout(self, path, cursor_rollout):
-        try:
-            if not isinstance(path, str) or not os.path.isabs(path):
-                raise OSError('rollout path missing or not absolute')
-            info = os.stat(path)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-                raise OSError('rollout path not a regular file owned by the current user')
-        except OSError:
-            return None, None, cursor_rollout, False
-
-        usage = cursor_rollout.get('usage')
-        allowance = cursor_rollout.get('allowance')
-        inode, size = info.st_ino, info.st_size
-        try:
-            with open(path, 'rb') as handle:
-                stored_inode = cursor_rollout.get('inode')
-                stored_offset = cursor_rollout.get('offset')
-                # The same file, grown: read what was appended. A rotated rollout has another path and is read afresh.
-                if cursor_rollout.get('path') == path and stored_inode == inode and isinstance(stored_offset, int) and size >= stored_offset:
-                    lines, new_offset = self._complete_lines(handle, stored_offset)
-                else:
-                    window_start = max(0, size - 8 * 1024 * 1024)
-                    lines, new_offset = self._complete_lines(handle, window_start)
-                    if not any(self._relevant_line(line) for line in lines):
-                        lines, new_offset = self._complete_lines(handle, 0)
-                for line in lines:
-                    if not self._relevant_line(line):
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(record, dict):
-                        continue
-                    if record.get('type') == 'token_usage_record':
-                        thread_usage = (record.get('payload') or {}).get('thread_token_usage')
-                        if isinstance(thread_usage, dict):
-                            usage = {'total': thread_usage.get('total_tokens'), 'input': thread_usage.get('input_tokens'),
-                                      'cached_input': thread_usage.get('cached_input_tokens'),
-                                      'output': thread_usage.get('output_tokens'),
-                                      'at': self._parse_timestamp(record.get('timestamp'))}
-                    elif record.get('type') == 'event_msg':
-                        payload = record.get('payload') or {}
-                        if payload.get('type') == 'token_count':
-                            rate_limits = payload.get('rate_limits') or {}
-                            primary = rate_limits.get('primary') or {}
-                            allowance = {'used_percent': primary.get('used_percent'),
-                                          'window_minutes': primary.get('window_minutes'),
-                                          'resets_at': primary.get('resets_at'),
-                                          'plan_type': rate_limits.get('plan_type'),
-                                          'at': self._parse_timestamp(record.get('timestamp'))}
-        except OSError:
-            return None, None, cursor_rollout, False
-
-        new_cursor = {'path': path, 'inode': inode, 'offset': new_offset, 'usage': usage, 'allowance': allowance}
-        return usage, allowance, new_cursor, True
+        return session_scan().scan_rollout(path, cursor_rollout)
 
     def _scan_workers(self, path, thread_id, workers_since, workers_cursor):
         dirs_state = {key: list(value) for key, value in (workers_cursor.get('dirs') or {}).items()}
@@ -757,27 +733,12 @@ class NativeTransport:
 
     @staticmethod
     def _complete_lines(handle, start):
-        handle.seek(start)
-        data = handle.read()
-        parts = data.rsplit(b'\n', 1)
-        if len(parts) == 1:
-            return [], start
-        body = parts[0]
-        offset = start + len(body) + 1
-        if not body:
-            return [], offset
-        return [line.decode('utf-8', 'replace') for line in body.split(b'\n')], offset
+        return session_scan().complete_lines(handle, start)
 
     @staticmethod
     def _relevant_line(line):
-        return 'token_usage_record' in line or 'token_count' in line
+        return session_scan().relevant_line(line)
 
     @staticmethod
     def _parse_timestamp(value):
-        if not isinstance(value, str):
-            return None
-        text = value[:-1] + '+00:00' if value.endswith('Z') else value
-        try:
-            return datetime.fromisoformat(text).timestamp()
-        except ValueError:
-            return None
+        return session_scan().parse_timestamp(value)

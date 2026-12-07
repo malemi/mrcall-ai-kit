@@ -8,6 +8,16 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+- Add the dormant `memory` feature: a private, per-machine record of every
+  session a maintainer runs against a project in Claude Code, Codex and
+  OpenCode, searched with one `recall` command across clients. `recall on`
+  registers each client's hooks or plugin without touching a foreign
+  registration or a client's own trust state; `recall off` reverses it, and
+  uninstall leaves the store until `recall forget`. `doc-check.py --startup
+  --json` gains a bounded `memory` member when a store exists; a slow or
+  failing `recall` becomes an advisory and never fails the gate. See
+  [`docs/memory.md`](docs/memory.md).
+
 ## v9.7.0 — 2026-11-25
 
 - `doc-end` releases at every passing closure whose `Unreleased` section is not empty;

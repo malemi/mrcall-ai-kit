@@ -866,6 +866,51 @@ def check_no_dup_index(root: Path, index_file: str) -> list[str]:
     return errors
 
 
+MEMORY_SLICE_TIMEOUT = 5  # seconds; a slow `recall` becomes an advisory, never a startup failure.
+
+
+def check_memory_startup(root: Path) -> tuple[dict | None, list[str]]:
+    """Call the installed `recall` entry point for the startup slice.
+
+    Returns `(member, advisories)`. `member` is the parsed JSON object to
+    merge into startup facts under "memory", or `None` when the memory
+    feature is not installed, the repository has no store, or the call
+    failed. A failure (nonzero exit, malformed output, or a timeout) is
+    reported only as an advisory: this never fails the mechanical gate.
+    """
+    entry = Path(os.environ.get("MRCALL_KIT_HOME", str(Path.home() / ".config" / "mrcall-ai-kit"))) / "recall"
+    if not entry.exists():
+        return None, []
+    try:
+        timeout = float(os.environ.get("MRCALL_KIT_MEMORY_SLICE_TIMEOUT", MEMORY_SLICE_TIMEOUT))
+    except ValueError:
+        timeout = MEMORY_SLICE_TIMEOUT
+    try:
+        # `recall`'s global flags (--project, --json) are declared on its top
+        # parser, not on each subcommand, so they must precede the subcommand
+        # name: `recall --project ROOT --json slice startup`, not the reverse.
+        result = subprocess.run(
+            ["python3", str(entry), "--project", str(root), "--json", "slice", "startup"],
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None, [f"memory: `recall slice startup` did not finish within {timeout}s"]
+    except OSError as exc:
+        return None, [f"memory: `recall slice startup` could not run: {exc}"]
+    if result.returncode != 0:
+        detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else f"exit {result.returncode}"
+        return None, [f"memory: `recall slice startup` failed: {detail}"]
+    try:
+        value = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None, ["memory: `recall slice startup` did not return JSON"]
+    if value is None:
+        return None, []
+    if not isinstance(value, dict):
+        return None, ["memory: `recall slice startup` returned an unexpected shape"]
+    return value, []
+
+
 def startup_facts(root: Path, prof: dict[str, str]) -> dict:
     context = root / "docs/active-context.md"
     parsed = read_frontmatter(context) if context.is_file() else None
@@ -977,7 +1022,10 @@ def main() -> int:
     unstated_issues = check_unstated_issues(root)
     unoriented = check_orientation_heads(root, index_file) if meta else []
 
+    memory_member, memory_advisory = check_memory_startup(root) if args.startup else (None, [])
     facts = startup_facts(root, prof) if args.startup else {}
+    if memory_member is not None:
+        facts["memory"] = memory_member
     if facts.get("git_errors"):
         groups.append(("STARTUP GIT", facts["git_errors"]))
     failed = [(name, errs) for name, errs in groups if errs]
@@ -989,7 +1037,7 @@ def main() -> int:
             "indexed_docs": len(index_docs(root, index_file, harness_file)),
             "mechanical_gate": "failed" if failed else "clean",
             "violations": {name: errors for name, errors in failed},
-            "advisories": {name: warnings for name, warnings in (("oversized", oversized), ("undated_traces", undated), ("open_sessions", open_sessions), ("unstated_issues", unstated_issues), ("unoriented_indexes", unoriented), ("protocol_release", protocol_advisories)) if warnings},
+            "advisories": {name: warnings for name, warnings in (("oversized", oversized), ("undated_traces", undated), ("open_sessions", open_sessions), ("unstated_issues", unstated_issues), ("unoriented_indexes", unoriented), ("protocol_release", protocol_advisories), ("memory", memory_advisory)) if warnings},
             **facts,
         }
         if args.json:

@@ -162,7 +162,7 @@ def search(args):
             print(f"\nMore results: rerun with --offset {emitted + args.offset}.")
 
 
-def main():
+def legacy_main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--index", type=Path, default=Path(__file__).absolute().with_name("recall.sqlite"))
@@ -171,7 +171,7 @@ def main():
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--page-size", type=int)
     parser.add_argument("query", nargs="*")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.offset < 0 or args.page_size is not None and args.page_size <= 0:
         parser.error("Use a nonnegative offset and positive page size")
     os.umask(0o077)
@@ -182,6 +182,388 @@ def main():
             search(args)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"recall: {exc}\n")
+
+
+def _memory_sys_path():
+    """Where the `memory` package lives: beside this entry point when installed, or `shared/memory` in the source tree."""
+    here = Path(__file__).resolve()
+    sibling = here.parent / "memory"
+    if sibling.is_dir():
+        return str(here.parent)
+    source_tree = here.parents[1] / "memory"
+    if source_tree.is_dir():
+        return str(here.parents[1])
+    raise ImportError("the memory package was not found near " + str(here))
+
+
+def _load_memory():
+    sys.path.insert(0, _memory_sys_path())
+    import memory.importer as importer
+    import memory.paths as mpaths
+    import memory.store as mstore
+    import memory.slices as slices
+    import memory.register as register
+    return importer, mpaths, mstore, slices, register
+
+
+def _resolve_project(args, mpaths):
+    if getattr(args, "project", None):
+        root = str(Path(args.project).resolve())
+    else:
+        root = mpaths.project_root(Path.cwd())
+        if root is None:
+            raise ValueError("not inside a Git repository; pass --project PATH")
+    return root
+
+
+def _project_roots(args, mpaths, mstore):
+    """The one project this invocation targets, or every project the catalog knows, for --all-projects."""
+    if getattr(args, "all_projects", False):
+        catalog = mstore.open_catalog_db()
+        try:
+            return [row["root"] for row in catalog.execute("SELECT root FROM projects")]
+        finally:
+            catalog.close()
+    return [_resolve_project(args, mpaths)]
+
+
+def _refresh(root, importer, budget=10):
+    try:
+        return importer.import_project(root, budget_seconds=budget)
+    except Exception as exc:
+        sys.stderr.write(f"recall: import before read did not complete: {exc}\n")
+        return None
+
+
+def cmd_search(args, importer, mpaths, mstore):
+    roots = _project_roots(args, mpaths, mstore)
+    terms = " ".join(args.query).split()
+    if not terms:
+        raise ValueError("Enter one or more search terms")
+    match = " AND ".join('"' + word.replace('"', '""') + '"' for word in terms)
+    hits = []
+    for root in roots:
+        _refresh(root, importer)
+        conn = mstore.open_project_db(root)
+        try:
+            clause = "is_operator=1" if args.operator else "1=1"
+            session_clause = "AND session_id=?" if args.session else ""
+            params = [match] + ([args.session] if args.session else [])
+            rows = conn.execute(
+                f"SELECT text, locator, client, session_id, at, origin FROM search "
+                f"WHERE search MATCH ? AND {clause} {session_clause} ORDER BY at DESC", params).fetchall()
+            hits += [dict(row, project=root) for row in rows]
+            if args.context:
+                for hit in hits:
+                    if hit.get("project") == root:
+                        hit["context"] = _surrounding_turns(conn, hit["client"], hit["session_id"], hit["at"], args.context)
+        finally:
+            conn.close()
+    hits.sort(key=lambda row: row["at"] or 0, reverse=True)
+    if args.json:
+        print(json.dumps(hits))
+        return
+    print(f"{len(hits)} matching passages.")
+    for hit in hits:
+        print(f"\n{hit['locator']}  {hit['client']}/{hit['session_id']}  {hit['origin']}  {hit['at']}")
+        print(hit["text"])
+        for turn in hit.get("context", []):
+            print(f"  turn {turn['turn_id']} answer={turn['final_answer']!r} files={turn['files']} commands={turn['commands']}")
+
+
+def _surrounding_turns(conn, client, session_id, at, context_n):
+    """`context_n` turns on each side of `at`, by start time, each with its final answer, files and commands."""
+    before = conn.execute(
+        "SELECT * FROM turns WHERE client=? AND session_id=? AND started_at<=? ORDER BY started_at DESC LIMIT ?",
+        (client, session_id, at, context_n)).fetchall()
+    after = conn.execute(
+        "SELECT * FROM turns WHERE client=? AND session_id=? AND started_at>? ORDER BY started_at ASC LIMIT ?",
+        (client, session_id, at, context_n)).fetchall()
+    ordered = list(reversed(before)) + list(after)
+    result = []
+    for row in ordered:
+        entry = dict(row)
+        entry["files"] = json.loads(entry.pop("files_json") or "[]")
+        entry["commands"] = json.loads(entry.pop("commands_json") or "[]")
+        result.append(entry)
+    return result
+
+
+def cmd_session(args, importer, mpaths, mstore):
+    root = _resolve_project(args, mpaths)
+    _refresh(root, importer)
+    conn = mstore.open_project_db(root)
+    try:
+        if args.id:
+            client, session_id = args.id.split(":", 1) if ":" in args.id else (None, args.id)
+        else:
+            row = conn.execute("SELECT client, session_id FROM messages ORDER BY at DESC LIMIT 1").fetchone()
+            if row is None:
+                print("No sessions recorded.")
+                return
+            client, session_id = row["client"], row["session_id"]
+        clause = "client=? AND session_id=?" if client else "session_id=?"
+        params = (client, session_id) if client else (session_id,)
+        rows = conn.execute(
+            f"SELECT reference, at, text, state FROM messages WHERE {clause} AND origin='operator' ORDER BY at ASC",
+            params).fetchall()
+        if args.json:
+            print(json.dumps([dict(row) for row in rows]))
+            return
+        for row in rows:
+            print(f"[{row['reference']}] {row['at']} ({row['state']})\n{row['text']}\n")
+    finally:
+        conn.close()
+
+
+def cmd_show(args, importer, mpaths, mstore):
+    for root in _project_roots(args, mpaths, mstore):
+        conn = mstore.open_project_db(root)
+        try:
+            row = conn.execute("SELECT * FROM messages WHERE reference=?", (args.ref,)).fetchone()
+            if row:
+                result = dict(row)
+                if result.get("turn_id"):
+                    turn = mstore.get_turn(conn, result["client"], result["session_id"], result["turn_id"])
+                    if turn:
+                        result["turn"] = turn
+                print(json.dumps(result) if args.json else f"{result}")
+                return
+        finally:
+            conn.close()
+    raise ValueError(f"no operator message with reference {args.ref}")
+
+
+def cmd_open(args, importer, mpaths, mstore):
+    root = _resolve_project(args, mpaths)
+    _refresh(root, importer)
+    conn = mstore.open_project_db(root)
+    try:
+        rows = conn.execute(
+            "SELECT reference, client, session_id, at, text FROM messages WHERE state='open' ORDER BY at DESC").fetchall()
+        if args.json:
+            print(json.dumps([dict(row) for row in rows]))
+            return
+        if not rows:
+            print("No open operator messages.")
+        for row in rows:
+            print(f"[{row['reference']}] {row['client']}/{row['session_id']} {row['at']}\n{row['text']}\n")
+    finally:
+        conn.close()
+
+
+def cmd_reconcile(args, importer, mpaths, mstore):
+    root = _resolve_project(args, mpaths)
+    conn = mstore.open_project_db(root)
+    try:
+        destination = None if args.nothing else args.to
+        for ref in args.refs:
+            row = conn.execute("SELECT 1 FROM messages WHERE reference=? AND origin='operator'", (ref,)).fetchone()
+            if not row:
+                raise ValueError(f"{ref} is not an operator message of this project")
+            conn.execute("UPDATE messages SET state='reconciled', reconciled_to=? WHERE reference=?",
+                        (destination, ref))
+        conn.commit()
+        print(f"Reconciled {len(args.refs)} message(s).")
+    finally:
+        conn.close()
+
+
+def cmd_status(args, importer, mpaths, mstore):
+    root = _resolve_project(args, mpaths)
+    _refresh(root, importer)
+    conn = mstore.open_project_db(root)
+    catalog = mstore.open_catalog_db()
+    try:
+        counts = {}
+        for row in conn.execute("SELECT client, origin, state, count(*) AS n FROM messages GROUP BY client, origin, state"):
+            counts.setdefault(row["client"], {}).setdefault(row["origin"], {})[row["state"] or "n/a"] = row["n"]
+        findings = [dict(row) for row in catalog.execute(
+            "SELECT client, path, kind, detail FROM findings")]
+        compactions = [dict(row) for row in conn.execute(
+            "SELECT client, session_id, at, model, pre_tokens, post_tokens FROM compactions ORDER BY at")]
+        db_path = mpaths.project_db_path(root)
+        try:
+            activation = register.state()
+        except Exception as exc:
+            activation = {"error": str(exc)}
+        result = {"store": str(db_path), "size_bytes": db_path.stat().st_size if db_path.exists() else 0,
+                  "counts": counts, "findings": findings, "compactions": compactions, "activation": activation}
+        print(json.dumps(result, indent=2) if args.json else
+              f"Store: {result['store']} ({result['size_bytes']} bytes)\nCounts: {counts}\n"
+              f"Findings: {len(findings)}\nCompactions recorded: {len(compactions)}\nActivation: {activation}")
+    finally:
+        conn.close()
+        catalog.close()
+
+
+def cmd_on_off(args, importer, mpaths, mstore):
+    extra = ["--dry-run"] if getattr(args, "dry_run", False) else []
+    sys.exit(register.main([args.command] + list(args.clients) + extra))
+
+
+def cmd_import(args, importer, mpaths, mstore):
+    root = _resolve_project(args, mpaths)
+    stats = importer.import_project(root, rebuild=args.rebuild)
+    print(json.dumps(stats) if args.json else str(stats))
+
+
+def cmd_forget(args, importer, mpaths, mstore):
+    root = _resolve_project(args, mpaths)
+    db_path = mpaths.project_db_path(root)
+    if not args.yes:
+        raise ValueError("recall forget needs --yes to confirm")
+    db_path.unlink(missing_ok=True)
+    print(f"Removed {db_path}.")
+
+
+def cmd_hook(args, importer, mpaths, mstore):
+    payload = json.loads(sys.stdin.read() or "{}")
+    cwd = payload.get("cwd") or str(Path.cwd())
+    root = mpaths.project_root(cwd)
+    if root is None:
+        return
+    try:
+        importer.import_project(root, budget_seconds=1.0, clients=[args.client])
+    except Exception as exc:
+        log_path = mpaths.store_root() / "hook.log"
+        with open(log_path, "a") as handle:
+            handle.write(f"{args.client} {args.event} {exc}\n")
+        return
+    session_id = payload.get("session_id")
+    if args.event == "SessionStart" and payload.get("source") == "compact" and session_id:
+        text = slices.after_compaction_slice(root, args.client, session_id)
+        if text:
+            print(text)
+    elif args.event == "PreCompact" and args.client == "claude":
+        print("<mrcall-kit-memory kind=\"after-compaction\">The session's own operator messages and latest "
+              "checkpoint are restored after this compaction; summarize accordingly.</mrcall-kit-memory>")
+
+
+# Startup reads what the store already holds; it does not wait on a fresh import of the client
+# stores, only on a best-effort top-up bounded far below the second doc-check's startup budget.
+STARTUP_REFRESH_BUDGET = 0.3
+
+
+def cmd_slice(args, importer, mpaths, mstore):
+    if args.kind == "startup":
+        root = _resolve_project(args, mpaths)
+        refreshed = _refresh(root, importer, budget=STARTUP_REFRESH_BUDGET)
+        result = slices.startup_slice(root)
+        if result is not None:
+            result["import_incomplete"] = bool(refreshed and refreshed.get("timed_out"))
+        print(json.dumps(result) if result else "null")
+    else:
+        root = _resolve_project(args, mpaths)
+        print(slices.after_compaction_slice(root, args.client, args.session) or "")
+
+
+def recall_main(argv):
+    global slices, register
+    importer, mpaths, mstore, slices, register = _load_memory()
+    # Two parents for the same three flags, so --project/--all-projects/--json work both before
+    # and after the subcommand name (the contract and the generated docs use both orders). The
+    # subparser copy defaults to SUPPRESS: argparse reparses the shared namespace at the
+    # subparser, and a plain `default=None` there would silently overwrite a value the main
+    # parser already set from a flag given before the subcommand.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--project")
+    common.add_argument("--all-projects", action="store_true")
+    common.add_argument("--json", action="store_true")
+    common_sub = argparse.ArgumentParser(add_help=False)
+    common_sub.add_argument("--project", default=argparse.SUPPRESS)
+    common_sub.add_argument("--all-projects", action="store_true", default=argparse.SUPPRESS)
+    common_sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    parser = argparse.ArgumentParser(prog="recall", description="Search and manage the session-memory store.",
+                                     parents=[common])
+    sub = parser.add_subparsers(dest="command")
+
+    search_p = sub.add_parser("search", parents=[common_sub])
+    search_p.add_argument("--operator", action="store_true")
+    search_p.add_argument("--session")
+    search_p.add_argument("--context", type=int, default=0)
+    search_p.add_argument("query", nargs="*")
+
+    session_p = sub.add_parser("session", parents=[common_sub])
+    session_p.add_argument("id", nargs="?")
+
+    show_p = sub.add_parser("show", parents=[common_sub])
+    show_p.add_argument("ref")
+
+    sub.add_parser("open", parents=[common_sub])
+
+    reconcile_p = sub.add_parser("reconcile", parents=[common_sub])
+    reconcile_p.add_argument("refs", nargs="+")
+    reconcile_p.add_argument("--to")
+    reconcile_p.add_argument("--nothing", action="store_true")
+
+    sub.add_parser("status", parents=[common_sub])
+
+    import_p = sub.add_parser("import", parents=[common_sub])
+    import_p.add_argument("--rebuild", action="store_true")
+
+    forget_p = sub.add_parser("forget", parents=[common_sub])
+    forget_p.add_argument("--yes", action="store_true")
+
+    hook_p = sub.add_parser("hook", parents=[common_sub])
+    hook_p.add_argument("event")
+    hook_p.add_argument("--client", required=True, choices=("claude", "codex"))
+
+    slice_p = sub.add_parser("slice", parents=[common_sub])
+    slice_p.add_argument("kind", choices=("startup", "after-compaction"))
+    slice_p.add_argument("--client")
+    slice_p.add_argument("--session")
+
+    for name in ("on", "off"):
+        on_off_p = sub.add_parser(name, parents=[common_sub])
+        on_off_p.add_argument("clients", nargs="*", choices=register.CLIENTS)
+        on_off_p.add_argument("--dry-run", action="store_true")
+
+    # A bare query with no subcommand name is a search, unless it collides with a subcommand
+    # word. The query can follow --project/--all-projects/--json given first, so the first
+    # token that is not one of those flags or a flag's value decides, not simply argv[0].
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--project":
+            index += 2
+        elif token in ("--all-projects", "--json"):
+            index += 1
+        else:
+            break
+    if index >= len(argv) or (argv[index] not in sub.choices and not argv[index].startswith("-")):
+        argv = argv[:index] + ["search"] + argv[index:]
+
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    handlers = {"search": cmd_search, "session": cmd_session, "show": cmd_show, "open": cmd_open,
+                "reconcile": cmd_reconcile, "status": cmd_status, "import": cmd_import,
+                "forget": cmd_forget, "hook": cmd_hook, "slice": cmd_slice,
+                "on": cmd_on_off, "off": cmd_on_off}
+    handler = handlers.get(args.command)
+    if handler is None:
+        parser.error("unknown recall command")
+    if args.command == "hook":
+        # A hook entry always exits 0: its failure goes to the store root's log, not to the client.
+        try:
+            handler(args, importer, mpaths, mstore)
+        except Exception as exc:
+            sys.stderr.write(f"recall hook: {exc}\n")
+        return
+    try:
+        handler(args, importer, mpaths, mstore)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        parser.exit(1, f"recall: {exc}\n")
+
+
+def main():
+    argv = sys.argv[1:]
+    if any(token in ("--build-manifest", "--index") or token.startswith(("--build-manifest=", "--index="))
+           for token in argv):
+        legacy_main(argv)
+    else:
+        recall_main(argv)
 
 
 if __name__ == "__main__":

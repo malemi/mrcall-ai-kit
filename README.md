@@ -25,6 +25,7 @@ sessions; in its native trial it did not move the supervised work forward.
 | **Model budgets** | Select a budget for the kit's Claude/OpenCode roles and inspect their configured models. | Claude Code, OpenCode |
 | **Orchestration** | Run OpenCode's engineering-lead workflow for substantial implementation. | OpenCode |
 | **Session router** | Opt into model routing and a shared session-memory file. | Claude Code |
+| **Project recall** (`recall`) | Search a private, per-machine record of what the operator said, decided and corrected across every session and client, including sessions the current client never ran. | Claude Code, Codex, OpenCode |
 | **Persistent supervision** (experimental) | Observe connected sessions on a real clock, record decisions and spend, and send next actions to their leads. | Codex, Claude Code¹ |
 
 ¹ The Claude supervisor adapter runs on **Linux** with the client's peer
@@ -52,7 +53,7 @@ For a noninteractive documentation-harness installation on all three clients:
 ```
 
 The documentation harness includes `test-prune`. Optional features such as
-shortcuts, the router or supervision are selected separately. Run
+shortcuts, the router, supervision or memory are selected separately. Run
 `./install.sh --help` for the complete feature list, or add `--dry-run` to
 inspect an installation before applying it.
 
@@ -184,6 +185,7 @@ Claude Code and OpenCode.
 | `sc` | Re-read an answer against the installed checklist. |
 | `verification-warnings` | Inspect missing or stale check receipts; optionally enable runtime notifications. |
 | `scope-guard` | Manage optional protection for marked Markdown documents. |
+| `recall` | Search this project's record of earlier sessions, across every client, for what the operator said, decided or corrected. Dormant until `recall on`. |
 | `supervisor` | Supervise connected Codex or Claude sessions (experimental); manage tasks, memory and detachment. |
 | `/ai-budget` | Inspect or change Claude/OpenCode role budgets: `low`, `medium`, `high`. |
 | `/router` | Manage Claude's opt-in model router and session memory. |
@@ -233,6 +235,7 @@ environment. [Removal details](docs/supervision.md#stop-and-remove).
 - [Documentation index](docs/README.md) — durable contracts and current context.
 - [Runtime support](docs/harness-runtime-support.md) — measured client behavior.
 - [Persistent supervision](docs/supervision.md) — what Python enforces, what a model judges, and measured support.
+- [Project recall](docs/memory.md) — the `recall` command, the per-project session store, activation and measured per-client support.
 - [Model router](docs/model-router.md) — session memory, rotation and worker reports.
 - [Scope guard](docs/scope-guard.md) and [verification warnings](docs/verification-warnings.md) — optional protections and their limits.
 - [Re-read behavior](docs/reread-guard.md) and [automatic-av retirement](docs/runtime-completion.md).
