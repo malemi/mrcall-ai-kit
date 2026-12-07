@@ -404,8 +404,27 @@ def cmd_on_off(args, importer, mpaths, mstore):
 
 def cmd_import(args, importer, mpaths, mstore):
     root = _resolve_project(args, mpaths)
-    stats = importer.import_project(root, rebuild=args.rebuild)
+    if args.client:
+        # `recall import --client CLIENT --session ID [--budget SECONDS]` (design contract
+        # section 5a): the OpenCode plugin's own idempotent import of one session at turn end.
+        if not args.session:
+            raise ValueError("recall import --client CLIENT needs --session ID")
+        stats = importer.import_session(root, args.client, args.session, budget=args.budget)
+    else:
+        stats = importer.import_project(root, rebuild=args.rebuild)
     print(json.dumps(stats) if args.json else str(stats))
+
+
+def cmd_accounting(args, importer, mpaths, mstore):
+    """Gap B: every prompt-history entry of the project that did not become an operator
+    message, classified by why (never sent, slash/shell input, outside this project, a real
+    matching failure), after bringing the store up to date. Internal/diagnostic, not part of the
+    design contract's command table."""
+    import memory.accounting as accounting
+    root = _resolve_project(args, mpaths)
+    importer.import_project(root)
+    result = accounting.history_accounting(root)
+    print(json.dumps(result) if args.json else str(result))
 
 
 def cmd_forget(args, importer, mpaths, mstore):
@@ -424,7 +443,9 @@ def cmd_hook(args, importer, mpaths, mstore):
     if root is None:
         return
     try:
-        importer.import_project(root, budget_seconds=1.0, clients=[args.client])
+        # Imports this hook's own session only (design contract 5a; gap G): a whole-catalog scan,
+        # even budgeted, measured over one second end to end on this machine's real stores.
+        importer.import_session(root, args.client, payload.get("session_id"), path=payload.get("transcript_path"))
     except Exception as exc:
         log_path = mpaths.store_root() / "hook.log"
         with open(log_path, "a") as handle:
@@ -502,6 +523,11 @@ def recall_main(argv):
 
     import_p = sub.add_parser("import", parents=[common_sub])
     import_p.add_argument("--rebuild", action="store_true")
+    import_p.add_argument("--client", choices=("claude", "codex", "opencode"))
+    import_p.add_argument("--session")
+    import_p.add_argument("--budget", type=float)
+
+    sub.add_parser("accounting", parents=[common_sub])
 
     forget_p = sub.add_parser("forget", parents=[common_sub])
     forget_p.add_argument("--yes", action="store_true")
@@ -540,7 +566,7 @@ def recall_main(argv):
     handlers = {"search": cmd_search, "session": cmd_session, "show": cmd_show, "open": cmd_open,
                 "reconcile": cmd_reconcile, "status": cmd_status, "import": cmd_import,
                 "forget": cmd_forget, "hook": cmd_hook, "slice": cmd_slice,
-                "on": cmd_on_off, "off": cmd_on_off}
+                "on": cmd_on_off, "off": cmd_on_off, "accounting": cmd_accounting}
     handler = handlers.get(args.command)
     if handler is None:
         parser.error("unknown recall command")

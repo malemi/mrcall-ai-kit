@@ -72,7 +72,7 @@ def read_session(entry, cursor):
         elif item.get('inter_agent'):
             marked = 'inter_agent'
         messages.append(Message(item['id'], item.get('turn_id'), item.get('at'), item.get('text') or '',
-                                 marked, item.get('prompt_source')))
+                                 marked, item.get('prompt_source'), item.get('client_id')))
     turns = [Turn(turn['id'], turn.get('started_at'), turn.get('completed_at'), turn.get('final_answer'),
                   turn.get('files', []), turn.get('commands', []))
              for turn in ended]
@@ -87,6 +87,21 @@ def session_meta(cursor):
     if not isinstance(cursor, dict):
         return None, None, None
     return cursor.get('cwd'), cursor.get('model'), (cursor.get('entrypoint') or 'interactive')
+
+
+def _pastes_incomplete(item):
+    """True when the entry holds a paste placeholder whose body the history did not keep.
+
+    `pastedContents` carries one entry per placeholder; its own `content` is the pasted text
+    inline, or `None` when only a cache reference survived (probe evidence,
+    memory-probes-20261207/claude/NOTES.txt: "the history holds a placeholder with the paste
+    inline or as a hash into a cache that rarely survives"). The session file, read while it
+    still exists, always carries the paste expanded in full and is used instead of this entry.
+    """
+    pasted = item.get('pastedContents')
+    if not isinstance(pasted, dict):
+        return False
+    return any(isinstance(entry, dict) and entry.get('content') is None for entry in pasted.values())
 
 
 def read_prompt_history(env=None):
@@ -115,4 +130,13 @@ def read_prompt_history(env=None):
             timestamp = item.get('timestamp')
             at = timestamp / 1000 if isinstance(timestamp, (int, float)) else _scan.stamp(timestamp)
             session_id = item.get('sessionId')
-            yield PromptEntry(CLIENT, session_id if isinstance(session_id, str) else None, at, text, False, False)
+            project = item.get('project')
+            yield PromptEntry(CLIENT, session_id if isinstance(session_id, str) else None, at, text, False, False,
+                               project if isinstance(project, str) else None, _pastes_incomplete(item))
+
+
+def history_project(entry):
+    """The project `entry.project` resolves to, or `None` (reader interface, `history_project`)."""
+    if not entry.project:
+        return None
+    return paths.project_root(entry.project)

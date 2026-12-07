@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS turns(
 CREATE TABLE IF NOT EXISTS messages(
     client TEXT NOT NULL, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, turn_id TEXT,
     at REAL, text TEXT NOT NULL, origin TEXT NOT NULL, origin_rule TEXT NOT NULL,
-    reference TEXT, state TEXT, reconciled_to TEXT,
+    reference TEXT, state TEXT, reconciled_to TEXT, incomplete INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(client, session_id, msg_id));
 CREATE UNIQUE INDEX IF NOT EXISTS messages_reference_idx ON messages(reference) WHERE reference IS NOT NULL;
 CREATE TABLE IF NOT EXISTS compactions(
@@ -87,6 +87,16 @@ def register_project(catalog_conn, root, env=None):
         (str(root), db_path, time.time()))
 
 
+def session_exists(conn, client, session_id):
+    return conn.execute('SELECT 1 FROM sessions WHERE client=? AND session_id=?',
+                        (client, session_id)).fetchone() is not None
+
+
+def set_message_state(conn, client, session_id, msg_id, state):
+    conn.execute('UPDATE messages SET state=? WHERE client=? AND session_id=? AND msg_id=?',
+                (state, client, session_id, msg_id))
+
+
 def upsert_session(conn, client, session_id, working_dir, front_end, model, first_at, last_at):
     conn.execute("""
         INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at)
@@ -112,6 +122,10 @@ def get_turn(conn, client, session_id, turn_id):
 
 
 def upsert_turn(conn, client, session_id, turn):
+    """Returns True when `turn.id` was not yet in the table (gap F: a repeat scan that only
+    refreshes an already-known turn's `ended_at`/answer/files/commands is not counted as new)."""
+    is_new = not conn.execute('SELECT 1 FROM turns WHERE client=? AND session_id=? AND turn_id=?',
+                              (client, session_id, turn.id)).fetchone()
     conn.execute("""
         INSERT INTO turns(client, session_id, turn_id, started_at, ended_at, final_answer, files_json, commands_json)
         VALUES(?,?,?,?,?,?,?,?)
@@ -126,6 +140,7 @@ def upsert_turn(conn, client, session_id, turn):
     if turn.final_answer and not conn.execute('SELECT 1 FROM search WHERE locator=?', (locator,)).fetchone():
         conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator) VALUES(?,?,?,?,?,?,0)',
                      (turn.final_answer, locator, client, session_id, turn.ended_at, 'assistant'))
+    return is_new
 
 
 def message_exists(conn, client, session_id, msg_id):
@@ -133,24 +148,43 @@ def message_exists(conn, client, session_id, msg_id):
                         (client, session_id, msg_id)).fetchone() is not None
 
 
-def insert_message(conn, client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state):
-    conn.execute("""
-        INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state, reconciled_to)
-        VALUES(?,?,?,?,?,?,?,?,?,?,NULL)
+def reference_taken(conn, reference, client, session_id, msg_id):
+    """Whether `reference` already names a different message of this project (a collision:
+    design contract section 3, "stable references" — two distinct prompt-history entries that
+    happen to normalize to the same text). The caller falls back to a message-id-qualified
+    reference instead of ever inserting a second row under the first one's reference."""
+    if reference is None:
+        return False
+    row = conn.execute('SELECT 1 FROM messages WHERE reference=? AND NOT (client=? AND session_id=? AND msg_id=?)',
+                       (reference, client, session_id, msg_id)).fetchone()
+    return row is not None
+
+
+def insert_message(conn, client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state,
+                   incomplete=False):
+    """Insert one message; returns True when a new row was written, False on an idempotent repeat."""
+    cursor = conn.execute("""
+        INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state, reconciled_to, incomplete)
+        VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?)
         ON CONFLICT(client, session_id, msg_id) DO NOTHING
-    """, (client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state))
+    """, (client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state, int(bool(incomplete))))
+    if cursor.rowcount == 0:
+        return False
     locator = f'{client}:{session_id}:msg:{msg_id}'
     conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator) VALUES(?,?,?,?,?,?,?)',
                  (text, locator, client, session_id, at, origin, 1 if origin == 'operator' else 0))
+    return True
 
 
 def insert_compaction(conn, client, session_id, compaction):
-    conn.execute("""
+    """Returns True when a new row was written, False on an idempotent repeat (gap F)."""
+    cursor = conn.execute("""
         INSERT INTO compactions(client, session_id, at, trigger_kind, pre_tokens, post_tokens, model, window_size)
         VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(client, session_id, at, pre_tokens, post_tokens) DO NOTHING
     """, (client, session_id, compaction.at, compaction.trigger, compaction.pre_tokens,
           compaction.post_tokens, compaction.model, compaction.window))
+    return cursor.rowcount > 0
 
 
 def record_finding(catalog_conn, client, path, kind, detail, at):

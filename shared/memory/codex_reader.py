@@ -30,9 +30,10 @@ TEXT_KINDS = ('input_text', 'output_text', 'text')
 TOOL_CALL_TYPES = ('custom_tool_call', 'function_call', 'local_shell_call')
 # This installation's tool surface wraps every shell command inside a JS `exec` call
 # (`tools.exec_command({cmd:"...", ...})`); a `cmd` string is the closest deterministic text to
-# "the command it ran" available without executing the JS. File paths an edit touched are not
-# separable from an arbitrary shell command this way, so `commands` is populated and `files`
-# stays empty for Codex: a stated limit (see the report).
+# "the command it ran" available without executing the JS. `files` comes from a different,
+# structured source: an `event_msg`/`item_completed` record whose `item.type` is `"FileChange"`
+# names every path it touched as the keys of its own `item.changes` object (gap D), independent
+# of any shell command text.
 EXEC_CMD = re.compile(r'cmd\s*:\s*(["\'])((?:\\.|(?!\1).)*)\1')
 
 
@@ -90,21 +91,34 @@ def _first_line(path):
         return handle.readline()
 
 
-def _is_worker_rollout(path):
-    """A worker/subagent rollout's own `session_meta.id` differs from its `session_id` (the root's)."""
+def _session_id_and_worker(path):
+    """(session_id, is_worker) from the first line only, one `zstd` spawn per file.
+
+    Real evidence (not the probe's own wording, which this corrects): every segment of a
+    resumed, paginated rollout — `rollout-<time>-<id>.jsonl` then one or more
+    `rollout-<time>-<id>_<segment>.jsonl` — carries the *same*, constant
+    `session_meta.payload.id`/`session_id` throughout, equal to the very first segment's own id;
+    only `history_base.thread_id` (the segment immediately before this one) varies per file, and
+    naming that session is not needed for session identity. So every segment of one chain
+    already reports the one correct, constant session id on its own, with no chain to walk: gap
+    C ("one session, no record twice, in every order of these events") holds for free. `is_worker`
+    is true when a worker/subagent's own id differs from the root session id it names (a
+    worker/subagent rollout `discover_session_files` never yields).
+    """
     try:
         record = json.loads(_first_line(path))
     except (ValueError, OSError, subprocess.SubprocessError):
-        return False
+        return None, False
     if not isinstance(record, dict) or record.get('type') != 'session_meta':
-        return False
+        return None, False
     payload = record.get('payload') or {}
     own_id, parent_id = payload.get('id'), payload.get('session_id')
-    return bool(own_id and parent_id and own_id != parent_id)
+    is_worker = bool(own_id and parent_id and own_id != parent_id)
+    return (own_id or parent_id), is_worker
 
 
 def discover_session_files(env=None, deadline=None):
-    """`deadline`, a `time.monotonic()` value, bounds discovery itself: the worker-rollout check
+    """`deadline`, a `time.monotonic()` value, bounds discovery itself: the first-line check
     below spawns `zstd` per compressed file, which a budgeted caller (the startup slice) must be
     able to cut short before it, not only between the entries this generator yields."""
     env = os.environ if env is None else env
@@ -122,18 +136,19 @@ def discover_session_files(env=None, deadline=None):
             if deadline is not None and time.monotonic() > deadline:
                 return
             path = day_dir / name
-            session_id = _thread_id_from_name(name)
+            name_id = _thread_id_from_name(name)
             try:
                 info = path.stat()
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-                    yield session_file(path, CLIENT, session_id, unreadable='ownership/type refused')
+                    yield session_file(path, CLIENT, name_id, unreadable='ownership/type refused')
                     continue
             except OSError as error:
-                yield session_file(path, CLIENT, session_id, unreadable=str(error))
+                yield session_file(path, CLIENT, name_id, unreadable=str(error))
                 continue
-            if _is_worker_rollout(path):
+            session_id, is_worker = _session_id_and_worker(path)
+            if is_worker:
                 continue
-            yield session_file(path, CLIENT, session_id)
+            yield session_file(path, CLIENT, session_id or name_id)
 
 
 def _read_bytes(path):
@@ -185,16 +200,26 @@ def read_session(entry, cursor):
         at = _scan.parse_timestamp(record.get('timestamp'))
         payload = record.get('payload') if isinstance(record.get('payload'), dict) else {}
         if kind == 'session_meta':
+            # `meta['session_id']` stays `entry.session_id` (discovery's own, chain-resolved root
+            # id for a multi-segment session): this record's own id names only this one segment.
             meta['cwd'] = payload.get('cwd') or meta['cwd']
-            session_id = payload.get('session_id') or payload.get('id')
-            if isinstance(session_id, str):
-                meta['session_id'] = session_id
             source = payload.get('source')
             originator = payload.get('originator')
             meta['front_end'] = originator or source or meta['front_end']
         elif kind == 'event_msg' and payload.get('type') == 'thread_settings_applied':
             settings = payload.get('thread_settings') if isinstance(payload.get('thread_settings'), dict) else {}
             meta['model'] = settings.get('model') or meta['model']
+        elif kind == 'event_msg' and payload.get('type') == 'item_completed':
+            # A structured `FileChange` item names every path it touched as the keys of its own
+            # `changes` object, independent of the `exec` shell-command text `_commands_in` reads
+            # (design contract gap D: "take the paths from the structured patch bodies").
+            item = payload.get('item') if isinstance(payload.get('item'), dict) else {}
+            if item.get('type') == 'FileChange' and current_turn is not None:
+                changes = item.get('changes')
+                if isinstance(changes, dict):
+                    turn = turns_map.setdefault(current_turn, {'started_at': at, 'ended_at': at, 'final_answer': None})
+                    turn.setdefault('files', []).extend(path for path in changes if isinstance(path, str))
+                    turn['ended_at'] = at
         elif kind == 'token_usage_record':
             total = (payload.get('thread_token_usage') or {}).get('total_tokens')
             if isinstance(total, (int, float)):
@@ -225,13 +250,14 @@ def read_session(entry, cursor):
                     marked = 'injected'
                 current_turn = msg_id
                 turns_map.setdefault(msg_id, {'started_at': at, 'ended_at': at, 'final_answer': None})
-                messages.append(Message(msg_id, msg_id, at, text, marked, None))
+                messages.append(Message(msg_id, msg_id, at, text, marked, None, payload.get('client_id')))
             elif role == 'assistant' and current_turn is not None:
                 turn = turns_map.setdefault(current_turn, {'started_at': at, 'ended_at': at, 'final_answer': None})
                 turn['ended_at'] = at
                 if text.strip():
                     turn['final_answer'] = text
-    turns = [Turn(turn_id, info['started_at'], info['ended_at'], info['final_answer'], [], info.get('commands', []))
+    turns = [Turn(turn_id, info['started_at'], info['ended_at'], info['final_answer'],
+                  info.get('files', []), info.get('commands', []))
              for turn_id, info in turns_map.items()]
     compaction_objs = [Compaction(record['at'], record['trigger'], record['pre_tokens'], record['post_tokens'], meta['model'], None)
                        for record in compactions]

@@ -46,12 +46,10 @@ Origin evidence this reader adds, beyond the generic rule in `origin.py`:
 Files changed and commands run, per turn, including a subagent's own tool calls folded into the
 turn that spawned it (a `task` tool call's `input.task_id`/`state.metadata.sessionId` names the
 child session `discover_session_files` never yields on its own, since only root sessions are
-yielded): `turn_activity` below computes this from the same rows `read_session` reads.
-`shared/memory/reader.py`'s `Turn` namedtuple has no field for it yet (`id, started_at, ended_at,
-final_answer` only; `store.py`'s `turns` table has no files/commands columns either), so
-`read_session` returns turns without it today. Reported to the lead rather than changed here,
-since `reader.py` and `store.py` belong to the core stream; `turn_activity` stays ready to wire in
-once `Turn` carries the two fields.
+yielded): computed inline in `read_session` below, now that `Turn` and the `turns` table carry
+the two fields. `turn_activity`, further down, keeps the same computation available standalone
+(over a session id rather than the rows `read_session` already has in hand); the native test and
+`tests/test_memory_opencode_reader.py` exercise it directly.
 """
 import json
 import os
@@ -333,19 +331,29 @@ def read_session(entry, cursor, env=None):
                 new_v1_seen.add(mid)
             if typ == 'user':
                 if current is not None:
-                    turns.append(Turn(current['id'], current['started_at'], current['ended_at'], current['final_answer']))
-                current = {'id': mid, 'started_at': at, 'ended_at': at, 'final_answer': None}
+                    turns.append(Turn(current['id'], current['started_at'], current['ended_at'], current['final_answer'],
+                                      current['files'], current['commands']))
+                current = {'id': mid, 'started_at': at, 'ended_at': at, 'final_answer': None, 'files': [], 'commands': []}
                 if is_new:
                     text = data.get('text') or ''
                     marked = 'injected' if _is_command_expansion(text, templates) else None
                     messages.append(Message(mid, mid, at, text, marked, None))
             elif typ == 'assistant':
                 if current is None:
-                    current = {'id': mid, 'started_at': at, 'ended_at': at, 'final_answer': None}
+                    current = {'id': mid, 'started_at': at, 'ended_at': at, 'final_answer': None, 'files': [], 'commands': []}
                 text = _text_of(data.get('content'))
                 if text:
                     current['final_answer'] = text
                 current['ended_at'] = at
+                files, commands, child_sessions = _tool_activity(data.get('content'))
+                current['files'].extend(files)
+                current['commands'].extend(commands)
+                if parts is not None:
+                    current['files'].extend(_patch_files(parts))
+                for child_id in child_sessions:
+                    child_files, child_commands = _child_activity(conn, child_id)
+                    current['files'].extend(child_files)
+                    current['commands'].extend(child_commands)
             elif typ == 'compaction' and is_new:
                 compactions.append(Compaction(at, data.get('reason'), None, None, model, None))
             if parts is not None and is_new:
@@ -353,7 +361,8 @@ def read_session(entry, cursor, env=None):
                     if isinstance(part, dict) and part.get('type') == 'compaction':
                         compactions.append(Compaction(at, 'auto' if part.get('auto') else 'manual', None, None, model, None))
         if current is not None:
-            turns.append(Turn(current['id'], current['started_at'], current['ended_at'], current['final_answer']))
+            turns.append(Turn(current['id'], current['started_at'], current['ended_at'], current['final_answer'],
+                              current['files'], current['commands']))
 
         new_cursor = {'v1_seen': sorted(new_v1_seen), 'v2_seq': max_seq,
                       'cwd': working_dir, 'model': model, 'front_end': 'tui' if viewed else None}

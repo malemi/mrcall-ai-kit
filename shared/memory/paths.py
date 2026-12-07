@@ -55,7 +55,15 @@ def opencode_data_dir(env=None):
 
 
 def project_root(start=None):
-    """The Git repository root of `start` (default: the current directory), or None outside one."""
+    """The project root of `start` (default: the current directory), or None outside a repository.
+
+    A linked worktree belongs to the repository of its main worktree (design contract,
+    "Vocabulary"): `--show-toplevel` alone would return the linked worktree's own directory, so
+    when the absolute git dir (`--absolute-git-dir`, under `<main>/.git/worktrees/<name>`) differs
+    from the common dir (`--git-common-dir`, always `<main>/.git`), the main worktree — the common
+    dir's parent — is returned instead. A submodule has no such split (its git dir equals its
+    common dir), so it keeps its own `--show-toplevel`.
+    """
     start = Path.cwd() if start is None else Path(start)
     try:
         output = subprocess.run(['git', '-C', str(start), 'rev-parse', '--show-toplevel'],
@@ -64,7 +72,19 @@ def project_root(start=None):
         return None
     if output.returncode != 0:
         return None
-    return str(Path(output.stdout.strip()).resolve())
+    toplevel = str(Path(output.stdout.strip()).resolve())
+    try:
+        dirs = subprocess.run(['git', '-C', str(start), 'rev-parse', '--path-format=absolute',
+                               '--absolute-git-dir', '--git-common-dir'],
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return toplevel
+    lines = dirs.stdout.splitlines() if dirs.returncode == 0 else []
+    if len(lines) == 2:
+        git_dir, common_dir = Path(lines[0]), Path(lines[1])
+        if git_dir != common_dir and common_dir.name == '.git':
+            return str(common_dir.parent.resolve())
+    return toplevel
 
 
 def project_slug(root):

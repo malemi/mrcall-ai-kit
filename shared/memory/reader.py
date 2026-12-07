@@ -39,19 +39,30 @@ Shapes (plain tuples of built-in types; no reader constructs a `sqlite3` row or 
     SessionFile    = (path, client, session_id, working_dir, front_end, model, unreadable)
                      `unreadable` is `None` or a short reason string.
     ScanResult     = (cursor, messages, turns, compactions, findings)
-    Message        = (id, turn_id, at, text, client_marked_origin, prompt_source)
+    Message        = (id, turn_id, at, text, client_marked_origin, prompt_source, client_id)
                      `client_marked_origin` is one of "typed", "injected", "inter_agent", or
                      `None` when the client marks nothing for this record (the origin rule then
                      falls through to the prompt-history match). `prompt_source` is whatever
                      short tag the client itself attaches (e.g. Claude's `promptSource`), or
-                     `None`.
+                     `None`. `client_id` is the identifier supervision's own ledger would have
+                     recorded this message under (a peer message's `origin.msg_id` on Claude, a
+                     rollout item's own `client_id` on Codex), or `None` where the client carries
+                     none; it exists only so the importer can consult that ledger (design
+                     contract, origin rule 1) and is never itself an origin mark.
     Turn           = (id, started_at, ended_at, final_answer, files, commands)
                      `files` and `commands` are lists of strings (a changed path, a run command
                      line), in first-seen order, a subagent's own folded into its parent turn
                      where the client's files attribute them deterministically; `[]` otherwise,
                      never `None`.
     Compaction     = (at, trigger, pre_tokens, post_tokens, model, window)
-    PromptEntry    = (client, session_id, at, text, is_draft, is_placeholder)
+    PromptEntry    = (client, session_id, at, text, is_draft, is_placeholder, project, incomplete)
+                     `project` is the working directory the client's own history recorded for
+                     this entry (Claude's `project` field), or `None` where the history carries
+                     none (Codex, OpenCode) or does not apply. `incomplete` is set when the entry
+                     holds an unresolved paste placeholder whose body the history itself lost
+                     (the session file, when one still exists, always carries the paste expanded
+                     in full and is used instead); `False` otherwise. Both default when omitted,
+                     so a reader built before they existed keeps working unchanged.
     Finding        = (path, kind, detail, at)
 
 `ReaderError` is the one exception a reader raises; the importer reports it as a finding and
@@ -61,6 +72,22 @@ continues with the other files.
         Optional. What the reader's own cursor dict learned about the session as it scanned, for
         `store.upsert_session`. A reader that already fills these in `SessionFile` at discovery
         time may omit this function; the importer calls it only when present.
+
+    history_project(entry) -> project root string, or None
+        Optional. Given a `PromptEntry` this reader's own `read_prompt_history` yielded, the
+        project it belongs to when the client's history records enough to tell (Claude's own
+        `project` field, resolved through `paths.project_root`); `None` when it does not (Codex,
+        OpenCode) or the entry's project cannot be resolved. Only a reader whose history can
+        answer this participates in importing a session whose file is gone (design contract,
+        "History before activation"; gap A of the M2 report): the importer never guesses a
+        project for an entry this returns `None` for.
+
+    is_draft_entry(entry, rollout_messages) -> bool
+        Optional (Codex). Given a `PromptEntry` and the plain text of every message a reader
+        already read from that entry's own rollout this run, whether the entry is a draft the
+        client's own UI cleared before it was ever sent (observed natively: Ctrl+C clears a typed
+        draft into the history all the same). `None`/absent where the client's history carries no
+        such ambiguity.
 """
 from collections import namedtuple
 
@@ -71,11 +98,13 @@ class ReaderError(RuntimeError):
 
 SessionFile = namedtuple('SessionFile', 'path client session_id working_dir front_end model unreadable')
 ScanResult = namedtuple('ScanResult', 'cursor messages turns compactions findings')
-Message = namedtuple('Message', 'id turn_id at text client_marked_origin prompt_source')
+Message = namedtuple('Message', 'id turn_id at text client_marked_origin prompt_source client_id')
+Message.__new__.__defaults__ = (None,)  # client_id defaults to None for a reader built before this grew
 Turn = namedtuple('Turn', 'id started_at ended_at final_answer files commands')
 Turn.__new__.__defaults__ = ([], [])  # files, commands default to empty for a reader built before this grew
 Compaction = namedtuple('Compaction', 'at trigger pre_tokens post_tokens model window')
-PromptEntry = namedtuple('PromptEntry', 'client session_id at text is_draft is_placeholder')
+PromptEntry = namedtuple('PromptEntry', 'client session_id at text is_draft is_placeholder project incomplete')
+PromptEntry.__new__.__defaults__ = (None, False)  # project, incomplete default for a reader built before they existed
 Finding = namedtuple('Finding', 'path kind detail at')
 
 

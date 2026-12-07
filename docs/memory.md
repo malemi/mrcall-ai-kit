@@ -44,20 +44,39 @@ the store itself is removed only by `recall forget`.
 
 ## The store
 
-One SQLite database per project — a Git repository root — under
+One SQLite database per project — a Git repository root, a linked worktree's
+own main worktree, or any repository a turn's own changed files lie in even
+when the turn ran from a parent (meta-repository) directory — under
 `${MRCALL_KIT_MEMORY_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/mrcall-ai-kit/memory}`,
 readable by its owner only. It holds, for every root session of the three
 clients that belongs to the project: the session's client, identifier,
 working directory and times; every user message verbatim, with its origin
 (`operator`, `kit`, `client`, `inter-agent`, `unknown`) and, for an operator
-message, a stable reference and a reconciliation state (`open`, `reconciled`,
-`nothing-durable`, `imported`); each turn's final answer, the files it
-changed and the commands it ran; and every compaction the session files
-record. A message imported from before activation starts `imported`, never
-`open`, so turning the feature on creates no backlog. Every reading command
-re-imports what the client files gained first, within a bounded time; a
-turn-end or session-end hook does the same for its own session only, so a
-later read never has to catch up on a whole machine's history.
+message, a stable reference, a reconciliation state (`open`, `reconciled`,
+`nothing-durable`, `imported`), and whether it is `incomplete` (a paste
+placeholder whose body only the now-gone session file held); each turn's
+final answer, the files it changed and the commands it ran; and every
+compaction the session files record. A message imported from before
+activation starts `imported`, never `open`, so turning the feature on creates
+no backlog. Every reading command re-imports what the client files gained
+first, within a bounded time; a turn-end or session-end hook imports only its
+own session (named by the hook's own `transcript_path`), so a later read
+never has to catch up on a whole machine's history and a hook entry stays
+well under a second even on this machine's largest live session files.
+
+A Claude Code session whose own file has already been deleted (the client's
+30-day default) is still imported, under the same session id and the same
+stable reference its messages would carry had the file still existed, from
+whatever its prompt history still holds — the history's own `project` field
+decides which project it belongs to; nothing is stored twice whether the file
+and the history both exist, the file disappears later, or the import simply
+runs again. Codex never deletes a rollout (only compresses it), so this path
+is Claude Code's alone; a Codex prompt-history entry with no matching message
+in its own, still-present rollout is a draft the client's own UI cleared
+before it was sent, not a missing message. A resumed Codex session can span
+several physical rollout files, chained by the client's own `history_base`;
+they are read as the separate files they are but stored as the one session
+they represent.
 
 ## Commands
 
@@ -98,6 +117,19 @@ and scripted runs; where no complete prompt history exists (OpenCode), a
 remaining message of a root session is `operator` only if the session started
 after activation. The measured support for each rule, per client, is below.
 
+The ledger check only ever has something to consult for a message that
+carries the identifier supervision's own ledger would have recorded it
+under: a Claude peer message's `origin.msg_id`, or a Codex rollout item's own
+`client_id`. Most messages carry neither, and the envelope/marker check
+already catches the kit's own text independently of it; the ledger matters
+for the narrower case of a message the client itself marks peer/inter-agent
+that the supervision scheduler actually sent (its text unwrapped to the
+sender's own words, carrying no marker). The ledger file is opened read-only
+and only if it already exists, so a project that has never used supervision
+never gets one created as a side effect of `recall import`. OpenCode has no
+supervision transport reading its sessions at all, so this check never has
+anything to consult there — a stated limit, not a silent gap.
+
 ## Automatic uses
 
 `doc-check.py --startup --json` gains a `memory` member when the feature is
@@ -112,11 +144,15 @@ installation without the feature behaves exactly as it did before this
 milestone.
 
 After a compaction, the session is given its own operator messages back,
-verbatim, with its latest checkpoint when one exists, through the event each
-client offers (Claude Code and Codex); OpenCode, which has none, carries the
-same text into the first prompt after the compaction record instead. The
-checkpoint itself — the hand-off a session writes as its context grows — is
-M3; M2 delivers only the transport that would carry it.
+verbatim, with its latest checkpoint when one exists. Claude Code and Codex
+receive it through the `SessionStart`/`compact` hook each offers. OpenCode has
+no hook after a compaction; the plugin instead carries the text through its
+`context` hook, which reaches only the next primary request and is never
+persisted to any stored message — the one path, of the three the probe found,
+that satisfies both "no extra turn is spent" and "never stored as a new
+operator message" at once (measured-support table above). The checkpoint
+itself — the hand-off a session writes as its context grows — is M3; M2
+delivers only the transport that would carry it.
 
 ## Measured support
 
@@ -128,10 +164,10 @@ means read in that version's source rather than exercised in a run.
 |---|---|---|---|
 | Turn-end hook | Observed: `Stop` (success) or `StopFailure` (a failed turn) | Observed: `Stop`; the turn's final answer is already in the rollout when it fires | No turn-end hook; the plugin's prompt/context hooks substitute, and `session.execution.*` marks a turn ending |
 | Session-end hook | Observed: fires on exit, SIGINT, SIGTERM, SIGHUP, never SIGKILL; about 1.4s to run | Observed, but not dependable: a background process sends it ~60s after the last client detaches, sometimes more than once, never after that process is killed | Not delivered for any session; killing the terminal client does not stop a turn, the background service finishes it |
-| After-compaction delivery | Observed: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Observed: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction and inside the same turn after an automatic one | No hook after compaction; source: a synthetic message on `compaction.ended`, delivered one step late at the cost of an extra model call, is the mechanism this milestone uses |
+| After-compaction delivery | Observed: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Observed: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction and inside the same turn after an automatic one | No hook after compaction; of the three paths the probe found (rewriting the next prompt, a synthetic message on `compaction.ended`, the `context` hook's system part), only the `context` hook reaches the model without polluting a stored message or spending an extra model call (native proof: `tests/test_memory_opencode_native.py`); it is what the plugin uses |
 | Hook trust | None required | Observed: an untrusted hook definition is skipped silently; the operator trusts once per hooks-file path, event, group and handler, over a hash of the command string | Source: no trust step for a plugin |
 | Prompt history completeness | Observed: written by the interactive terminal only, and drops a prompt identical to the one before it — not complete even for terminal use | Observed: written by the TUI only, not by `exec`, a resumed `exec`, or a raw app-server client | Observed: written by the full TUI only, holds at most 50 entries with no session/time/directory, cleared at the next TUI start if in the old (v1) record shape |
-| Origin marking in the client's own record | Observed: a typed prompt is marked `origin.kind: human`; a headless prompt is marked `promptSource: sdk` | Observed: typed and API-submitted messages share one `content_item_kinds: ["user.text"]` marking with several injected classes (supervision envelopes, the model's question-tool replies, `exec` prompts) — origin there needs the prompt-history match, not the mark alone | Observed: a command expansion and a `run` prompt are stored exactly like a typed message, with no distinguishing mark; the plugin itself, which sees prompts as submitted, is the only deterministic source for that distinction |
+| Origin marking in the client's own record | Observed: a typed prompt is marked `origin.kind: human`; a headless prompt is marked `promptSource: sdk` | Observed: typed and API-submitted messages share one `content_item_kinds: ["user.text"]` marking with several injected classes (supervision envelopes, the model's question-tool replies, `exec` prompts) — origin there needs the prompt-history match, not the mark alone | Observed: a command expansion and a `run` prompt reach the plugin's own `prompt` hook with the identical shape as a typed one, so the plugin itself cannot tell them apart. Two reader-side facts the database itself carries can: an installed command's on-disk `$ARGUMENTS` template matched against the message text, and `session_v2.time_viewed` (set only once OpenCode's full terminal client has displayed the session, never for `run`/`mini`/ACP/`serve`) |
 | Old session files | Observed: deleted after 30 days by default (9 of 11 of this project's old sessions already gone) | Observed: compressed to `.jsonl.zst` after 7 days when the feature is enabled; nothing deletes a rollout outright | No deletion observed |
 
 A capability a client cannot support is recorded as unsupported for that
@@ -153,6 +189,20 @@ equivalent.
   construction (at most 50 entries); its origin rule falls back to session
   start time for anything the history and the plugin's own submission record
   cannot settle, and that fallback is recorded in the table above, not hidden.
-- A turn's files and commands are attributed to it only through the client's
-  own edit/shell tool records; a subagent's own actions are included only
-  where the client's files attribute them to the parent turn deterministically.
+- A turn's files and commands are attributed to it through the client's own
+  edit/shell tool records (Claude, OpenCode) or, on Codex, the structured
+  `FileChange` item an `event_msg`/`item_completed` record carries (files)
+  alongside the `exec` call's own command text (commands); a subagent's own
+  actions are included only where the client's files attribute them to the
+  parent turn deterministically.
+- A turn run from a directory outside every project (a parent, meta-repository
+  directory) reaches a child project only through the files it changed; a
+  turn with no attributable file write from such a directory is recorded
+  nowhere, in no project's store.
+- Codex's own hook payload may name a session by a segment file that
+  continues an earlier one the current import run has not yet (re-)discovered
+  — the turn-end/session-end hook's own targeted, single-file import,
+  unlike a full `recall import`, does not walk that chain; a later full
+  import re-attributes it to the chain's first segment. This affects only a
+  session resumed into a new segment, immediately on its first turn after the
+  resume, before any full import has run since.
