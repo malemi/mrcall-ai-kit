@@ -448,6 +448,13 @@ Reviews and the critic add about 0.1 million tokens per gate. Usage is read
 from the sessions' own counters and reported at each milestone review against
 this table. A limit set by the operator bounds the milestones still to run.
 
+M1 corrected the per-session figure. A short native session with its
+orientation turn used about 0.9 million input-side tokens in Claude Code and
+about 1.1 million in Codex, whose counter adds the whole context at every model
+request of a turn. That is six to seven times the 0.15 million assumed above,
+so the rows that count native sessions are low by that factor. They stay as the
+record of what was expected.
+
 ## Out of scope
 
 The router's session-memory file and manual rotation stay as they are.
@@ -465,6 +472,61 @@ The verdicts of the brief and plan reviews and the approved versions of both
 files are kept on the maintainer's machine under
 `~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/`, for the
 completion record of the first milestone.
+
+## Execution evidence
+
+### M1
+
+The inputs are frozen in a private directory beside the first delivery's state:
+twenty questions (ten answerable only from conversations, five of them about a
+corrected or superseded statement; six documented; four with insufficient
+evidence), eight tasks, forty operator statements drawn by a seeded rule, the
+scoring rule, the thresholds and a manifest of 376 frozen history files. The
+evidence cutoff is the first record of the session that commissioned the work.
+An independent reviewer approved the freeze at its third round, after ten
+defects were repaired: two items wrongly held unanswerable, keys that required
+points their question did not ask, three tasks whose pass condition did not
+depend on the cited statement or could not be decided blind, three statement
+classifications, and four cases the scoring rule left open. The thresholds
+apply to each client separately; pooled figures are reported and decide
+nothing. The key names twenty client stores a run view must not hold, and the
+runner refuses a view that holds one. The freeze file's SHA-256 is
+`e25bc681e73965ac0fa82a74b042c03dddecb400bea4ed464a04db470701af4a`.
+
+Eleven of the forty statements are decisions, corrections or constraints. The
+documents at the frozen revision reflect six in full, three in part and two not
+at all.
+
+The runner (`tests/session_recall_native.py`) drives Claude Code 2.1.323 and
+Codex 0.174.0 through a second protocol that the state's manifest selects. A
+run view reproduces the recorded project and home paths, holds the kit as its
+own installer leaves it, and masks fifteen link targets a view cannot hold, so
+that the mechanical gate is clean as on the maintainer's machine. Codex runs
+with its own shell and its web search disabled, behind the same shell proxy
+without network or login files that Claude Code uses. A profile is immutable
+once it has a result, an arm prepared later must match the image, binaries,
+models and flags of the profiles that have results, and the baseline ends by
+sealing its results with a copy of the environment record. The 118
+deterministic tests of `tests/test_session_recall_native_v2.py` cover the parts
+that need no client.
+
+The isolation probe passed on both clients. The sealed baseline holds 56
+distinct sessions, 28 per client, each with a clean orientation. Two passes
+were not kept. Eight Claude Code task sessions stopped at orientation when the
+account reached its usage limit and were rerun; they had produced no result.
+The first Codex pass ran with the client's web search enabled and was discarded
+as a whole when the milestone review found it; its 28 sessions were rerun with
+the tool off. A second independent reviewer then approved the milestone. The
+baseline answers are sealed and ungraded.
+
+The sealed baseline used 54.7 million input-side tokens by the clients' own
+counters, 51.2 million of them cache reads: 24.7 million in Claude Code and
+30.0 million in Codex. The discarded Codex pass used another 51.9 million.
+
+The paired measurement still needs the second arm's entry in the runner, with
+its activation step and Codex's hook trust inside the container, and the grader
+view the scoring rule defines, which removes tool calls and injected text from
+a transcript.
 
 ## Completed: the recall experiment
 

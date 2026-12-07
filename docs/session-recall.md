@@ -1,4 +1,4 @@
-# Replaying the Claude Code recall experiment
+# Replaying the native recall measurements
 
 The experiment asks twenty historical questions twice, each in a fresh Claude Code session. Both conditions run the installed v9 startup workflow against the same frozen checkout. In the search condition a Claude skill can query a local SQLite FTS5 index after startup. The installer does not register this experimental skill.
 
@@ -72,3 +72,27 @@ python3 tests/session_recall_grading.py summarize "$state"
 ```
 
 The preregistered adoption rule requires twenty comparable pairs, successful isolation, at least three net additional fully correct answers, and zero newly introduced unsupported definitive answers or reliance on an obsolete decision. Consult each answer and its tool trace to diagnose a loss. The [execution plan](execution-plans/2026-12-06-session-recall.md) records the source coverage and review boundaries.
+
+## The second protocol
+
+The [memory plan](execution-plans/2026-12-06-session-recall.md) measures recall of what was said in conversations. Its runs use the same runner under a second protocol, selected when `key/manifest.json` holds `"protocol": 2`. The first protocol's code path is unchanged. Both protocols build their image from one definition, which now also installs `zstd`, so a new preparation of the first experiment builds a different image; its exact replay uses the retained image, as before.
+
+| Location under the private directory | Contents |
+|---|---|
+| `checkout/` | Standalone clone of the project, detached at the frozen revision. |
+| `home/` | The frozen conversation history at paths relative to a home directory: the clients' session files and prompt histories. |
+| `key/questions.json`, `key/tasks.json` | Ordered arrays of `{id, question}` and `{id, prompt}`. |
+| `key/manifest.json` | `protocol`, `project`, `project_path`, `home_path`, `revision`, `cutoff`, the digest and size of every file under `home/`, and `view_must_not_hold` with `view_must_not_hold_rule`: the patterns no run view may match and how they are matched. |
+| `key/freeze.sha256` | Digests of every other file in `key/`. |
+
+A run view reproduces `project_path` and `home_path`, holds the kit as its own installer leaves it, and runs one fresh session per question and per task on Claude Code and on Codex: an orientation turn, then the item. A task runs in a disposable writable copy of the checkout and leaves its diff against the frozen revision and its transcript. The model's only shell is a container without network or login files, and neither client has a web tool.
+
+```bash
+python3 tests/session_recall_native.py "$state" prepare --metadata-only PATH
+python3 tests/session_recall_native.py "$state" probe
+python3 tests/session_recall_native.py "$state" baseline --jobs 4
+```
+
+Give `prepare` one `--metadata-only PATH` for each link target of the frozen documents that a view cannot hold. The view then shows a stand-in with none of the target's content, and the mechanical gate stays clean. `prepare` records the image, the client binaries and versions, the models, the flags, the installer's output and the digest of the freeze file. Later actions refuse to run when one of them changed. A profile, one arm on one client, is immutable once it has a result, and an arm prepared later must match the profiles that have results. `baseline` ends by sealing the arm: `runs/baseline/seal.json` covers every result, transcript and diff, the installer logs and a copy of the environment record, and the tree becomes read-only.
+
+The baseline arm of the memory plan is sealed. Its second arm, the grading and the report follow the capabilities they measure.

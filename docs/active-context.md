@@ -1,6 +1,6 @@
 ---
-doc_baseline_commit: bd3cef876d796933a31ef979f498c49a3a1bfbab
-doc_baseline_date: 2026-12-06
+doc_baseline_commit: ba4df65f4a9cd61bdfb62dfd4db1e760ad49c664
+doc_baseline_date: 2026-12-07
 ---
 
 # Active Context
@@ -12,8 +12,12 @@ Scope: Volatile snapshot of current verified state, unresolved work, and immedia
 ## State now
 
 Project-history search remains experimental. The [native recall benchmark](session-recall.md)
-scores 17/20 with and without search. Two regressions and two gains leave the
-default workflow unchanged.
+scores 17/20 with and without search; the default workflow is unchanged. The
+[memory plan](execution-plans/2026-12-06-session-recall.md) has its measurement
+inputs frozen and its baseline arm sealed: 56 native sessions, 28 each on Claude
+Code 2.1.323 and Codex 0.174.0, run by `tests/session_recall_native.py` under its
+second protocol (`python3 -m unittest tests.test_session_recall_native_v2`). The
+record, the recall command and the plan's later milestones are not on `main`.
 
 The supervision controller and the debugger role are installed locally. Python
 observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
@@ -65,6 +69,9 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
+- The memory measurement has no second arm, grader view or report; the baseline
+  answers are sealed and ungraded. Its plan's spend table is low by about six
+  times for the rows that count native sessions.
 - The controller repair is merged into `main` without a native trial
   conclusion; its [plan](execution-plans/2026-11-14-supervision-controller-repair.md)
   is failed. Never observed on live sessions: the challenge on a park requested by a convergence review, a spend
@@ -100,10 +107,11 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Next
 
+- Memory plan: M2, the record and the recall command, is in progress on the
+  `session-memory` branch; M3 to M7 follow in the plan's order.
 - The [supervisor token plan](execution-plans/2026-10-27-supervisor-token-reminder.md)
   keeps its reminder in every kit message to an entrusted session, the question
   for the operator excepted; its native behavioral verification remains pending.
-
 - Continue downstream orientation from each target's actual profile; migration
   remains an explicit task and legacy profiles must not be upgraded implicitly.
 - Activate verification notifications only when wanted, with an explicit native

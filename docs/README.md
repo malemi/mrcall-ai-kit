@@ -20,7 +20,7 @@ Do not duplicate that inventory here.
 
 ## Durable
 
-- [`session-recall.md`](session-recall.md) — native recall experiment, scoring and private replay instructions.
+- [`session-recall.md`](session-recall.md) — native recall experiment, its scoring and private replay, and the second protocol the memory measurement runs under on Claude Code and Codex.
 - [`supervision.md`](supervision.md) — persistent Codex/Claude supervision, activation,
   task/memory ownership, harness integration and measured native limits.
 - [`principles.md`](principles.md) — what is allowed to exist, in code and in
