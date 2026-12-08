@@ -150,6 +150,16 @@ def check(label, condition):
 
 
 def main():
+    """Run the checks, and leave the process environment as it was: the suite runs this in-process."""
+    saved = dict(os.environ)
+    try:
+        run_checks()
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def run_checks():
     global PROJECT
     with tempfile.TemporaryDirectory(prefix='mrcall_memory_opencode_') as tmp:
         root = Path(tmp)
