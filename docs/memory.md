@@ -26,7 +26,7 @@ Claude Code and Codex, and the OpenCode plugin and command. It creates no flag, 
 The Codex reader needs the `zstd` program to read a rollout the client has compressed.
 
 ```sh
-python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" on claude codex opencode
+python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" on claude opencode
 ```
 
 Name one or more of `claude`, `codex`, `opencode`. With no name, `recall on` activates Claude
@@ -105,8 +105,9 @@ In order, the first rule that applies decides:
 | 4 | No match, in a client/front end whose prompt history is complete | `unknown` |
 | 5 | No match, where no complete prompt history exists (OpenCode) and the session started after activation | `operator`, otherwise `unknown` |
 
-A match against the prompt history is by session and time and by the typed text; where the client
-stored a paste as a placeholder, the text around the placeholders must appear in the message in
+A match against the prompt history is by session and by the typed text, compared after
+normalising whitespace. Equal prompts in one session are told apart by their position among the
+equal entries. Where the client stored a paste as a placeholder, the text around the placeholders must appear in the message in
 the same order. OpenCode's history carries no session or time, so there the match is by text alone.
 
 On OpenCode specifically: a command expansion is marked `client` by matching it against the body of
@@ -140,7 +141,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 | `recall show REF` | One message with its turn, by a reference a search result gave. |
 | `recall open` | This project's open operator messages. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable; needs exactly one of `--to`/`--nothing`. Refuses a reference that is not an operator message of this project, and changes nothing at all when it does. |
-| `recall status` | Store path and size, counts by client/origin/state, compactions recorded with context size and model where known, after-compaction deliveries by client, each client's registration and retention of session files, time of the last import, findings, and the hook log's own failure count with its most recent lines. |
+| `recall status` | Store path and size, counts by client/origin/state, the number of compactions recorded (with `--json`, each one's context size and model), after-compaction deliveries by client, each client's registration and retention of session files, time of the last import, findings, and the hook log's own failure count with its most recent lines. |
 | `recall import [--rebuild]` | Brings the store up to date; first use creates it. `--rebuild` drops and re-derives every record. |
 | `recall forget` | Removes this project's store, after confirmation (`--yes`). A later `recall import` then starts genuinely from scratch. |
 | `recall on [CLIENT...]` / `recall off [CLIENT...]` | Activation, described above. |
@@ -175,7 +176,8 @@ installed.
 **After a compaction.** The session is given its own operator messages back, verbatim, with its
 latest checkpoint when one exists, bounded to a hard 8,192 UTF-8 bytes, with the same cut-and-count
 rule. Claude Code and Codex deliver it through the `SessionStart`/`compact` hook, once per
-compaction, at the next turn; Claude Code also receives a short instruction to the compaction
+compaction and right after it: inside the turn when the compaction happened there, at the next
+turn after a compaction by command. Claude Code also receives a short instruction to the compaction
 summary through `PreCompact`. OpenCode has no hook after a compaction; the plugin instead carries
 the text through its `context` hook, which runs before every request of the session — computing the
 text once per compaction and handing back the same bytes on every later request until the next
