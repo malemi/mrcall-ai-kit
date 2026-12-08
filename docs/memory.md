@@ -247,6 +247,12 @@ replaced by an instruction and reported as equivalent.
 - Claude Code's own headless (`promptSource: "sdk"`) prompt carries no `origin` key and no
   prompt-history entry either, so it is `unknown`, the same as any other unmatched message of a
   client with a complete history.
+- A prompt that a program types into a client's terminal is classified exactly as a person's typed
+  prompt, so it is stored as the operator's wherever a person's would be. The native checks of this
+  feature typed theirs through a terminal multiplexer, and on all three clients the store holds the
+  prompts of the check that kills a session as the operator's. Claude Code marks such a prompt typed
+  and writes it to its prompt history exactly as it does for a person, so nothing in its files tells
+  the two apart.
 - OpenCode's prompt history is small, time-free and session-free by construction (at most 50
   entries); for a session the terminal client has displayed, a message that matches no entry is the
   operator's when the session started after activation, and nothing else tells a typed prompt from
