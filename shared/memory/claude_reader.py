@@ -63,7 +63,7 @@ def read_session(entry, cursor, deadline=None, handle=None):
     is accepted for interface parity with OpenCode's reader (task item 9) but never used: Claude
     has one physical file per session, so there is no shared connection to reuse here."""
     try:
-        state, ended, raw_messages = _scan.scan_claude_session(entry.path, cursor, light=False, deadline=deadline)
+        state, ended, raw_messages = _scan.scan_claude_session(entry.path, cursor, light=False, deadline=deadline, memory=True)
     except _scan.ScanError as error:
         raise ReaderError(str(error)) from error
     incomplete = bool(state.pop('_incomplete', False))

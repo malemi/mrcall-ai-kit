@@ -1,6 +1,6 @@
 # Replaying the native recall measurements
 
-The experiment asks twenty historical questions twice, each in a fresh Claude Code session. Both conditions run the installed v9 startup workflow against the same frozen checkout. In the search condition a Claude skill can query a local SQLite FTS5 index after startup. The installer does not register this experimental skill.
+The experiment asks twenty historical questions twice, each in a fresh Claude Code session. Both conditions run the installed v9 startup workflow against the same frozen checkout. In the search condition a Claude skill can query a local SQLite FTS5 index after startup. The experiment's skill and search script are the files at revision `bd3cef8`, which the commands below extract; the `recall` skill and command the kit ships today belong to the [memory feature](memory.md).
 
 ## Result at the frozen revision
 
@@ -54,8 +54,10 @@ python3 tests/session_recall_native.py "$state" probe
 python3 tests/session_recall_native.py "$state" baseline --jobs 4
 
 install -d -m 700 "$state/treatment"
-install -m 700 shared/scripts/session_recall.py "$state/treatment/recall"
-install -m 600 claude/skills/recall/SKILL.md "$state/treatment/SKILL.md"
+git show bd3cef8:shared/scripts/session_recall.py > "$state/treatment/recall"
+git show bd3cef8:claude/skills/recall/SKILL.md > "$state/treatment/SKILL.md"
+chmod 700 "$state/treatment/recall"
+chmod 600 "$state/treatment/SKILL.md"
 "$state/treatment/recall" --root "$state/corpus" \
   --build-manifest "$state/key/manifest.json" --manifest-sha256 "$manifest_sha256"
 

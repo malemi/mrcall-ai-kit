@@ -35,16 +35,65 @@ TOOL_CALL_TYPES = ('custom_tool_call', 'function_call', 'local_shell_call')
 # structured source: an `event_msg`/`item_completed` record whose `item.type` is `"FileChange"`
 # names every path it touched as the keys of its own `item.changes` object (gap D), independent
 # of any shell command text.
-EXEC_CMD = re.compile(r'cmd\s*:\s*(["\'])((?:\\.|(?!\1).)*)\1')
+# Only the deterministic PREFIX ("cmd", then ":", then the opening quote) is a regex: finding
+# where a quoted value *starts* has no backreference and no repeated two-way alternation, so it
+# cannot itself backtrack catastrophically. The quoted VALUE itself is read by `_quoted_value_at`
+# below, a plain linear scan, never a regex -- replacing the single capturing group this used to
+# have, `((?:\\.|(?!\1).)*)`. That group's own alternation (an escaped-pair branch competing with
+# a negative-lookahead-guarded single char, both able to match the very same position) is a
+# textbook catastrophic-backtracking shape, and it is not theoretical: task item 1's own
+# real-data investigation found ONE real `exec` call's `input` (5,440 characters, no adversarial
+# intent, just many quote characters inside it) that alone cost this regex 26.2 of the 28.6
+# seconds a real, unbounded read of one real rollout took -- not reading, not JSON-parsing
+# (0.8s for the whole file's ~52,000 records), not decompression (0.35s), not a store write or
+# the search index (never reached). A deadline check, however fine-grained, cannot help here:
+# Python's own `re` engine cannot be interrupted mid-match, so a single call into the old regex
+# could already outlast a hook's whole one-second budget on legitimate content before the loop
+# that calls it ever gets to check anything again.
+EXEC_CMD_PREFIX = re.compile(r'cmd\s*:\s*(["\'])')
+
+
+def _quoted_value_at(text, start, quote):
+    """The exact span of a `quote`-delimited string literal whose content begins at `start`
+    (just after the opening quote) -- linear in `len(text)`, the same semantics the old regex's
+    capturing group had (`\\\\.` is always two characters wide and never itself closes the
+    string) with none of its backtracking. `None` when `text` ends before an unescaped `quote`
+    closes it."""
+    index, length = start, len(text)
+    while index < length:
+        char = text[index]
+        if char == '\\':
+            index += 2
+            continue
+        if char == quote:
+            return text[start:index]
+        index += 1
+    return None
 
 
 def _commands_in(call):
     name = call.get('name')
     if name == 'exec':
         text = call.get('input')
-        if isinstance(text, str):
-            return [match.group(2).encode().decode('unicode_escape') for match in EXEC_CMD.finditer(text)]
-        return []
+        if not isinstance(text, str):
+            return []
+        found = []
+        position = 0
+        while True:
+            prefix = EXEC_CMD_PREFIX.search(text, position)
+            if prefix is None:
+                break
+            quote = prefix.group(1)
+            value = _quoted_value_at(text, prefix.end(), quote)
+            if value is None:
+                # No unescaped closing quote before the string ends: never matched by the old
+                # regex either (it required the same closing `\1`), so this `cmd:` mention is
+                # not a real one -- try again strictly after this prefix, not inside it.
+                position = prefix.end()
+                continue
+            found.append(value.encode().decode('unicode_escape'))
+            position = prefix.end() + len(value) + 1
+        return found
     command = call.get('command') or call.get('arguments')
     if isinstance(command, list) and all(isinstance(part, str) for part in command):
         return [' '.join(command)]
@@ -255,27 +304,39 @@ _OTHER_KNOWN_KINDS = ('token_usage_record', 'turn_context', 'world_state', 'inte
 def _new_lines(path, cursor):
     """The lines to parse this call, and the new cursor fields describing how far they reach.
 
-    Returns `(lines, fresh, base_offset)`. `fresh` is True when this is a first read (or a
-    compressed/immutable rollout, always read whole): every piece of per-session state the
-    caller carries across calls (`meta`, the one still-open turn, the compaction/token-size
-    trackers) starts over. `False` resumes from `cursor['raw_offset']`, reading and parsing only
-    what the file gained since then. `base_offset` is the file position immediately before
-    `lines` (0 when fresh, `cursor['raw_offset']` otherwise): the caller (not this function)
-    turns it into the new `raw_offset` by adding up exactly how many of `lines` it actually
-    processed, which may be fewer than all of them when a budget runs out mid-file (task item
-    7) -- never the whole batch's own byte length, the way a single `len(data)`/`end + 1`
-    returned from here used to force. Every batch is split at the last confirmed newline, so an
-    in-progress trailing write (not yet newline-terminated) is left whole for the next call,
-    exactly as the Claude reader already does.
+    Returns `(lines, fresh, base_offset, skip_lines)`. `fresh` is True when this is a first
+    read: every piece of per-session state the caller carries across calls (`meta`, the one
+    still-open turn, the compaction/token-size trackers) starts over. `False` resumes either
+    from `cursor['raw_offset']` (an uncompressed rollout, reading and parsing only what the file
+    gained since then; `base_offset` is that same offset, 0 when fresh) or, for a compressed
+    `.jsonl.zst` rollout, from `cursor['zst_line_index']`.
+
+    A `.zst` rollout is immutable and cannot be resumed by byte offset at all -- there is no
+    seek table into compressed data, so `lines` here is always the WHOLE file's own decompress,
+    every call. Without `skip_lines`, that forced every call to re-parse and rebuild a
+    `Message`/`Turn` for every record from line 1 again, so a budget that ran out before the end
+    made no net progress call after call -- stuck at the same count forever (task item 1's own
+    finding; the real culprit that first made this look unfixable, a catastrophic-backtracking
+    regex in `_commands_in`, is fixed separately above). `skip_lines` is the index this call
+    must walk past WITHOUT `json.loads`-ing or building anything from it (the caller's own loop
+    does this almost for free, no regex, no object construction): real forward progress on a
+    compressed rollout is only ever "read fewer of the already-seen lines each time", never "read
+    none of them".
     """
     compressed = path.name.endswith('.zst')
-    resumable = (not compressed and cursor.get('raw_path') == str(path)
+    if compressed:
+        data = _read_bytes(path)
+        end = data.rfind(b'\n')
+        lines = data[:end].split(b'\n') if end >= 0 else []
+        resumed = cursor.get('raw_path') == str(path) and isinstance(cursor.get('zst_line_index'), int)
+        return lines, not resumed, 0, (cursor['zst_line_index'] if resumed else 0)
+    resumable = (cursor.get('raw_path') == str(path)
                 and isinstance(cursor.get('raw_offset'), int) and cursor['raw_offset'] >= 0)
     if not resumable:
         data = _read_bytes(path)
         end = data.rfind(b'\n')
         lines = data[:end].split(b'\n') if end >= 0 else []
-        return lines, True, 0
+        return lines, True, 0, 0
     try:
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
@@ -287,7 +348,7 @@ def _new_lines(path, cursor):
         raise ReaderError('Codex rollout unreadable: ' + str(path) + ': ' + str(error)) from error
     end = tail.rfind(b'\n')
     lines = tail[:end].split(b'\n') if end >= 0 else []
-    return lines, False, cursor['raw_offset']
+    return lines, False, cursor['raw_offset'], 0
 
 
 def read_session(entry, cursor, deadline=None, handle=None):
@@ -296,7 +357,7 @@ def read_session(entry, cursor, deadline=None, handle=None):
     reuse here."""
     cursor = dict(cursor) if isinstance(cursor, dict) else {}
     path = Path(entry.path)
-    lines, fresh, base_offset = _new_lines(path, cursor)
+    lines, fresh, base_offset, skip_lines = _new_lines(path, cursor)
     compressed = path.name.endswith('.zst')
 
     if fresh:
@@ -320,6 +381,7 @@ def read_session(entry, cursor, deadline=None, handle=None):
     compactions = []
     findings = []
     position = base_offset
+    line_index = skip_lines
     incomplete = False
     for number, raw_line in enumerate(lines, 1):
         # The hook's own one-second budget (design contract, "Speed") must hold on the first,
@@ -327,12 +389,21 @@ def read_session(entry, cursor, deadline=None, handle=None):
         # biggest files); checked every 200 lines, not every one, so the check itself stays
         # cheap next to the JSON parsing it is bounding. `position` tracks exactly how many
         # bytes of `lines` have actually been committed so a later call resumes right after the
-        # last one processed here, never reprocessing or skipping a line.
+        # last one processed here, never reprocessing or skipping a line (an uncompressed
+        # rollout only); `line_index` is the same bookkeeping by line count, for a compressed
+        # one, where `lines` is always the whole file and only the index survives across calls.
         if deadline is not None and number % 200 == 0 and time.monotonic() > deadline:
             incomplete = True
             break
         line = raw_line.strip() if isinstance(raw_line, bytes) else raw_line.strip()
         position += len(raw_line) + 1
+        line_index = number
+        if number <= skip_lines:
+            # Already fully read and stored by an earlier call into this same, always-whole-file
+            # decompress (task item 1): walk past it with no `json.loads` and no `Message`/`Turn`
+            # built from it at all -- this is what lets a compressed rollout make real, visible
+            # progress call after call instead of repeating the same prefix of work forever.
+            continue
         if not line:
             continue
         try:
@@ -435,12 +506,14 @@ def read_session(entry, cursor, deadline=None, handle=None):
     compaction_objs = [Compaction(record['at'], record['trigger'], record['pre_tokens'], record.get('post_tokens'),
                                   record.get('model') or meta['model'], record.get('window'))
                       for record in compactions]
-    # A compressed rollout is never resumed regardless of how far this call got (always read
-    # whole on the next call too; its own idempotent inserts make that safe -- store.py's own
-    # dedup on `(client, session_id, msg_id)`/`(..., at)` -- never a reason to track a byte
-    # offset into compressed data at all).
+    # A compressed rollout's own byte offset is still never tracked (no seek table into
+    # compressed data), but `zst_line_index` (task item 1) is: it is what lets the NEXT call
+    # skip straight past every line this one already walked, instead of re-decompressing and
+    # re-parsing from line 1 and never advancing. The idempotent inserts downstream (store.py's
+    # own dedup on `(client, session_id, msg_id)`/`(..., at)`) make either path safe regardless.
     new_cursor = {
         'raw_path': str(path), 'raw_offset': None if compressed else position,
+        'zst_line_index': line_index if compressed else None,
         'session_id': meta['session_id'], 'cwd': meta['cwd'], 'model': meta['model'], 'front_end': meta['front_end'],
         'current_turn': current_turn, 'open_turn': turns_map.get(current_turn) if current_turn is not None else None,
         'last_context_tokens': last_context_tokens, 'last_context_window': last_context_window,

@@ -229,11 +229,18 @@ def _project_roots(args, mpaths, mstore):
 
 
 def _refresh(root, importer, budget=10):
-    try:
-        return importer.import_project(root, budget_seconds=budget)
-    except Exception as exc:
-        sys.stderr.write(f"recall: import before read did not complete: {exc}\n")
-        return None
+    """Brings the store up to date before a reading command answers. `import_project` itself
+    never raises for a budget running out (it reports `timed_out` instead) or for a per-file
+    problem (recorded as a finding); the only exceptions it can still raise are a genuine
+    refusal to open the store at all (`store.LayoutMismatch`, task item 3) or an equally fatal
+    database error. Letting either propagate, rather than catching and logging it here, is what
+    keeps the refusal to ONE line: every caller below immediately tries to open the very same
+    project database itself to run its actual query, which would raise the identical error a
+    second time and, through `recall_main`'s own top-level handler, print it again (the defect
+    this fixes: 2 stderr lines for the same refusal, round 3's own N4 finding). The single
+    `except (OSError, ValueError, KeyError, TypeError, sqlite3.Error)` in `recall_main` is the
+    one and only place a refusal like this is ever reported."""
+    return importer.import_project(root, budget_seconds=budget)
 
 
 def _readable_time(at):
@@ -365,6 +372,11 @@ def cmd_open(args, importer, mpaths, mstore):
 
 
 def cmd_reconcile(args, importer, mpaths, mstore):
+    # Non-blocking finding of the milestone review: neither flag given used to record state
+    # 'reconciled' with a NULL destination (silently wrong), and both given silently preferred
+    # `--to`. Exactly one of the two is required.
+    if bool(args.to) == bool(args.nothing):
+        raise ValueError("recall reconcile needs exactly one of --to PATH or --nothing")
     root = _resolve_project(args, mpaths)
     conn = mstore.open_project_db(root)
     try:
@@ -373,13 +385,22 @@ def cmd_reconcile(args, importer, mpaths, mstore):
         # used to collapse into the same hardcoded 'reconciled' state regardless of `--nothing`,
         # which lost the distinction `recall status`'s own counts-by-state depend on.
         state, destination = ("nothing-durable", None) if args.nothing else ("reconciled", args.to)
-        for ref in args.refs:
-            row = conn.execute("SELECT 1 FROM messages WHERE reference=? AND origin='operator'", (ref,)).fetchone()
-            if not row:
-                raise ValueError(f"{ref} is not an operator message of this project")
-            conn.execute("UPDATE messages SET state=?, reconciled_to=? WHERE reference=?",
-                        (state, destination, ref))
-        conn.commit()
+        # One transaction for the whole call (non-blocking finding): under the connection's own
+        # autocommit mode, each `UPDATE` used to commit on its own, so a call naming several
+        # references left every one before the refused one updated anyway. A refusal must change
+        # nothing at all.
+        conn.execute('BEGIN')
+        try:
+            for ref in args.refs:
+                row = conn.execute("SELECT 1 FROM messages WHERE reference=? AND origin='operator'", (ref,)).fetchone()
+                if not row:
+                    raise ValueError(f"{ref} is not an operator message of this project")
+                conn.execute("UPDATE messages SET state=?, reconciled_to=? WHERE reference=?",
+                            (state, destination, ref))
+            conn.commit()
+        except Exception:
+            conn.execute('ROLLBACK')
+            raise
         print(f"Reconciled {len(args.refs)} message(s).")
     finally:
         conn.close()
@@ -410,13 +431,27 @@ def cmd_status(args, importer, mpaths, mstore):
             activation = register.state()
         except Exception as exc:
             activation = {"error": str(exc)}
+        # Task B6 (a plan deliverable): the time of the last import, and the hook log -- every
+        # hook failure goes to the store root's own `hook.log` (`_hook_log` above) and was never
+        # read by anything until now, so a hook failing on every turn was invisible.
+        last_import_row = catalog.execute(
+            "SELECT max(last_scanned_at) FROM files WHERE project_root=?", (root,)).fetchone()
+        last_import_at = last_import_row[0] if last_import_row else None
+        hook_log_path = mpaths.store_root() / "hook.log"
+        try:
+            hook_log_lines = hook_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            hook_log_lines = []
+        hook_log = {"failure_count": len(hook_log_lines), "recent": hook_log_lines[-5:]}
         result = {"store": str(db_path), "size_bytes": db_path.stat().st_size if db_path.exists() else 0,
                   "counts": counts, "findings": findings, "compactions": compactions,
-                  "after_compaction_deliveries": after_compaction_deliveries, "activation": activation}
+                  "after_compaction_deliveries": after_compaction_deliveries, "activation": activation,
+                  "last_import_at": last_import_at, "hook_log": hook_log}
         print(json.dumps(result, indent=2) if args.json else
               f"Store: {result['store']} ({result['size_bytes']} bytes)\nCounts: {counts}\n"
               f"Findings: {len(findings)}\nCompactions recorded: {len(compactions)}\n"
-              f"After-compaction deliveries: {after_compaction_deliveries}\nActivation: {activation}")
+              f"After-compaction deliveries: {after_compaction_deliveries}\nActivation: {activation}\n"
+              f"Last import: {last_import_at}\nHook log: {hook_log}")
     finally:
         conn.close()
         catalog.close()
@@ -427,6 +462,20 @@ def cmd_on_off(args, importer, mpaths, mstore):
     sys.exit(register.main([args.command] + list(args.clients) + extra))
 
 
+def _store_creation_allowed(root, mpaths):
+    """Whether a store may be CREATED for `root` by an automatic, client-driven call -- a hook
+    entry, or the OpenCode plugin's own `recall import --client ...`/`recall slice after-
+    compaction --client ...` calls, neither ever typed by hand -- rather than a plain `recall
+    import` or any other reading command a person runs directly: an existing store, or the
+    repository already carrying the harness profile (design contract 5a: "a hook creates a
+    project's store at its first event only when the repository already carries the harness
+    profile"; task B4: the plugin's own two client-scoped calls lacked this gate entirely, so an
+    OpenCode turn in any Git repository at all -- harness profile or not -- created one)."""
+    db_path = mpaths.project_db_path(root, ensure=False)
+    profile = Path(root) / "docs" / ".doc-profile"
+    return db_path.exists() or profile.exists()
+
+
 def cmd_import(args, importer, mpaths, mstore):
     root = _resolve_project(args, mpaths)
     if args.client:
@@ -434,6 +483,16 @@ def cmd_import(args, importer, mpaths, mstore):
         # section 5a): the OpenCode plugin's own idempotent import of one session at turn end.
         if not args.session:
             raise ValueError("recall import --client CLIENT needs --session ID")
+        # Gated like a hook entry only for OpenCode (task B4): Claude and Codex already get this
+        # exact gate at their own hook entry's first touch of a session (`_do_hook`, unchanged);
+        # OpenCode has no hook of its own at all and calls this form as its only entry point, so
+        # it is the one client this form must refuse to create a store for on its own. Claude's
+        # and Codex's own self-import through this same form (D12, round 2: a mid-turn automatic
+        # compaction's own message, not yet through any turn-end import) is a documented
+        # exception that must keep working regardless of the harness profile.
+        if args.client == 'opencode' and not _store_creation_allowed(root, mpaths):
+            print(json.dumps({args.client: {}}) if args.json else str({args.client: {}}))
+            return
         stats = importer.import_session(root, args.client, args.session, budget=args.budget)
     else:
         stats = importer.import_project(root, rebuild=args.rebuild)
@@ -458,6 +517,12 @@ def cmd_forget(args, importer, mpaths, mstore):
     if not args.yes:
         raise ValueError("recall forget needs --yes to confirm")
     db_path.unlink(missing_ok=True)
+    # Non-blocking finding of the milestone review: a `-wal`/`-shm` left by a concurrent
+    # connection (WAL mode, store.PROJECT_SCHEMA) or a `-journal` from an interrupted write
+    # survived the database file's own deletion; a later `recall import` creating a fresh
+    # database next to a leftover `-wal` risks SQLite replaying stale pages into it.
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(str(db_path) + suffix).unlink(missing_ok=True)
     # Deleting only the project database left the store-root catalog's own rows for this
     # project in place, each still marked 'complete'/'unrelated' from before the forget; the
     # next `recall import` then found every client file unchanged and skipped every one of
@@ -473,11 +538,19 @@ def cmd_forget(args, importer, mpaths, mstore):
 
 
 def _hook_log(mpaths, client, event, detail):
+    # Owner-only whatever the caller's own umask is (non-blocking finding of the milestone
+    # review): the `hook` subcommand returns before `recall_main`'s own `os.umask(0o077)` ever
+    # runs, and a bare `mkdir`/`open` here otherwise creates the store root and this file under
+    # whichever mode the calling process's umask happens to leave -- 0775/0664 observed. The
+    # store's own files already force this explicitly (`store._busy_connect`'s own
+    # `paths.ensure_private_dir`/`ensure_private_file_mode`); this reuses the exact same helpers
+    # rather than depending on any umask at all.
     try:
         log_path = mpaths.store_root() / "hook.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
+        mpaths.ensure_private_dir(log_path.parent)
         with open(log_path, "a") as handle:
             handle.write(f"{client} {event} {detail}\n")
+        mpaths.ensure_private_file_mode(log_path)
     except Exception:
         pass  # the hook entry itself must never fail because its own logging did.
 
@@ -489,9 +562,7 @@ def _do_hook(client, event, payload, importer, mpaths, slices):
     root = mpaths.project_root(cwd)
     if root is None:
         return
-    db_path = mpaths.project_db_path(root, ensure=False)
-    profile = Path(root) / "docs" / ".doc-profile"
-    if not db_path.exists() and not profile.exists():
+    if not _store_creation_allowed(root, mpaths):
         # Dormant outside a harness repository: "a hook creates a project's store at its first
         # event when the repository carries the harness profile; elsewhere a store exists only
         # after `recall import` was run there by hand" (design contract 5a; D8).
@@ -574,8 +645,9 @@ STARTUP_REFRESH_BUDGET = 0.3
 # and a message typed in the very turn that compacts can still be waiting for its own first
 # import (a mid-turn automatic compaction fires before that turn's own turn-end import call, on
 # every client this call can reach directly). This self-import is bounded the same way a hook
-# entry already is, and its own failure never blocks the slice: an incomplete import still
-# answers from whatever the store already has, exactly as `_refresh` does for the startup slice.
+# entry already is, and its own failure never blocks the slice (unlike `_refresh`, which lets a
+# genuine store refusal propagate instead of answering from what it has, task item 3): an
+# incomplete or failed import here still answers from whatever the store already has.
 AFTER_COMPACTION_IMPORT_BUDGET = 1.0
 
 
@@ -593,7 +665,10 @@ def cmd_slice(args, importer, mpaths, mstore):
         print(json.dumps(result) if result else "null")
     else:
         root = _resolve_project(args, mpaths)
-        if args.client and args.session:
+        # Same client-specific gate as cmd_import's --client branch just above: OpenCode alone,
+        # never Claude/Codex's own documented self-import exception (D12).
+        gated_out = args.client == 'opencode' and args.session and not _store_creation_allowed(root, mpaths)
+        if args.client and args.session and not gated_out:
             try:
                 importer.import_session(root, args.client, args.session, budget=AFTER_COMPACTION_IMPORT_BUDGET)
             except Exception as exc:

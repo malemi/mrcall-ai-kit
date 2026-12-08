@@ -103,56 +103,108 @@ def _table_exists(conn, name):
 
 
 def _read_reconciliation_states(conn):
-    """Best-effort `{reference: (state, reconciled_to)}` for every message the existing
-    `messages` table can still be read from (task item 4: a rebuild "keeps the reconciliation
-    states it can read"). `{}` when that table is missing or too different in shape even for
-    this one query -- the layout mismatch being guarded against is exactly that some column it
-    expects may not exist; a reference is reused across a rebuild by construction (derived from
-    client/session/prompt-history data, never from store content), so this is never guessing
-    which old row corresponds to which new one."""
+    """Best-effort snapshot, keyed by the message's own identity `(client, session_id, msg_id)`
+    -- never by `reference` alone -- of everything a rebuild must restore for a message that was
+    `operator` before it (task item 4: a rebuild "keeps the reconciliation states it can read";
+    non-blocking finding of the milestone review: a client with a bounded, rotating prompt
+    history -- OpenCode keeps at most 50 entries -- can have evicted the one entry that matched
+    this message long before a `--rebuild` re-derives everything from the client files alone,
+    with no durable record of that entry left anywhere; re-deriving from scratch could then
+    reclassify the message as something other than `operator` and never even attempt to reuse
+    its own stable reference). Keying by identity rather than by reference is what lets this be
+    restored even when the fresh re-derive's own reference for this same message differs or is
+    altogether absent (`NULL`, for a message no longer classified `operator` at all) -- a
+    reference-keyed join could never find the row to fix in that case. `{}` when the table is
+    missing or too different in shape even for this one query."""
     try:
         rows = conn.execute(
-            "SELECT reference, state, reconciled_to FROM messages WHERE reference IS NOT NULL").fetchall()
+            "SELECT client, session_id, msg_id, reference, state, reconciled_to, origin, origin_rule "
+            "FROM messages WHERE reference IS NOT NULL").fetchall()
     except sqlite3.Error:
         return {}
-    return {row[0]: (row[1], row[2]) for row in rows}
+    return {(row[0], row[1], row[2]): (row[3], row[4], row[5], row[6], row[7]) for row in rows}
 
 
 def apply_preserved_reconciliation(conn):
-    """Copies back, by reference, the `state`/`reconciled_to` a layout rebuild preserved from
-    the store's previous shape, then drops the side table holding them. A no-op when this
-    project's database was not just rebuilt (the common case on every ordinary import)."""
+    """Copies back, by the message's own `(client, session_id, msg_id)` identity, what a layout
+    rebuild preserved from the store's previous shape, then drops the side table holding it. A
+    no-op when this project's database was not just rebuilt (the common case on every ordinary
+    import). Two different things are being preserved here, kept deliberately separate so
+    neither fix undoes the other:
+
+    - `state`/`reconciled_to` (task item 4: "a rebuild ... keeps the states") are the operator's
+      own reconciliation record and are copied back whenever the fresh re-derive still produced
+      a reference for this message at all -- trusting that fresh pass's own `origin`/
+      `origin_rule`/`reference` fully, including a legitimately different one (task B2: a
+      `--rebuild` must genuinely re-derive, not just keep a stale value from before).
+    - `reference`/`origin`/`origin_rule` themselves are restored only as a FALLBACK, when the
+      fresh re-derive produced no reference at all for this message (non-blocking finding of the
+      milestone review): a client with a bounded, rotating prompt history (OpenCode keeps at
+      most 50 entries) can have evicted the one entry that matched this message long before a
+      rebuild re-derives everything from the client files alone, with no durable record of that
+      entry anywhere else, and the fresh pass would otherwise reclassify a once-`operator`
+      message as something else and lose its stable reference entirely.
+
+    Either way the `search` row (its own `reference`/`origin`/`is_operator`) is kept in sync
+    with whatever `messages` ends up holding.
+    """
     if not _table_exists(conn, '_layout_migration_preserved'):
         return 0
-    cursor = conn.execute("""
-        UPDATE messages SET
-            state = COALESCE((SELECT state FROM _layout_migration_preserved
-                              WHERE reference = messages.reference), state),
-            reconciled_to = COALESCE((SELECT reconciled_to FROM _layout_migration_preserved
-                                      WHERE reference = messages.reference), reconciled_to)
-        WHERE reference IN (SELECT reference FROM _layout_migration_preserved)
-    """)
+    preserved = conn.execute(
+        'SELECT client, session_id, msg_id, reference, state, reconciled_to, origin, origin_rule '
+        'FROM _layout_migration_preserved').fetchall()
+    fixed = 0
+    for client, session_id, msg_id, reference, state, reconciled_to, origin, origin_rule in preserved:
+        current = conn.execute(
+            'SELECT reference FROM messages WHERE client=? AND session_id=? AND msg_id=?',
+            (client, session_id, msg_id)).fetchone()
+        if current is None:
+            continue  # this message was not re-derived at all this time (its own file and history-only path both gone).
+        locator = f'{client}:{session_id}:msg:{msg_id}'
+        if current[0] is None:
+            # The fresh re-derive could not reproduce an operator classification for this
+            # message at all: fall back to everything this store once had for it.
+            conn.execute(
+                'UPDATE messages SET reference=?, state=?, reconciled_to=?, origin=?, origin_rule=? '
+                'WHERE client=? AND session_id=? AND msg_id=?',
+                (reference, state, reconciled_to, origin, origin_rule, client, session_id, msg_id))
+            conn.execute('UPDATE search SET reference=?, origin=?, is_operator=1 WHERE locator=?',
+                         (reference, origin, locator))
+        else:
+            # The fresh re-derive is still `operator` (trusted fully, origin/origin_rule/
+            # reference included): only its own reconciliation record is worth restoring.
+            conn.execute(
+                'UPDATE messages SET state=COALESCE(?, state), reconciled_to=COALESCE(?, reconciled_to) '
+                'WHERE client=? AND session_id=? AND msg_id=?',
+                (state, reconciled_to, client, session_id, msg_id))
+        fixed += 1
     conn.execute('DROP TABLE _layout_migration_preserved')
-    return cursor.rowcount
+    return fixed
 
 
 def open_project_db(root, env=None, rebuild=False):
     """Opens (creating if absent) this project's own database. A store from an earlier layout
-    version is left untouched and refused with `LayoutMismatch` unless `rebuild` is set, in
-    which case it is dropped and recreated fresh -- the caller (`import_project`'s own
+    version is left untouched and refused with `LayoutMismatch` unless `rebuild` is set.
+
+    `rebuild=True` drops and recreates every project table fresh -- regardless of whether the
+    store's own layout version already matches this one (task B2: "`--rebuild` on a
+    current-layout store only ignores the catalog cursors; `message_exists` skips every stored
+    message, so nothing is re-derived" -- the design contract says plainly "A rebuild re-derives
+    every record", not only a layout migration's own). The caller (`import_project`'s own
     `rebuild=True` path) then re-derives every record from the client files again, and
-    `apply_preserved_reconciliation` restores the `state`/`reconciled_to` this function could
-    still read from the old shape before dropping it (design contract section 3, "A rebuild
-    re-derives every record and keeps the states"; task item 4)."""
+    `apply_preserved_reconciliation` restores the `state`/`reconciled_to` `_read_reconciliation_
+    states` could still read before dropping the old tables (design contract section 3, "A
+    rebuild re-derives every record and keeps the states"; task item 4)."""
     path = paths.project_db_path(root, env)
     conn = _busy_connect(path)
     if _table_exists(conn, 'messages'):
         version = conn.execute('PRAGMA user_version').fetchone()[0]
-        if version != LAYOUT_VERSION:
-            if not rebuild:
-                conn.close()
-                raise LayoutMismatch(
-                    f"store layout at {path} predates this version; run `recall import --rebuild`")
+        mismatch = version != LAYOUT_VERSION
+        if mismatch and not rebuild:
+            conn.close()
+            raise LayoutMismatch(
+                f"store layout at {path} predates this version; run `recall import --rebuild`")
+        if rebuild:
             preserved = _read_reconciliation_states(conn)
             for name in _PROJECT_TABLES:
                 conn.execute(f'DROP TABLE IF EXISTS {name}')
@@ -160,10 +212,13 @@ def open_project_db(root, env=None, rebuild=False):
             conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')
             if preserved:
                 conn.execute(
-                    'CREATE TABLE _layout_migration_preserved(reference TEXT PRIMARY KEY, state TEXT, reconciled_to TEXT)')
-                conn.executemany('INSERT INTO _layout_migration_preserved VALUES(?,?,?)',
-                                 [(reference, state, reconciled_to)
-                                  for reference, (state, reconciled_to) in preserved.items()])
+                    'CREATE TABLE _layout_migration_preserved(client TEXT, session_id TEXT, msg_id TEXT, '
+                    'reference TEXT, state TEXT, reconciled_to TEXT, origin TEXT, origin_rule TEXT, '
+                    'PRIMARY KEY(client, session_id, msg_id))')
+                conn.executemany('INSERT INTO _layout_migration_preserved VALUES(?,?,?,?,?,?,?,?)',
+                                 [(client, session_id, msg_id, reference, state, reconciled_to, origin, origin_rule)
+                                  for (client, session_id, msg_id), (reference, state, reconciled_to, origin, origin_rule)
+                                  in preserved.items()])
             paths.ensure_private_file_mode(path)
             return conn
     conn.executescript(PROJECT_SCHEMA)

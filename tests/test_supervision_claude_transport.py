@@ -596,5 +596,83 @@ class ClaudeObservationTests(unittest.TestCase):
         self.assertEqual(self.client.send(thread, str(uuid.uuid4()), 'A wake reaches a supervisor whose shell still runs')['status'], 'uncertain')
 
 
+def _load_main_transport():
+    """`claude/supervision/transport.py` as it reads on `main`, before this milestone moved its
+    `_scan`/`close_turn`/`_message` helpers into the new, shared `shared/session_scan.py` --
+    loaded as its own standalone module (never imported into this process's `sys.modules` under
+    the real name) purely to call its own, still-inlined `_scan` for a byte-for-byte comparison
+    (task B1)."""
+    root = Path(__file__).resolve().parents[1]
+    source = subprocess.run(['git', '-C', str(root), 'show', 'main:claude/supervision/transport.py'],
+                            capture_output=True, text=True, check=True).stdout
+    tmp = tempfile.NamedTemporaryFile(suffix='_claude_transport_main.py', delete=False)
+    try:
+        tmp.write(source.encode())
+        tmp.close()
+        spec = importlib.util.spec_from_file_location('claude_transport_main', tmp.name)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        os.unlink(tmp.name)
+
+
+class SupervisionScannerUnchangedTests(unittest.TestCase):
+    """Task B1: the plan says "supervision behaviour does not change" through the move of
+    `_scan`/`close_turn`/`_message` into the shared `shared/session_scan.py`. A bare custom
+    command/skill invocation and one typed with arguments are the two record shapes memory's
+    own needs (`session_scan.command_as_typed`) newly act on; supervision's own call
+    (`NativeTransport._scan`, `scan.scan_claude_session(path, state, light=light)`, no `memory=`
+    argument) must still see exactly what `main`'s own, still-inlined `_scan` saw on the very
+    same fixture file: the bare command kept as a message (never dropped), the with-args one
+    kept as its own raw envelope text (never rewritten to "what was typed"), and no extra key
+    anywhere in the turn or the persisted cursor.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'session.jsonl'
+        bare_envelope = '<command-message>av</command-message>\n<command-name>/av</command-name>'
+        args_envelope = ('<command-message>probe</command-message>\n<command-name>/probe</command-name>\n'
+                         '<command-args>alpha beta</command-args>')
+        records = [
+            {'type': 'user', 'uuid': 'u1', 'sessionId': 'fx-b1', 'timestamp': stamp(1000),
+             'message': {'role': 'user', 'content': bare_envelope}, 'origin': {'kind': 'human'},
+             'promptSource': 'typed', 'turnOrigin': 'human', 'turnPosition': {'promptIndex': 0, 'turnIndex': 0}},
+            {'type': 'assistant', 'uuid': 'a1', 'sessionId': 'fx-b1', 'timestamp': stamp(1005),
+             'message': {'role': 'assistant', 'model': 'fx-model', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': 'bare command handled'}]}},
+            {'type': 'user', 'uuid': 'u2', 'sessionId': 'fx-b1', 'timestamp': stamp(1010),
+             'message': {'role': 'user', 'content': args_envelope}, 'origin': {'kind': 'human'},
+             'promptSource': 'typed', 'turnOrigin': 'human', 'turnPosition': {'promptIndex': 1, 'turnIndex': 1}},
+            {'type': 'assistant', 'uuid': 'a2', 'sessionId': 'fx-b1', 'timestamp': stamp(1015),
+             'message': {'role': 'assistant', 'model': 'fx-model', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': 'probe handled'}]}},
+        ]
+        with open(self.path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+
+    def test_branch_scan_matches_main_scan_on_a_bare_and_an_args_command(self):
+        main_module = _load_main_transport()
+        main_state, main_ended, main_messages = main_module.NativeTransport._scan(
+            main_module.NativeTransport.__new__(main_module.NativeTransport), self.path, None)
+        branch_state, branch_ended, branch_messages = transport.NativeTransport._scan(
+            transport.NativeTransport.__new__(transport.NativeTransport), self.path, None)
+        self.assertEqual(len(main_messages), 2, 'main must see both the bare and the args command as messages')
+        self.assertEqual(branch_messages, main_messages)
+        self.assertEqual(branch_ended, main_ended)
+        self.assertEqual(branch_state, main_state)
+        # The bare command's own envelope text, verbatim, is still a message -- the memory-only
+        # drop/rewrite (session_scan.command_as_typed) never reaches supervision's own call.
+        self.assertIn('<command-name>/av</command-name>', branch_messages[0]['text'])
+        self.assertIn('<command-name>/probe</command-name>', branch_messages[1]['text'])
+        self.assertNotIn('final_answer', branch_ended[0] if branch_ended else {})
+        self.assertNotIn('cwd', branch_state)
+        self.assertNotIn('_findings', branch_state)
+        self.assertNotIn('_incomplete', branch_state)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -92,16 +92,37 @@ with that same normalized text, never from processing order or from which
 of the file-backed and history-only paths happened to store it, so the same
 message gets the same reference whether its session file exists, has been
 deleted on the same store, or is read fresh into a store that never saw it
-at all.
+at all. `import --rebuild` keeps this guarantee even where the client's own
+prompt history can no longer reproduce the match that first established it
+— OpenCode's history holds at most 50 entries, so the one that matched a
+given message can since have rotated away entirely: a rebuild still
+restores that message's own `operator` origin and its exact previous
+reference from what this store itself had recorded before, falling back to
+it only where a fresh re-derive could not classify the message as
+`operator` at all; a fresh re-derive that still can is trusted fully,
+origin rule included, never held to a stale value from before.
 
 Codex's own rollout re-reads only what a growing file gained since the last
 import (a byte offset, not the whole file) once it has been read at least
-once; a compressed `.jsonl.zst` rollout, read at most once, is always read
-whole. A Claude Code or Codex file the operator cannot read, a line that
-fails to parse (other than a live file's still-growing last line), and a
-record of a type this import does not recognise at all are each a finding
-`recall status` shows, and the rest of that file, and every other file,
-still import.
+once; a compressed `.jsonl.zst` rollout has no such byte offset to resume
+from (nothing lets a decompression seek into the middle of its own output),
+so it is decompressed whole on every call, but a call bounded by a hook's own
+budget still makes real progress: it remembers how many of the decompressed
+rollout's own records it has already turned into a message or a turn, and a
+later call walks straight past that many again — no `json.loads`, no object
+built from any of them — before parsing anything new. The actual bottleneck
+behind a slow first import, found by measuring where the time really went
+rather than assumed, was neither reading nor parsing at all: a Codex
+`exec`/`custom_tool_call`/`function_call` item's own command text used to be
+read out of its `input` string by a regular expression whose capturing group
+was a textbook catastrophic-backtracking shape, and one real record (5,440
+characters, no adversarial intent — just many quote characters inside it)
+cost it 26 of a real 28-second read on this machine; a linear scan replaces
+it, with no backtracking risk at all regardless of input shape. A Claude Code
+or Codex file the operator cannot read, a line that fails to parse (other
+than a live file's still-growing last line), and a record of a type this
+import does not recognise at all are each a finding `recall status` shows,
+and the rest of that file, and every other file, still import.
 
 OpenCode keeps every session in one shared database rather than one file
 each; the importer opens that one database once for its whole run — not once
@@ -151,10 +172,10 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 | `recall session [ID]` | One session's operator messages in order, with no query; the most recent session when ID is omitted. |
 | `recall show REF` | One message with its turn, by a reference a search result gave. |
 | `recall open` | This project's open operator messages — not yet reflected in a document. |
-| `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable. Refuses a reference that is not an operator message of this project. |
-| `recall status` | Store path and size, counts by client/origin/state, time of the last import, findings, after-compaction deliveries by client, each client's registration state, and each client's own retention of session files (read from the client's settings, never changed). |
-| `recall import [--rebuild]` | Brings the store up to date; first use creates it. The first, untimed run against a whole machine's history reports progress on standard error, one line per client it has anything to do for and one every 200 newly scanned files; a client with nothing new to scan stays silent, and no other command (a hook, the bounded top-up every reading command runs, or the startup text) ever prints this. The project database carries its own layout version; a store from an earlier one is refused — on every command, with one line naming this form — unless this is that form with `--rebuild`, which instead drops and re-derives every record from the client files again, keeping the reconciliation state (`reconciled`/`nothing-durable`/their destination) of every reference it could still read from the old layout. |
-| `recall forget` | Removes this project's store, after confirmation (`--yes`): the project database and the store root's own catalog rows for it (the per-file cursor/status cache and the prompt-history dedup keys), so a later `recall import` starts genuinely from scratch, the same as a first import, rather than finding every client file still marked seen and importing nothing into the now-empty database. |
+| `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable; needs exactly one of `--to`/`--nothing`. Refuses a reference that is not an operator message of this project, and changes nothing at all when it does, even among the other references of the same call. |
+| `recall status` | Store path and size, counts by client/origin/state, time of the last import, findings, after-compaction deliveries by client, each client's registration state, each client's own retention of session files (read from the client's settings, never changed), and the hook log's own failure count with its most recent lines (`store_root/hook.log`, where every hook failure goes). |
+| `recall import [--rebuild]` | Brings the store up to date; first use creates it. The first, untimed run against a whole machine's history reports progress on standard error, one line per client it has anything to do for and one every 200 newly scanned files; a client with nothing new to scan stays silent, and no other command (a hook, the bounded top-up every reading command runs, or the startup text) ever prints this. `--rebuild` drops and re-derives every record from the client files again, whatever the store's own layout version — a store from an earlier one is otherwise refused, on every command, with one line naming this form — keeping the reconciliation state (`reconciled`/`nothing-durable`/their destination), and (where a fresh re-derive cannot reclassify a message as `operator` at all) the origin and reference, of every message that already had one before. |
+| `recall forget` | Removes this project's store, after confirmation (`--yes`): the project database (with any `-wal`/`-shm`/`-journal` beside it) and the store root's own catalog rows for it (the per-file cursor/status cache and the prompt-history dedup keys), so a later `recall import` starts genuinely from scratch, the same as a first import, rather than finding every client file still marked seen and importing nothing into the now-empty database. |
 | `recall on [CLIENT...]` / `recall off [CLIENT...]` | Activation, described above. |
 
 `--project PATH` names another project; `--all-projects` widens a search
@@ -179,7 +200,14 @@ registered. A hook creates a project's store at its first event only when
 the repository already carries the harness profile (`docs/.doc-profile`);
 elsewhere — and for every reading command or the startup text when no store
 exists yet — the store is created only by a `recall import` run there by
-hand, never implicitly.
+hand, never implicitly. OpenCode has no hook of its own: the plugin's own
+`recall import --client opencode ...` and `recall slice after-compaction
+--client opencode ...` calls are its only entry points, so this same gate
+applies to them, never only to the Claude/Codex hook entry's own `recall
+hook` form. Claude's and Codex's own self-import through the second form (a
+mid-turn automatic compaction's own message, not yet through any turn-end
+import) keeps running regardless of the profile, since their own hook entry
+already applied this gate at that session's first turn.
 
 ## Origin
 
@@ -251,6 +279,32 @@ one). `recall accounting` puts a bare command or shell-mode history entry in
 its own class, separate from a real, unsent draft or a genuine matching
 failure.
 
+A *built-in* client command typed with arguments — a model switch, a
+rename, a goal and its text — is the operator's own message too, in a
+file-backed session exactly as in a history-only one, even though Claude
+Code writes it to the session file in no form at all: not as a typed
+record, not as an envelope, nothing. Where the client's own prompt-history
+entry still holds it and the session file has none, that entry becomes the
+message, with the same stable reference a file-backed import would have
+given it, and no duplicate on a later import whether the file is later
+discovered to hold something else for that same text or not. A bare
+built-in command and shell-mode input stay out, exactly as they already do.
+Codex's own prompt history is written by its TUI only and holds no record
+of a built-in command at all (neither typed nor as an envelope), so this
+recovery has nothing to find there.
+
+An injected record the client itself flags as meta (`isMeta`) and gives no
+origin at all — an instruction/environment dump, a skill body, a task
+notification, any record the client marks this way without also marking who
+it is from — is not a message of any origin and is not stored at all, on
+any client; it is absent from the store, never present under `client` or
+any other origin. By design, a prompt-history entry never becomes a message
+in any of these shapes either, file-backed or history-only alike: a bare
+command or shell-mode input (above); a draft the client's own UI cleared
+before it reached a session file (Codex only — its history keeps one, the
+other two clients' do not); and an image or paste placeholder with no
+reusable text of its own.
+
 ## Automatic uses
 
 `doc-check.py --startup --json` gains a `memory` member when the feature is
@@ -268,9 +322,14 @@ fields and stated in the text itself, never silently lost. `doc-start`
 reports it like any other startup fact and names `recall` for a full
 search, another session or another project. A missing feature or store
 (never created just to answer this) adds nothing; a slow or failing
-`recall` adds an advisory and never fails the mechanical gate. A doc-harness
-installation without the feature behaves exactly as it did before this
-milestone.
+`recall` adds an advisory and never fails the mechanical gate — this
+includes a store from an earlier layout version, which `recall slice
+startup` refuses (exit 1, one stderr line) exactly like every other reading
+command, rather than answering a plain `null`: a `null` reads identically
+to "no store exists for this repository" and would leave that refusal
+reported nowhere at all, since `doc-check.py` only ever turns a *nonzero
+exit* into the `memory` advisory. A doc-harness installation without the
+feature behaves exactly as it did before this milestone.
 
 After a compaction, the session is given its own operator messages back,
 verbatim, with its latest checkpoint when one exists, bounded to a hard
@@ -327,6 +386,16 @@ equivalent.
 - Codex's prompt history is written by its TUI only; `codex exec` and a raw
   app-server client contribute no typed-prompt evidence beyond the rollout
   itself, so their user messages are `unknown` rather than `operator`.
+- Claude Code's own headless (`promptSource: "sdk"`) prompt carries no
+  `origin` key at all and Claude's prompt history never has an entry for it
+  either, so it is `unknown`, by the same complete-history rule any other
+  unmatched message of this client gets — never dropped from the store
+  outright the way it once was, and never treated as inter-agent/kit text
+  for lacking a client-marked origin of its own. Codex's `exec` prompt and
+  OpenCode's `run` prompt carry no comparable gap: both readers already
+  build a message from every user record regardless of any origin mark, so
+  each already reaches the same `unknown` result through its own client's
+  rule above, with nothing to recover.
 - OpenCode's prompt history is small, time-free and session-free by
   construction (at most 50 entries); its origin rule falls back to session
   start time for anything the history and the plugin's own submission record

@@ -80,6 +80,29 @@ def settings_path(runtime: str) -> Path:
     raise ValueError(runtime)
 
 
+# Claude Code's documented default when its own `cleanupPeriodDays` setting is unset (design
+# contract/docs/memory.md, "deleted after 30 days by default").
+CLAUDE_DEFAULT_CLEANUP_DAYS = 30
+
+
+def retention(runtime: str) -> dict[str, object]:
+    """This client's own retention of session files, read from its settings and never changed
+    (task B6: a plan deliverable `recall status` must report -- "each client's own retention of
+    session files"). Claude Code is the only one of the three with a real setting to read
+    (`cleanupPeriodDays` in `settings.json`); Codex only ever compresses an old rollout, and
+    OpenCode has no deletion observed at all, so both simply report that nothing is deleted."""
+    if runtime != "claude":
+        return {"deletes_sessions": False}
+    days, used_default = CLAUDE_DEFAULT_CLEANUP_DAYS, True
+    try:
+        value = read_json(settings_path("claude")).get("cleanupPeriodDays")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            days, used_default = value, False
+    except (OSError, ValueError):
+        pass
+    return {"deletes_sessions": True, "cleanup_period_days": days, "default": used_default}
+
+
 def hook_for(event: str, runtime: str) -> dict[str, object]:
     hook: dict[str, object] = {"type": "command", "command": command(event, runtime)}
     # Claude Code gives a SessionEnd hook about 1.4s (probe,
@@ -232,7 +255,13 @@ def any_registered() -> bool:
 
 
 def write_flag(dry_run: bool) -> None:
-    if dry_run:
+    """Writes the activation time only when the flag is absent (task B3): a staged activation
+    (Claude Code and OpenCode now, Codex days later) must keep the FIRST client's own activation
+    time, never move it forward on a later `recall on` for another client -- the importer marks
+    a message `open` only when it is newer than this time, so rewriting it on every `recall on`
+    would turn every message imported in between, and every message of a client not yet
+    imported through a hook, into `imported` rather than `open`."""
+    if dry_run or flag_path().exists():
         return
     flag_path().parent.mkdir(parents=True, exist_ok=True)
     flag_path().write_text(
@@ -252,13 +281,15 @@ def state() -> dict[str, object]:
 
     Shape:
         {"claude": {"installed": bool, "registered_events": [...],
-                     "expected_events": [...], "enabled": bool, "todo": [...]},
+                     "expected_events": [...], "enabled": bool, "todo": [...],
+                     "retention": {...}},
          "codex": {same shape},
-         "opencode": {"installed": bool, "enabled": bool, "todo": [...]},
+         "opencode": {"installed": bool, "enabled": bool, "todo": [...], "retention": {...}},
          "activation_flag": <ISO time string> or None}
 
     `recall status` (owned by the core command) renders this; this function
-    only establishes the facts, and never changes a client setting.
+    only establishes the facts, and never changes a client setting. `retention`
+    (task B6, a plan deliverable) is read from each client's own settings.
     """
     result: dict[str, object] = {}
     for runtime in ("claude", "codex"):
@@ -276,11 +307,13 @@ def state() -> dict[str, object]:
             "expected_events": sorted(expected),
             "enabled": present == expected,
             "todo": todo,
+            "retention": retention(runtime),
         }
     result["opencode"] = {
         "installed": installed("opencode"),
         "enabled": opencode_enabled(),
         "todo": [],
+        "retention": retention("opencode"),
     }
     result["activation_flag"] = (
         flag_path().read_text(encoding="utf-8").strip() if flag_path().exists() else None

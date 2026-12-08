@@ -449,5 +449,121 @@ class CodexUnreadableAndUnfamiliarTests(unittest.TestCase):
         self.assertEqual(result.findings, [])
 
 
+class CodexExecCommandExtractionTests(unittest.TestCase):
+    """Task item 1's own real-data finding: `_commands_in`'s old `EXEC_CMD` regex,
+    `cmd\\s*:\\s*(["'])((?:\\\\.|(?!\\1).)*)\\1`, is a textbook catastrophic-backtracking shape
+    (a backreference-guarded negative lookahead competing with an escaped-pair branch at every
+    position); one real, non-adversarial `exec` call's `input` (5,440 characters, many quote
+    characters, no deliberate attack) cost it 26.2 of a real 28.6-second unbounded read on this
+    machine. `_quoted_value_at`'s linear scan replaces it with the same semantics and no
+    backtracking at all."""
+
+    def test_extracts_the_quoted_command_exactly_as_the_old_regex_did(self):
+        payload = {'name': 'exec', 'input': 'tools.exec_command({cmd:"echo hello world", timeout: 5})'}
+        self.assertEqual(codex_reader._commands_in(payload), ['echo hello world'])
+
+    def test_single_quoted_and_escaped_content_round_trips(self):
+        payload = {'name': 'exec', 'input': "tools.exec_command({cmd:'echo \\'quoted\\' text'})"}
+        self.assertEqual(codex_reader._commands_in(payload), ["echo 'quoted' text"])
+
+    def test_multiple_exec_calls_in_one_input_are_all_found(self):
+        payload = {'name': 'exec', 'input': 'tools.exec_command({cmd:"one"}); tools.exec_command({cmd:"two"})'}
+        self.assertEqual(codex_reader._commands_in(payload), ['one', 'two'])
+
+    def test_an_unterminated_quote_finds_nothing_never_raises(self):
+        payload = {'name': 'exec', 'input': 'tools.exec_command({cmd:"never closes'}
+        self.assertEqual(codex_reader._commands_in(payload), [])
+
+    def test_many_quote_characters_inside_the_command_stays_fast(self):
+        """The exact shape of the real record that cost the old regex 26.2 seconds: one `cmd:`
+        mention, then a single-quote-delimited value containing well over a hundred more single
+        quotes before its own closing one -- the old implementation's own worst case. Bounded at
+        2 seconds (orders of magnitude above what this actually takes, nowhere near the old
+        regex's real-world 26 seconds) so a regression trips this test rather than hanging the
+        whole suite."""
+        import time
+        inner = "it's a 'quoted' value with many 'embedded' quote 'characters' repeated " * 40
+        text = "tools.exec_command({cmd:'" + inner.replace("'", "\\'") + "'})"
+        start = time.monotonic()
+        result = codex_reader._commands_in({'name': 'exec', 'input': text})
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 2.0, f'took {elapsed:.3f}s: the catastrophic-backtracking regression is back')
+        self.assertEqual(len(result), 1)
+        self.assertIn("it's a 'quoted' value", result[0])
+
+
+class CodexCompressedRolloutResumptionTests(unittest.TestCase):
+    """Task item 1: a compressed `.jsonl.zst` rollout cannot be resumed by byte offset (no seek
+    table into compressed data), but it must still make real forward progress call after call
+    within a hook's one-second budget instead of re-decompressing and re-parsing from line 1
+    every time and never advancing (round 3's own N6 finding: "stuck at 229 of 1,692
+    messages"). `zst_line_index` is what lets a later call skip straight past everything an
+    earlier one already turned into a `Message`/`Turn`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.day_dir = base / 'codex-home/sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+        self.session_id = '01afixturezstbudget000000000000000a'
+        records = [_record('session_meta', {'id': self.session_id, 'session_id': self.session_id,
+                                            'cwd': '/repo', 'source': 'vscode', 'originator': 'codex-tui'},
+                           at='2026-01-01T00:00:00Z')]
+        for i in range(400):
+            records.append({'type': 'response_item', 'timestamp': f'2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z',
+                            'payload': {'type': 'message', 'role': 'user', 'id': f'zb-u{i}',
+                                        'content': [{'type': 'input_text', 'text': f'FXZB-MSG-{i:04d}'}],
+                                        'content_item_kinds': ['user.text']}})
+        raw_path = self.day_dir / f'rollout-2026-01-01T00-00-00-{self.session_id}.jsonl'
+        with open(raw_path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        subprocess.run(['zstd', '-q', '--rm', str(raw_path)], check=True)
+        self.path = Path(str(raw_path) + '.zst')
+
+    def test_an_already_expired_deadline_stops_short_then_a_third_call_finishes_it(self):
+        """Same two-step convention as the Claude reader's own
+        `HookBudgetOnALargeFirstReadTests.test_an_already_expired_deadline_stops_at_a_line_
+        boundary_and_resumes`: an already-expired deadline deterministically stops at the first
+        every-200-lines checkpoint (line 200 of 401) regardless of this machine's speed. What
+        that pins here, specific to a compressed rollout, is the THIRD call: with the deadline
+        already past again, the second call cannot get past the very same checkpoint either (its
+        own deadline check fires before it can even tell whether line 200 is one to skip or one
+        to parse) -- not a bug, the same fixed boundary a real, forward-looking `now + budget`
+        deadline does not hit, as the real-data numbers in the task's own report show. A plain,
+        unbounded third call is what actually finishes it, and must add every remaining message
+        with nothing lost or duplicated against the first call's own partial result.
+        """
+        import time
+        from memory.reader import session_file
+        entry = session_file(self.path, 'codex', self.session_id)
+        first = codex_reader.read_session(entry, None, deadline=time.monotonic() - 1)
+        self.assertTrue(first.incomplete)
+        self.assertGreater(len(first.messages), 0)
+        self.assertLess(len(first.messages), 400, 'an already-expired deadline must stop short of the whole file')
+        second = codex_reader.read_session(entry, first.cursor, deadline=time.monotonic() - 1)
+        self.assertTrue(second.incomplete)
+        self.assertEqual(second.cursor['zst_line_index'], first.cursor['zst_line_index'],
+                         'the same already-past deadline cannot get past the very same fixed checkpoint twice')
+        third = codex_reader.read_session(entry, second.cursor, deadline=None)
+        self.assertFalse(third.incomplete)
+        first_ids = {message.id for message in first.messages}
+        third_ids = {message.id for message in third.messages}
+        self.assertEqual(first_ids & third_ids, set(), 'nothing may be read twice across the calls')
+        self.assertEqual(len(first_ids) + len(third_ids), 400,
+                         'every user message must be accounted for exactly once across the two reads')
+
+    def test_a_fully_read_compressed_rollout_reports_complete_and_adds_nothing_twice(self):
+        from memory.reader import session_file
+        entry = session_file(self.path, 'codex', self.session_id)
+        first = codex_reader.read_session(entry, None, deadline=None)
+        self.assertFalse(first.incomplete)
+        self.assertEqual(len(first.messages), 400)
+        second = codex_reader.read_session(entry, first.cursor, deadline=None)
+        self.assertFalse(second.incomplete)
+        self.assertEqual(second.messages, [])
+
+
 if __name__ == '__main__':
     unittest.main()

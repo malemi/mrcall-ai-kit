@@ -51,3 +51,20 @@ def is_bare_command_or_shell(text):
         return False
     rest = stripped[1:].split(None, 1)
     return len(rest) < 2 or not rest[1].strip()
+
+
+def is_command_with_args(text):
+    """Whether `text` (a prompt-history entry's own typed text) is a `/`-prefixed command or
+    skill invocation typed *with* arguments -- the exact complement of `is_bare_command_or_shell`
+    for the `/` case, and never true for `!`-prefixed shell-mode input regardless of what
+    follows it (task item 2: "a bare command and shell input stay out, as now"). Used to find a
+    *built-in* client command (a model switch, a rename, a goal and its text) that a file-backed
+    session's own file carries no record of at all, under any shape -- its prompt-history entry
+    is then the only place it exists, exactly as for a session whose file is gone entirely."""
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if not stripped.startswith('/') or stripped.startswith('//'):
+        return False
+    rest = stripped[1:].split(None, 1)
+    return len(rest) >= 2 and bool(rest[1].strip())

@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 
@@ -103,6 +104,12 @@ def _ledger_known(client_ids):
     none, and rule 1's envelope/marker check already catches the kit's own text independent of
     this. The ledger file is opened only if it already exists, so a project whose maintainer has
     never used supervision gets no ledger file created as a side effect of `recall import`.
+
+    Opened through a plain read-only URI, never `ledger.Ledger(path)` (task B7): that
+    constructor opens read-write and runs its own schema-creation statements inside a `BEGIN
+    IMMEDIATE` write transaction -- a write lock taken on supervision's live ledger from inside
+    a hook's own budget, for a call that only ever needs one `SELECT`. docs/memory.md already
+    says "the ledger file is opened read-only"; this is what makes that true.
     """
     global _LEDGER_MODULE
     ids = sorted({value for value in client_ids if value})
@@ -116,15 +123,17 @@ def _ledger_known(client_ids):
     if not path.exists():
         return set()
     try:
-        account = _LEDGER_MODULE.Ledger(path)
-    except Exception:
+        conn = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=10)
+    except sqlite3.Error:
         return set()
     try:
-        return account.known(ids)
-    except Exception:
+        placeholders = ','.join('?' * len(ids))
+        rows = conn.execute(f'SELECT client_id FROM messages WHERE client_id IN ({placeholders})', ids).fetchall()
+        return {row[0] for row in rows}
+    except sqlite3.Error:
         return set()
     finally:
-        account.close()
+        conn.close()
 
 
 def _activation_time():
@@ -311,6 +320,18 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
         kind = finding.get('kind') if isinstance(finding, dict) else finding.kind
         store.record_finding(catalog, client, entry.path, kind, detail, time.time())
     if belongs:
+        # One transaction for this whole session's increment -- messages, their search rows,
+        # turns (and the search row a final answer earns), compactions, the incomplete marker
+        # (task B2): under the connection's own autocommit mode (`isolation_level=None`,
+        # store._busy_connect), each bare `execute` used to commit on its own, so a hook killed
+        # between a message's own insert and its search-table row (Claude Code's SessionEnd
+        # kills at a 1s timeout; first imports are known to overrun) left that message
+        # permanently unsearchable -- `message_exists` already sees it as stored on every later
+        # import and never retries the row that would have filled in the missing search entry.
+        # A `BEGIN` here (and the `COMMIT` at the end of this block) makes the whole increment
+        # atomic: a kill anywhere inside it leaves nothing of this session's own call written at
+        # all, exactly as if that call had not run, and the next one redoes it from scratch.
+        project_db.execute('BEGIN')
         turn_ids = {turn.id for turn in turns}
         messages = result.messages if own_belongs else [message for message in result.messages if message.turn_id in turn_ids]
         ats = [message.at for message in messages if message.at is not None]
@@ -324,7 +345,17 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
         complete_history = (getattr(reader, 'COMPLETE_HISTORY', False)
                             or (client == 'opencode' and front_end != 'tui'))
         activated = paths.is_active()
-        started_after = activated and (first_at or 0) >= _activation_time()
+        # Rule 5's own "started after activation" is about the SESSION, not about this one call's
+        # own increment (non-blocking finding of the milestone review): on an incremental read,
+        # `first_at` above is only the earliest timestamp THIS batch happens to carry, which for
+        # a session already imported across several earlier calls is not its true first message
+        # at all. `sessions.first_at` already accumulates the genuine minimum across every call
+        # (`store.upsert_session`'s own `MIN(...)`); read it back, right after writing it, rather
+        # than reusing the batch-local variable.
+        session_row = project_db.execute(
+            'SELECT first_at FROM sessions WHERE client=? AND session_id=?', (client, session_id)).fetchone()
+        session_first_at = session_row['first_at'] if session_row and session_row['first_at'] is not None else first_at
+        started_after = activated and (session_first_at or 0) >= _activation_time()
         ledger_ids = [message.client_id for message in messages if getattr(message, 'client_id', None)]
         known_ids = _ledger_known(ledger_ids)
         # OpenCode's prompt history is text-only (no session, no time): a textual match against
@@ -423,6 +454,22 @@ def _history_only_sessions(reader, client, project_db, catalog, root, history_by
     handful of working directories, took 5.6s unmemoized — the startup budget's whole point).
     `deadline`, a `time.monotonic()` value, additionally bounds the loop itself for whatever
     distinct-project variety a cache cannot absorb.
+
+    A session whose file still exists (`session_id in discovered_ids`) is not skipped outright
+    any more (task item 2): a *built-in* client command typed with arguments -- a model switch,
+    a rename, a goal and its text -- is an operator message of that session by the origin rule
+    just as a typed prompt is, but the client writes no record of it to the session file at all,
+    of any shape (verified: no origin, no record of any kind near that timestamp). Its own
+    prompt-history entry is then the only source, exactly as for a history-only session, so the
+    same recovery runs here too -- narrowed to `match.is_command_with_args` candidates only,
+    since an ordinary typed prompt of a file-backed session already has its own file message
+    (found by the main per-message loop above) and a *custom* command/skill invocation typed
+    with arguments is stored there too, as what was typed (`session_scan.command_as_typed`), so
+    it already matched that file message there under this very same stable reference; the
+    dedup check below (shared with the history-only case) is what keeps either from ever being
+    inserted a second time here. A bare command/skill invocation and shell-mode input stay out
+    of a file-backed session exactly as they already did (design contract item 5): never a
+    candidate in the first place.
     """
     if not hasattr(reader, 'history_project'):
         return {'messages_added': 0, 'sessions_added': 0}
@@ -438,25 +485,39 @@ def _history_only_sessions(reader, client, project_db, catalog, root, history_by
     for session_id, pairs in history_by_session.items():
         if deadline is not None and time.monotonic() > deadline:
             break
-        if session_id in discovered_ids:
-            continue
+        file_backed = session_id in discovered_ids
         ordered = sorted(pairs, key=lambda pair: pair[0].at if pair[0].at is not None else 0)
-        project = None
-        for entry, _occurrence in ordered:
-            project = cached_project(entry)
-            if project:
-                break
-        if project != str(root):
-            continue
-        session_existed = store.session_exists(project_db, client, session_id)
-        if not session_existed:
-            first_at = next((entry.at for entry, _occ in ordered if entry.at is not None), None)
-            last_at = next((entry.at for entry, _occ in reversed(ordered) if entry.at is not None), None)
-            store.upsert_session(project_db, client, session_id, None, None, None, first_at, last_at)
-            added_sessions += 1
+        if file_backed:
+            # The file already covers everything but a built-in command with arguments (see the
+            # docstring above): narrow the candidates instead of walking `ordered` in full, so an
+            # ordinary typed prompt — already stored from the file, under this very reference —
+            # is never even considered for a second, "hist-"-numbered insertion here.
+            candidates = [pair for pair in ordered if match.is_command_with_args(pair[0].text)]
+            if not candidates:
+                continue
+        else:
+            project = None
+            for entry, _occurrence in ordered:
+                project = cached_project(entry)
+                if project:
+                    break
+            if project != str(root):
+                continue
+            candidates = ordered
+            session_existed = store.session_exists(project_db, client, session_id)
+            if not session_existed:
+                first_at = next((entry.at for entry, _occ in ordered if entry.at is not None), None)
+                last_at = next((entry.at for entry, _occ in reversed(ordered) if entry.at is not None), None)
+                store.upsert_session(project_db, client, session_id, None, None, None, first_at, last_at)
+                added_sessions += 1
         activated = paths.is_active()
-        for index, (entry, occurrence) in enumerate(ordered):
-            msg_id = 'hist-' + str(index)
+        # A file-backed session's own recovered entries get a distinct `hist-cmd-N` msg_id
+        # namespace (never plain `hist-N`, the history-only numbering) purely so the two
+        # schemes can never collide if this ever ran over the very same `pairs` twice; `N` is
+        # this filtered list's own fixed position, stable across reimports like `ordered`'s.
+        prefix = 'hist-cmd-' if file_backed else 'hist-'
+        for index, (entry, occurrence) in enumerate(candidates):
+            msg_id = prefix + str(index)
             if store.message_exists(project_db, client, session_id, msg_id):
                 continue
             # A bare command/skill invocation (no arguments) or shell-mode input is never a
@@ -476,14 +537,19 @@ def _history_only_sessions(reader, client, project_db, catalog, root, history_by
             # already distinguishes "already stored under this entry" from "a different entry
             # with the same text, not yet stored" (gap A; "nothing is stored twice when both
             # sources exist", and stable references for a repeated prompt or a paste with the
-            # same surrounding text).
+            # same surrounding text). The same check is exactly what keeps a *file-backed*
+            # session's own built-in command from ever being inserted twice here: when its text
+            # happens to already be a real file message's own (a custom command stored "as
+            # typed" equals its own history text), that message's own insert already claimed
+            # this same reference earlier in this run (task item 2).
             key = _history_key(entry, occurrence)
             reference = _reference(client, session_id, key)
             if project_db.execute('SELECT 1 FROM messages WHERE reference=?', (reference,)).fetchone():
                 continue
             state = 'imported' if not activated or (entry.at or 0) < _activation_time() else 'open'
+            rule = 'history-only-session' if not file_backed else 'built-in-command-history-only'
             if _insert_operator_message(project_db, client, session_id, msg_id, None, entry.at, entry.text,
-                                        'history-only-session', key, state, entry.incomplete):
+                                        rule, key, state, entry.incomplete):
                 added_messages += 1
         project_db.commit()
     return {'messages_added': added_messages, 'sessions_added': added_sessions}

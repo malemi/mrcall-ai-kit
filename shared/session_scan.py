@@ -47,12 +47,20 @@ def text_of(content):
     return ''
 
 
-def close_turn(turn, status):
+def close_turn(turn, status, memory=False):
+    """`memory=False` (supervision's own, pre-existing shape -- never changed by this
+    milestone) returns exactly the four keys `main`'s own `_close` always has: `id`, `status`,
+    `started_at`, `completed_at`. `memory=True` (`shared/memory/claude_reader.py` only) adds
+    `final_answer`/`files`/`commands`, which this module started collecting only for memory's
+    own needs (task B1: "keep ... the extra cursor fields out of what supervision receives")."""
     evidence = turn.get('evidence')
-    return {'id': turn['id'], 'status': evidence[0] if evidence else status, 'started_at': turn.get('started_at'),
-            'completed_at': evidence[1] if evidence and evidence[1] is not None else turn.get('last_at'),
-            'final_answer': turn.get('final_answer'),
-            'files': turn.get('files', []), 'commands': turn.get('commands', [])}
+    closed = {'id': turn['id'], 'status': evidence[0] if evidence else status, 'started_at': turn.get('started_at'),
+              'completed_at': evidence[1] if evidence and evidence[1] is not None else turn.get('last_at')}
+    if memory:
+        closed['final_answer'] = turn.get('final_answer')
+        closed['files'] = turn.get('files', [])
+        closed['commands'] = turn.get('commands', [])
+    return closed
 
 
 FILE_TOOLS = ('Edit', 'Write', 'NotebookEdit', 'MultiEdit')
@@ -161,23 +169,36 @@ def command_as_typed(text):
     return (f'{name} {args}' if args else name), bool(args)
 
 
-def _message(ident, turn, origin, at, text):
-    """A message a session received. Only what a human typed is not inter-agent."""
+def _message(ident, turn, origin, at, text, memory=False):
+    """A message a session received. Only what a human typed is not inter-agent.
+
+    `memory=False` (supervision's own, unchanged shape) returns exactly the six keys `main`'s
+    own `_message` always had. `memory=True` adds `origin_kind`/`prompt_source` (task B1: kept
+    out of what supervision receives; claude_reader.py fills `prompt_source` itself after this
+    call, exactly as before)."""
     if origin.get('kind') == 'peer':
         # The client wraps a peer message in its own words; the registry keeps what the sender wrote.
         body = origin.get('body')
         start = text.find('<cross-session-message')
         text = body if isinstance(body, str) and body.strip() else text[start:] if start > 0 else text
-    return {'id': ident, 'turn_id': turn['id'] if turn else None,
-            'client_id': origin.get('msg_id') if origin.get('kind') == 'peer' and isinstance(origin.get('msg_id'), str) else None,
-            'at': at, 'text': text, 'inter_agent': origin.get('kind') != 'human',
-            'origin_kind': origin.get('kind'), 'prompt_source': None}
+    message = {'id': ident, 'turn_id': turn['id'] if turn else None,
+               'client_id': origin.get('msg_id') if origin.get('kind') == 'peer' and isinstance(origin.get('msg_id'), str) else None,
+               'at': at, 'text': text, 'inter_agent': origin.get('kind') != 'human'}
+    if memory:
+        message['origin_kind'] = origin.get('kind')
+        message['prompt_source'] = None
+    return message
 
 
-def claude_fresh_state(path):
-    return {'path': str(path), 'inode': None, 'offset': 0, 'usage': dict.fromkeys(USAGE, 0) | {'at': None},
-            'recent': {}, 'turn': None, 'queue': [], 'dequeued': 0, 'created_at': None, 'clock': None,
-            'cwd': None, 'entrypoint': None, 'model': None, 'compactions': []}
+def claude_fresh_state(path, memory=False):
+    """`memory=False` (supervision's own, unchanged shape) is exactly `main`'s own ten-key
+    fresh state. `memory=True` adds `cwd`/`entrypoint`/`model`/`compactions`, new state this
+    module started carrying only for memory's own needs (task B1)."""
+    state = {'path': str(path), 'inode': None, 'offset': 0, 'usage': dict.fromkeys(USAGE, 0) | {'at': None},
+             'recent': {}, 'turn': None, 'queue': [], 'dequeued': 0, 'created_at': None, 'clock': None}
+    if memory:
+        state.update(cwd=None, entrypoint=None, model=None, compactions=[])
+    return state
 
 
 # Every top-level `"type"` this scanner acts on, plus every one actually observed on this
@@ -194,7 +215,7 @@ _KNOWN_RECORD_TYPES = (
 )
 
 
-def scan_claude_session(path, state, light=False, deadline=None):
+def scan_claude_session(path, state, light=False, deadline=None, memory=False):
     """Read what one Claude Code session file gained since `state`.
 
     Returns the new state, the turns that ended and the user messages found, plus (in
@@ -211,6 +232,16 @@ def scan_claude_session(path, state, light=False, deadline=None):
     batch it read into memory) and `state['_incomplete']` set, so the next call -- a later hook
     firing, or a plain `recall import` -- picks up precisely where this one left off rather than
     reprocessing or skipping anything.
+
+    `memory`, default `False`, is a parameter supervision's own call (`claude/supervision/
+    transport.py`) never sets (task B1: "The plan says supervision behaviour does not change").
+    `False` reproduces, line for line, what `main`'s own (pre-shared-module) `_scan` always
+    returned: a command envelope is stored verbatim, never rewritten to what was typed and never
+    dropped for being bare; a closed turn carries no `final_answer`/`files`/`commands`; `state`
+    carries no `cwd`/`entrypoint`/`model`/`compactions`/`_findings`/`_incomplete`, and an
+    unparsable line or an unfamiliar record type is silently skipped exactly as it always was,
+    never a finding. `True` (`shared/memory/claude_reader.py` only) is everything this module
+    gained for memory's own needs across this milestone.
     """
     info = os.stat(path)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
@@ -220,7 +251,7 @@ def scan_claude_session(path, state, light=False, deadline=None):
     if grown:
         state = json.loads(json.dumps(state))
     else:
-        state = claude_fresh_state(path)
+        state = claude_fresh_state(path, memory=memory)
         state['inode'] = info.st_ino
     try:
         with open(path, 'rb') as stream:
@@ -245,7 +276,9 @@ def scan_claude_session(path, state, light=False, deadline=None):
         try:
             item = json.loads(line)
         except ValueError:
-            if index != last_index:
+            # Task B1: an unparsable line is a finding only for memory (`main`'s own `_scan`
+            # always just skipped it silently, with no concept of a "finding" at all).
+            if memory and index != last_index:
                 # Not the last line read this call, so not a live file's in-progress write: a
                 # genuine corruption, never skipped silently.
                 findings.append({'kind': 'unparsable-line', 'detail': f'line {index + 1}'})
@@ -255,9 +288,9 @@ def scan_claude_session(path, state, light=False, deadline=None):
         at = stamp(item.get('timestamp'))
         if at is not None and state['created_at'] is None:
             state['created_at'] = at
-        if state.get('cwd') is None and isinstance(item.get('cwd'), str):
+        if memory and state.get('cwd') is None and isinstance(item.get('cwd'), str):
             state['cwd'] = item['cwd']
-        if state.get('entrypoint') is None and isinstance(item.get('entrypoint'), str):
+        if memory and state.get('entrypoint') is None and isinstance(item.get('entrypoint'), str):
             state['entrypoint'] = item['entrypoint']
         kind = item.get('type')
         # A queued message is recorded when it is read and carries the time it was queued: the file's own clock says when it was read.
@@ -271,11 +304,30 @@ def scan_claude_session(path, state, light=False, deadline=None):
         turn = state['turn']
         if kind == 'user':
             origin = item.get('origin') if isinstance(item.get('origin'), dict) else {}
+            # A headless (`sdk`) prompt carries no `origin` key at all -- real evidence (task
+            # B5): `promptSource: "sdk"`, `turnOrigin: "sdk"`, `entrypoint: "sdk-cli"`, no
+            # `origin`. `main`'s own `_scan` never saw this shape as a message either (the gate
+            # just below required `origin.get('kind')`), so its own turn started at the
+            # assistant record instead -- a real, verified gap (task B5), fixed for memory only:
+            # a synthetic `{'kind': 'human'}` lets it through the same gate and turn-building
+            # logic below as any other message, while `prompt_source` staying `"sdk"` (never
+            # `"typed"`/`"queued"`) keeps `claude_reader.py` from marking it `typed`; Claude's
+            # own prompt history never has an entry for it (the client writes none for a
+            # headless run), so the origin rule resolves it to `unknown` on its own (rule 4:
+            # "a complete-history client's own unmatched message is unknown") -- this never
+            # reaches supervision (gated by `memory`, see B1; supervision's own turn-tracking
+            # keeps reading this exact shape as "no message here" exactly as `main` always did).
+            headless = memory and not origin.get('kind') and item.get('promptSource') == 'sdk'
+            if headless:
+                origin = {'kind': 'human'}
             text = text_of((item.get('message') if isinstance(item.get('message'), dict) else {}).get('content'))
             # The human-typed envelope of a custom slash command or skill invocation ("isMeta" is
             # its separate expansion, never this record): read back as what was actually typed,
-            # never the raw `<command-name>`/`<command-args>` tags (task item 5).
-            command = None if item.get('isMeta') else command_as_typed(text)
+            # never the raw `<command-name>`/`<command-args>` tags (task item 5). Memory-only
+            # (task B1): `main`'s own `_scan` never rewrote or dropped any command record, and
+            # supervision's own triggers (a bare `/av` reactivating a blocked task, say) must
+            # keep seeing the envelope exactly as the client wrote it.
+            command = None if not memory or item.get('isMeta') else command_as_typed(text)
             if command is not None:
                 text = command[0]
             if origin.get('kind') and not item.get('toolUseResult'):
@@ -285,7 +337,7 @@ def scan_claude_session(path, state, light=False, deadline=None):
                 starts = (turn is None or index is None or index != turn.get('index')) if item.get('turnOrigin') else (turn is None or bool(turn.get('evidence')))
                 if starts:
                     if turn is not None:
-                        ended.append(close_turn(turn, 'completed'))
+                        ended.append(close_turn(turn, 'completed', memory=memory))
                     turn = state['turn'] = {'id': item.get('uuid'), 'index': index, 'started_at': at, 'last_at': at, 'evidence': None}
                 sent = origin.get('msg_id') if origin.get('kind') == 'peer' else None
                 if state.get('dequeued'):
@@ -294,13 +346,17 @@ def scan_claude_session(path, state, light=False, deadline=None):
                     state['dequeued'] = 0
                 elif sent:
                     _unqueue(state['queue'], event=sent)
-                message = _message(item.get('uuid'), turn, origin, at, text)
-                message['prompt_source'] = item.get('promptSource')
-                message['is_meta'] = bool(item.get('isMeta'))
-                message['is_command_with_args'] = bool(command and command[1])
+                message = _message(item.get('uuid'), turn, origin, at, text, memory=memory)
+                if memory:
+                    message['prompt_source'] = item.get('promptSource')
+                    message['is_meta'] = bool(item.get('isMeta'))
+                    message['is_command_with_args'] = bool(command and command[1])
                 # A *bare* command/skill invocation (no arguments) is never stored as a message
                 # at all (task item 5: "a bare command and shell-mode input are not messages");
                 # `recall accounting` is where it is counted, from the prompt history alone.
+                # Memory-only, like the rewrite above: `command` is always `None` when `not
+                # memory`, so this condition is always False there and every record is kept,
+                # exactly as `main` always did.
                 if not (command is not None and not command[1]):
                     messages.append(message)
             elif turn is not None:
@@ -315,20 +371,25 @@ def scan_claude_session(path, state, light=False, deadline=None):
             message = item.get('message') if isinstance(item.get('message'), dict) else {}
             reason = message.get('stop_reason')
             turn['evidence'] = ['completed', at] if reason in ('end_turn', 'stop_sequence') else None
-            text = text_of(message.get('content'))
-            if text.strip():
-                turn['final_answer'] = text
-            model = message.get('model')
-            if isinstance(model, str) and model:
-                state['model'] = model
-            for block in tool_calls(message.get('content')):
-                if block[0] == 'file':
-                    turn.setdefault('files', []).append(block[1])
-                elif block[0] == 'command':
-                    turn.setdefault('commands', []).append(block[1])
+            # Final answer/model/files/commands are memory-only (task B1): `main`'s own `_scan`
+            # never read `message.get('content')` here at all beyond the stop-reason check above.
+            if memory:
+                text = text_of(message.get('content'))
+                if text.strip():
+                    turn['final_answer'] = text
+                model = message.get('model')
+                if isinstance(model, str) and model:
+                    state['model'] = model
+                for block in tool_calls(message.get('content')):
+                    if block[0] == 'file':
+                        turn.setdefault('files', []).append(block[1])
+                    elif block[0] == 'command':
+                        turn.setdefault('commands', []).append(block[1])
         elif kind == 'system' and item.get('subtype') == 'turn_duration' and turn is not None:
             turn['evidence'] = ['completed', at]
-        elif kind == 'system' and item.get('subtype') == 'compact_boundary':
+        elif memory and kind == 'system' and item.get('subtype') == 'compact_boundary':
+            # Memory-only (task B1): compaction tracking is new state `main`'s own `_scan`
+            # never carried, and so never belongs in supervision's own persisted cursor.
             meta = item.get('compactMetadata') if isinstance(item.get('compactMetadata'), dict) else {}
             state.setdefault('compactions', []).append({
                 'at': at, 'trigger': meta.get('trigger'), 'pre_tokens': meta.get('preTokens'), 'post_tokens': meta.get('postTokens')})
@@ -343,8 +404,10 @@ def scan_claude_session(path, state, light=False, deadline=None):
                     _unqueue(state['queue'], event=origin['msg_id'])
                 queued_at = stamp(attachment.get('timestamp')) or at
                 message = _message(attachment.get('source_uuid') or item.get('uuid'), turn, origin,
-                                   max(filter(None, (queued_at, read_at)), default=None), text_of(attachment.get('prompt')))
-                message['prompt_source'] = 'queued'
+                                   max(filter(None, (queued_at, read_at)), default=None), text_of(attachment.get('prompt')),
+                                   memory=memory)
+                if memory:
+                    message['prompt_source'] = 'queued'
                 messages.append(message)
         elif kind == 'queue-operation':
             content = item.get('content')
@@ -361,15 +424,22 @@ def scan_claude_session(path, state, light=False, deadline=None):
                 _unqueue(state['queue'], _digest(content), event, _queued_kind(content))
             elif item.get('operation') in ('popAll', 'clear'):
                 state['queue'], state['dequeued'] = [], 0
-        elif kind not in _KNOWN_RECORD_TYPES:
+        elif memory and kind not in _KNOWN_RECORD_TYPES:
+            # Memory-only (task B1): an unfamiliar top-level type is a finding only for memory;
+            # `main`'s own `_scan` had no such concept and simply ignored anything it did not
+            # otherwise act on.
             findings.append({'kind': 'unfamiliar-record-type', 'detail': f'type {kind}'})
     # Overwritten, never accumulated: only this call's own new findings, since this call only
     # ever looks at lines it has not seen before (an earlier call's findings are already a
     # catalog row by the time `claude_reader.read_session` reports them; see store.record_finding's
     # own de-duplication for why re-reporting an old one, if it ever happened, would be harmless).
-    state['_findings'] = findings
+    # Both keys are memory-only (task B1): `main`'s own `_scan` returned a state dict with
+    # neither, and supervision's own call never sets a `deadline` that could make `incomplete`
+    # true anyway -- the key itself, not just its value, must stay out of what it receives.
+    if memory:
+        state['_findings'] = findings
+        state['_incomplete'] = incomplete
     state['offset'] = consumed
-    state['_incomplete'] = incomplete
     return state, ended, messages
 
 

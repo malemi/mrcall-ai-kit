@@ -116,7 +116,7 @@ class ImporterFixtureTests(unittest.TestCase):
              'message': {'role': 'user', 'content': '<mrcall-kit-memory kind="checkpoint-request">\nreport your hand-off\n</mrcall-kit-memory>'}},
             # (class: headless/sdk prompt -> unknown)
             {'type': 'user', 'uuid': 'sdk-1', 'sessionId': 'fixture-session-0001', 'timestamp': '2026-01-01T00:04:00Z',
-             'cwd': cwd, 'entrypoint': 'sdk-cli', 'origin': {'kind': 'human'}, 'promptSource': 'sdk',
+             'cwd': cwd, 'entrypoint': 'sdk-cli', 'promptSource': 'sdk',  # real shape: no 'origin' key at all
              'turnOrigin': True, 'turnPosition': {'turnIndex': 3},
              'message': {'role': 'user', 'content': 'FIXTURE-HEADLESS-PROMPT-ZZ'}},
         ]
@@ -375,6 +375,53 @@ class HistoryOnlySessionTests(unittest.TestCase):
         conn.close()
         self.assertEqual([row['msg_id'] for row in rows], ['fading-msg-1'])
 
+    def test_builtin_command_with_args_missing_from_an_existing_file_is_recovered(self):
+        """Task item 2: a built-in client command typed with arguments (a model switch here) is
+        an operator message "in both kinds of session, built-in client commands included" --
+        even one whose own session file exists, when the client wrote that command to no record
+        of the file at all (the client's own, documented behaviour: a typed prompt gets a
+        record, a built-in command does not). A bare command/shell-mode entry of the very same
+        session still stays out, exactly as it already did for a history-only one."""
+        session_path = self.claude_home / 'projects/-fixture-four/withcmd-0001.jsonl'
+        session_path.parent.mkdir(parents=True)
+        cwd = str(self.repo)
+        with open(session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'withcmd-msg-1', 'sessionId': 'withcmd-0001',
+                'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd, 'entrypoint': 'cli',
+                'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FIXTURE-WITHCMD-ONE please remember'},
+            }) + '\n')
+        self.write_history([
+            {'sessionId': 'withcmd-0001', 'project': cwd, 'display': 'FIXTURE-WITHCMD-ONE please remember',
+             'timestamp': 1700000000000},
+            # Never written to the session file at all -- the gap this item fixes.
+            {'sessionId': 'withcmd-0001', 'project': cwd, 'display': '/model FIXTURE-WITHCMD-opus',
+             'timestamp': 1700000010000},
+            # Bare and shell-mode input of the very same session still never become a message.
+            {'sessionId': 'withcmd-0001', 'project': cwd, 'display': '/compact', 'timestamp': 1700000020000},
+            {'sessionId': 'withcmd-0001', 'project': cwd, 'display': '!ls -la', 'timestamp': 1700000030000},
+        ])
+        stats = importer.import_project(self.repo, env=self.env, clients=['claude'])
+        self.assertEqual(stats['claude']['messages_added'], 2)
+        conn = store.open_project_db(self.repo, self.env)
+        rows = {row['text']: dict(row) for row in conn.execute(
+            "SELECT * FROM messages WHERE client='claude' AND session_id='withcmd-0001'")}
+        self.assertEqual(set(rows), {'FIXTURE-WITHCMD-ONE please remember', '/model FIXTURE-WITHCMD-opus'})
+        recovered = rows['/model FIXTURE-WITHCMD-opus']
+        self.assertEqual(recovered['origin'], 'operator')
+        self.assertEqual(recovered['origin_rule'], 'built-in-command-history-only')
+        self.assertIsNotNone(recovered['reference'])
+        conn.close()
+
+        # Re-importing with nothing new creates no duplicate rows.
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        count = conn.execute(
+            "SELECT count(*) AS n FROM messages WHERE client='claude' AND session_id='withcmd-0001'").fetchone()['n']
+        conn.close()
+        self.assertEqual(count, 2)
+
 
 class ScopeTests(unittest.TestCase):
     """Gap I: `--all-projects`, and project scope across two repositories, a linked worktree and
@@ -546,6 +593,31 @@ class LedgerConsultationTests(unittest.TestCase):
         row = conn.execute("SELECT origin FROM messages WHERE msg_id='peer-unknown-1'").fetchone()
         conn.close()
         self.assertEqual(row['origin'], 'inter-agent')
+
+    def test_ledger_consultation_never_writes_to_the_ledger_file(self):
+        """Task B7: `importer._ledger_known` must open supervision's ledger read-only --
+        `ledger.Ledger(path)` opens read-write and runs its own schema-creation statements
+        inside a `BEGIN IMMEDIATE` write transaction, a write lock on a live ledger taken from
+        inside a hook's own budget, for a call that only ever needs one `SELECT`."""
+        cwd = str(self.repo)
+        self.record_known_in_ledger('evt-fixture-nowrite-1', 'fixture-session-0002')
+        before_mtime = self.ledger_path.stat().st_mtime_ns
+        before_size = self.ledger_path.stat().st_size
+        self.write_session([
+            {'type': 'user', 'uuid': 'peer-nowrite-1', 'sessionId': 'fixture-session-0002', 'timestamp': '2026-01-01T00:00:00Z',
+             'cwd': cwd, 'origin': {'kind': 'peer', 'msg_id': 'evt-fixture-nowrite-1', 'body': 'FIXTURE-SUPERVISOR-NOWRITE'},
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': '<cross-session-message from-name="x">FIXTURE-SUPERVISOR-NOWRITE</cross-session-message>'}},
+        ])
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        self.assertEqual(self.ledger_path.stat().st_mtime_ns, before_mtime, 'the ledger file itself must stay untouched')
+        self.assertEqual(self.ledger_path.stat().st_size, before_size)
+        self.assertFalse(Path(str(self.ledger_path) + '-wal').exists(), 'a read-only open never leaves a WAL file')
+        self.assertFalse(Path(str(self.ledger_path) + '-journal').exists())
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute("SELECT origin FROM messages WHERE msg_id='peer-nowrite-1'").fetchone()
+        conn.close()
+        self.assertEqual(row['origin'], 'kit')
 
 
 class RepeatedPromptAndPasteReferenceTests(unittest.TestCase):
@@ -891,6 +963,21 @@ class HookEntryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '')
 
+    def test_hook_log_and_store_root_are_owner_only_whatever_the_callers_umask_is(self):
+        """Non-blocking finding of the milestone review: the `hook` subcommand returns before
+        `recall_main`'s own `os.umask(0o077)` ever runs, so `_hook_log`'s bare `mkdir`/`open`
+        used to create the store root and `hook.log` under whatever mode a permissive caller
+        umask left -- 0775/0664 observed."""
+        result = subprocess.run(
+            [sys.executable, str(CLI), 'hook'], cwd=str(self.repo), input=json.dumps({'session_id': 'sid'}),
+            text=True, capture_output=True, env=self.env, preexec_fn=lambda: os.umask(0o022))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        store_root = Path(self.env['MRCALL_KIT_MEMORY_HOME'])
+        hook_log = store_root / 'hook.log'
+        self.assertTrue(hook_log.exists())
+        self.assertEqual(oct(store_root.stat().st_mode & 0o777), oct(0o700))
+        self.assertEqual(oct(hook_log.stat().st_mode & 0o777), oct(0o600))
+
     def test_hook_entry_exits_0_on_an_unreadable_stdin_payload(self):
         result = subprocess.run([sys.executable, str(CLI), 'hook', 'Stop', '--client', 'claude'],
                                 cwd=str(self.repo), input='not json at all {{{', text=True,
@@ -923,6 +1010,35 @@ class HookEntryTests(unittest.TestCase):
                                 text=True, capture_output=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(paths.project_db_path(self.repo, env, ensure=False).exists())
+
+    def test_opencode_plugin_import_creates_no_store_outside_a_harness_repository(self):
+        """Task B4: `recall import --client opencode --session ID`, the exact form the OpenCode
+        plugin calls at turn end, lacked the harness-profile/existing-store gate the Claude/Codex
+        hook entry already has -- it created a store in any Git repository at all."""
+        result = subprocess.run([sys.executable, str(CLI), '--project', str(self.repo), 'import',
+                                 '--client', 'opencode', '--session', 'sid-oc'],
+                                cwd=str(self.repo), capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(Path(self.env['MRCALL_KIT_MEMORY_HOME']).exists(),
+                         'docs/.doc-profile is absent and no store existed yet: the plugin import must create none')
+
+    def test_opencode_plugin_after_compaction_slice_creates_no_store_outside_a_harness_repository(self):
+        result = subprocess.run([sys.executable, str(CLI), '--project', str(self.repo), 'slice',
+                                 'after-compaction', '--client', 'opencode', '--session', 'sid-oc'],
+                                cwd=str(self.repo), capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '\n')
+        self.assertFalse(Path(self.env['MRCALL_KIT_MEMORY_HOME']).exists(),
+                         'docs/.doc-profile is absent and no store existed yet: the plugin slice call must create none')
+
+    def test_opencode_plugin_import_still_creates_a_store_when_the_repository_carries_the_profile(self):
+        (self.repo / 'docs').mkdir()
+        (self.repo / 'docs' / '.doc-profile').write_text('leaf\n')
+        result = subprocess.run([sys.executable, str(CLI), '--project', str(self.repo), 'import',
+                                 '--client', 'opencode', '--session', 'sid-oc'],
+                                cwd=str(self.repo), capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(paths.project_db_path(self.repo, self.env, ensure=False).exists())
 
 
 class ActivationTimeTests(unittest.TestCase):
@@ -973,6 +1089,23 @@ class ActivationTimeTests(unittest.TestCase):
         conn.close()
         self.assertEqual(row['state'], 'open')
 
+    def test_a_second_write_flag_call_keeps_the_first_activation_time(self):
+        """Task B3: a staged activation (Claude Code and OpenCode now, Codex `recall on` days
+        later) depends on the flag keeping its FIRST client's own time -- `recall on` used to
+        rewrite `memory.on` to "now" on every call, which would turn every message imported in
+        the gap between the two calls, and every not-yet-imported message of any client, into
+        `imported` rather than `open`."""
+        register.write_flag(dry_run=False)
+        first_text = (self.base / 'kit' / 'memory.on').read_text()
+        time.sleep(0.05)
+        register.write_flag(dry_run=False)
+        second_text = (self.base / 'kit' / 'memory.on').read_text()
+        self.assertEqual(first_text, second_text, 'a later recall on must not move the activation time forward')
+
+    def test_write_flag_is_a_no_op_under_dry_run_even_when_absent(self):
+        register.write_flag(dry_run=True)
+        self.assertFalse((self.base / 'kit' / 'memory.on').exists())
+
 
 class SearchOutputTests(unittest.TestCase):
     """D6: a search hit prints a citable `op-` reference (not a locator) and a readable time
@@ -1002,6 +1135,68 @@ class SearchOutputTests(unittest.TestCase):
         self.assertIn('op-', result.stdout)
         self.assertIn('2026-01-02', result.stdout)
         self.assertNotIn('locator', result.stdout)
+
+
+class RecallStatusDeliverableTests(unittest.TestCase):
+    """Task B6: `recall status` is a plan M2 deliverable and must report each client's own
+    retention of session files (read from its settings, never changed), the time of the last
+    import, and the hook log (failure count and the most recent ones) -- before this fix none
+    of the three appeared in its JSON at all, so a hook failing on every turn was invisible.
+
+    `register.settings_path("claude")` reads `$HOME/.claude/settings.json` -- not
+    `CLAUDE_CONFIG_DIR`, which only relocates where session/history files are read from -- so
+    `HOME` itself is overridden here to a private fixture directory, never this machine's own
+    real settings file, for a deterministic result regardless of what the operator has set.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxstatus').mkdir(parents=True)
+        self.fake_home = base / 'fake-home'
+        (self.fake_home / '.claude').mkdir(parents=True)
+        self.kit_home = base / 'kit'
+        self.kit_home.mkdir()
+        self.env = dict(os.environ, HOME=str(self.fake_home), CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'),
+                        MRCALL_KIT_HOME=str(self.kit_home))
+        with open(self.claude_home / 'projects/-fxstatus/sstatus.jsonl', 'w') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'u1', 'sessionId': 'sstatus', 'timestamp': '2026-01-01T00:00:00Z',
+                                     'cwd': str(self.repo), 'entrypoint': 'cli', 'origin': {'kind': 'human'},
+                                     'promptSource': 'typed', 'message': {'role': 'user', 'content': 'FXSTATUS hello'}}) + '\n')
+
+    def test_status_reports_retention_last_import_and_hook_log(self):
+        store_root = Path(self.env['MRCALL_KIT_MEMORY_HOME'])
+        store_root.mkdir(parents=True)
+        (store_root / 'hook.log').write_text('claude Stop boom-1\nclaude Stop boom-2\n')
+        result = subprocess.run([sys.executable, str(CLI), '--project', str(self.repo), '--json', 'status'],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        claude_retention = payload['activation']['claude']['retention']
+        self.assertTrue(claude_retention['deletes_sessions'])
+        self.assertEqual(claude_retention['cleanup_period_days'], 30)
+        self.assertTrue(claude_retention['default'])
+        self.assertFalse(payload['activation']['codex']['retention']['deletes_sessions'])
+        self.assertFalse(payload['activation']['opencode']['retention']['deletes_sessions'])
+        self.assertIsNotNone(payload['last_import_at'])
+        self.assertEqual(payload['hook_log']['failure_count'], 2)
+        self.assertEqual(payload['hook_log']['recent'], ['claude Stop boom-1', 'claude Stop boom-2'])
+
+    def test_retention_reads_a_configured_cleanup_period_not_the_default(self):
+        (self.fake_home / '.claude' / 'settings.json').write_text(json.dumps({'cleanupPeriodDays': 7}))
+        result = subprocess.run([sys.executable, str(CLI), '--project', str(self.repo), '--json', 'status'],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        retention = json.loads(result.stdout)['activation']['claude']['retention']
+        self.assertEqual(retention['cleanup_period_days'], 7)
+        self.assertFalse(retention['default'])
 
 
 class HistoryOnlyProjectResolutionCacheTests(unittest.TestCase):
@@ -1116,6 +1311,106 @@ class OpenCodeRunPromptOriginTests(unittest.TestCase):
         row = conn.execute("SELECT origin FROM messages WHERE client='opencode' AND msg_id='m1'").fetchone()
         conn.close()
         self.assertEqual(row['origin'], 'unknown')
+
+    def test_rebuild_after_the_live_history_rotates_the_entry_away_keeps_origin_and_reference(self):
+        """Non-blocking finding of the milestone review: OpenCode's own prompt history keeps at
+        most 50 entries. A message matched to one of them (hence `operator`, with a stable,
+        history-derived reference) must keep BOTH across a `--rebuild` run after the client's
+        own history has since rotated that entry away -- re-deriving from the client files alone
+        at that point, with no durable record of the entry left anywhere, would otherwise
+        reclassify the message as `unknown` and lose its reference outright. No activation flag
+        is written at all, so rule 5's post-activation fallback cannot coincidentally relabel it
+        `operator` again under a different reference and mask the regression this pins.
+        """
+        import sqlite3
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_memory_opencode_reader import SCHEMA  # noqa: E402 (the fixture's own real-shaped schema)
+        db_path = self.data_home / 'opencode' / 'opencode.db'
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript(SCHEMA)
+        conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    ('tui1', 'p', None, str(self.repo), 't', '2.0.32', 'build', None, 1000, 2000, 1500))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m1', 'tui1', 'user', 0, 1000, json.dumps({'text': 'FXROTATE-KEEP important text'})))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m2', 'tui1', 'assistant', 1, 1100, json.dumps({'content': [{'type': 'text', 'text': 'ok'}]})))
+        conn.commit()
+        conn.close()
+        history_path = self.state_home / 'opencode' / 'prompt-history.jsonl'
+        history_path.write_text(json.dumps({'text': 'FXROTATE-KEEP important text'}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['opencode'])
+        conn = store.open_project_db(self.repo, self.env)
+        before = conn.execute(
+            "SELECT origin, origin_rule, reference FROM messages WHERE client='opencode' AND msg_id='m1'").fetchone()
+        conn.close()
+        self.assertEqual(before['origin'], 'operator')
+        self.assertIsNotNone(before['reference'])
+
+        # The live history rotates: 50 newer, unrelated entries crowd the matched one out.
+        with open(history_path, 'w') as handle:
+            for index in range(50):
+                handle.write(json.dumps({'text': f'FXROTATE-UNRELATED-{index:02d}'}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['opencode'], rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        after = conn.execute(
+            "SELECT origin, origin_rule, reference FROM messages WHERE client='opencode' AND msg_id='m1'").fetchone()
+        search_row = conn.execute(
+            "SELECT origin, is_operator, reference FROM search WHERE locator=?", (f'opencode:tui1:msg:m1',)).fetchone()
+        conn.close()
+        self.assertEqual(after['origin'], 'operator')
+        self.assertEqual(after['reference'], before['reference'])
+        self.assertEqual(after['origin_rule'], before['origin_rule'])
+        self.assertEqual(search_row['origin'], 'operator')
+        self.assertEqual(search_row['is_operator'], 1)
+        self.assertEqual(search_row['reference'], before['reference'])
+
+    def test_started_after_activation_uses_the_sessions_true_first_message_not_the_batch(self):
+        """Non-blocking finding of the milestone review: OpenCode rule 5's "the session started
+        after activation" must mean the SESSION's own true first message, not whatever this one
+        incremental call's own batch happens to carry. A session already imported once, before
+        activation, whose SECOND message is only read in a later call (after activation) must
+        still be grandfathered in as `unknown` by that session's own, genuinely-earlier start --
+        never flipped to `operator` just because this read happened to land after activation."""
+        import sqlite3
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_memory_opencode_reader import SCHEMA  # noqa: E402
+        db_path = self.data_home / 'opencode' / 'opencode.db'
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript(SCHEMA)
+        conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    ('run2', 'p', None, str(self.repo), 't', '2.0.32', 'build', None, 1000, 1000, None))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m1', 'run2', 'user', 0, 1000, json.dumps({'text': 'FXSTARTED-FIRST before activation'})))
+        conn.commit()
+        conn.close()
+
+        kit_home = self.base / 'kit'
+        kit_home.mkdir()
+        previous_kit_home = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = str(kit_home)  # paths.is_active()/_activation_time() read the real environ
+        self.addCleanup(lambda: (os.environ.pop('MRCALL_KIT_HOME', None) if previous_kit_home is None
+                                 else os.environ.__setitem__('MRCALL_KIT_HOME', previous_kit_home)))
+        env = dict(self.env, MRCALL_KIT_HOME=str(kit_home))
+
+        # First call: imports the session's own first message, well before activation.
+        importer.import_project(self.repo, env=env, clients=['opencode'])
+
+        # Activation happens in between, at a time between the two messages.
+        (kit_home / 'memory.on').write_text('1050')
+
+        # The session's SECOND message is only read in this later, incremental call.
+        conn = sqlite3.connect(str(db_path))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m2', 'run2', 'user', 1, 1100, json.dumps({'text': 'FXSTARTED-SECOND after activation'})))
+        conn.commit()
+        conn.close()
+        importer.import_project(self.repo, env=env, clients=['opencode'])
+
+        conn = store.open_project_db(self.repo, env)
+        row = conn.execute("SELECT origin FROM messages WHERE client='opencode' AND msg_id='m2'").fetchone()
+        conn.close()
+        self.assertEqual(row['origin'], 'unknown',
+                         'the session started before activation, even though m2 itself was read after it')
 
 
 class BareOperatorQueryTests(unittest.TestCase):
@@ -1450,7 +1745,7 @@ class VerificationFourClosingSentencesTests(unittest.TestCase):
              'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
              'message': {'role': 'user', 'content': 'FXCLOSE-TYPED this matches the history'}},
             {'type': 'user', 'uuid': 'c2-other', 'sessionId': session_id, 'timestamp': '2026-01-01T00:01:00Z',
-             'cwd': cwd, 'entrypoint': 'sdk-cli', 'origin': {'kind': 'human'}, 'promptSource': 'sdk',
+             'cwd': cwd, 'entrypoint': 'sdk-cli', 'promptSource': 'sdk',  # real shape: no 'origin' key at all
              'message': {'role': 'user', 'content': 'FXCLOSE-OTHER a headless message in the same session'}},
         ])
         history_path = self.claude_home / 'history.jsonl'
@@ -1507,7 +1802,7 @@ class VerificationFourClosingSentencesTests(unittest.TestCase):
         session_id = 'sclose3'
         self._write_session(session_id, [
             {'type': 'user', 'uuid': 'c4-headless', 'sessionId': session_id, 'timestamp': '2026-06-01T00:00:00Z',
-             'cwd': cwd, 'entrypoint': 'sdk-cli', 'origin': {'kind': 'human'}, 'promptSource': 'sdk',
+             'cwd': cwd, 'entrypoint': 'sdk-cli', 'promptSource': 'sdk',  # real shape: no 'origin' key at all
              'message': {'role': 'user', 'content': 'FXCLOSE-HEADLESS-AFTER-ACTIVATION'}},
         ])
         importer.import_project(self.repo, env=env, clients=['claude'])
@@ -1582,6 +1877,36 @@ class ReconcileStateTests(unittest.TestCase):
         conn.close()
         self.assertEqual(row['state'], 'reconciled')
         self.assertEqual(row['reconciled_to'], 'docs/example.md')
+
+    def test_neither_flag_is_refused(self):
+        refs = self._write_two_operator_messages()
+        result = subprocess.run([sys.executable, str(CLI), 'reconcile', refs['r1']],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('exactly one', result.stderr)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute("SELECT state FROM messages WHERE reference=?", (refs['r1'],)).fetchone()
+        conn.close()
+        self.assertEqual(row['state'], 'imported', 'a refused call must change nothing at all')
+
+    def test_both_flags_together_are_refused(self):
+        refs = self._write_two_operator_messages()
+        result = subprocess.run([sys.executable, str(CLI), 'reconcile', refs['r1'], '--to', 'docs/x.md', '--nothing'],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('exactly one', result.stderr)
+
+    def test_a_refused_reference_in_a_multi_ref_call_changes_nothing(self):
+        refs = self._write_two_operator_messages()
+        result = subprocess.run([sys.executable, str(CLI), 'reconcile', refs['r1'], 'op-doesnotexist0', '--to', 'docs/y.md'],
+                                cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('not an operator message', result.stderr)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute("SELECT state, reconciled_to FROM messages WHERE reference=?", (refs['r1'],)).fetchone()
+        conn.close()
+        self.assertEqual(row['state'], 'imported', 'the valid reference before the refused one must stay untouched')
+        self.assertIsNone(row['reconciled_to'])
 
 
 class AccountingClassesTests(unittest.TestCase):
@@ -2074,6 +2399,22 @@ class ForgetThenImportTests(unittest.TestCase):
         second_digest = self._digest()
         self.assertEqual(first_digest, second_digest)
 
+    def test_forget_removes_the_databases_own_side_files_too(self):
+        """Non-blocking finding of the milestone review: `recall forget` deleted the database
+        but left a `-wal`/`-shm` (write-ahead mode, store.PROJECT_SCHEMA) or a `-journal` from an
+        interrupted write beside it."""
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        db_path = paths.project_db_path(self.repo, self.env, ensure=False)
+        side_files = [Path(str(db_path) + suffix) for suffix in ('-wal', '-shm', '-journal')]
+        for side_file in side_files:
+            side_file.write_text('leftover')
+        result = subprocess.run([sys.executable, str(CLI), 'forget', '--yes'],
+                               cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(db_path.exists())
+        for side_file in side_files:
+            self.assertFalse(side_file.exists(), f'{side_file} must be removed along with the database')
+
 
 class LayoutVersionMigrationTests(unittest.TestCase):
     """Task item 4: a store built under an earlier layout version is recognised and either
@@ -2119,12 +2460,35 @@ class LayoutVersionMigrationTests(unittest.TestCase):
     def test_plain_commands_refuse_with_one_line_never_a_database_error(self):
         importer.import_project(self.repo, env=self.env, clients=['claude'])
         self._downgrade_layout()
-        for args in (['import'], ['search', 'FXLAYOUT']):
+        # Every reading command first calls `_refresh` (a bounded top-up import) and then opens
+        # the very same project database itself to run its actual query; before task item 7's
+        # repair, a refused `_refresh` logged its own line and swallowed the exception, so the
+        # second, unguarded open raised the identical `LayoutMismatch` again and the top-level
+        # handler printed it a second time (round 3's own N4 finding: "reading commands print
+        # the refusal twice"). One stderr line, not two, for every one of these commands.
+        for args in (['import'], ['search', 'FXLAYOUT'], ['session'], ['open'], ['status']):
             result = subprocess.run([sys.executable, str(CLI), *args], cwd=str(self.repo),
                                    text=True, capture_output=True, env=self.env)
             self.assertEqual(result.returncode, 1, args)
             self.assertIn('recall import --rebuild', result.stderr)
             self.assertNotIn('Traceback', result.stderr)
+            self.assertEqual(len(result.stderr.strip().splitlines()), 1, (args, result.stderr))
+
+    def test_slice_startup_refuses_instead_of_a_silent_null(self):
+        """Task item 3: `recall slice startup` must never answer a plain `null` for a store it
+        could not even open -- that reads identically to "no store for this repository" and
+        `doc-check.py --startup` (DocCheckMemoryStartupTests) only turns a *nonzero exit* into
+        its `memory` advisory, so a swallowed-to-null refusal here would surface nowhere at all.
+        """
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        self._downgrade_layout()
+        result = subprocess.run([sys.executable, str(CLI), '--project', str(self.repo), '--json',
+                                 'slice', 'startup'], cwd=str(self.repo), text=True,
+                                capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('recall import --rebuild', result.stderr)
+        self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
 
     def test_rebuild_migrates_and_keeps_the_reconciliation_state(self):
         importer.import_project(self.repo, env=self.env, clients=['claude'])
@@ -2140,6 +2504,139 @@ class LayoutVersionMigrationTests(unittest.TestCase):
                                       text=True, capture_output=True, env=self.env)
         self.assertEqual(search_result.returncode, 0, search_result.stderr)
         self.assertIn('FXLAYOUT-ONE', search_result.stdout)
+
+
+class KilledImportLeavesNothingOrphanedTests(unittest.TestCase):
+    """Task B2: `store._busy_connect` opens the project database in autocommit mode
+    (`isolation_level=None`); without an explicit transaction around a session's own increment,
+    `insert_message`'s two separate writes (the `messages` row, then its own `search` row) each
+    committed on their own, so a process killed between the two left that message permanently
+    unsearchable -- a later import's own `message_exists` check already sees the row and never
+    retries it. `_import_entry` now wraps the whole increment in one `BEGIN`/`COMMIT`; this pins
+    it by making the SEARCH insert itself raise partway through a multi-message session and
+    checking that NONE of that session's rows survived, then that a clean re-import recovers
+    every one of them with nothing missing, duplicated, or permanently orphaned."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxkill').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxkill/skill.jsonl'
+        cwd = str(self.repo)
+        with open(self.session_path, 'w') as handle:
+            for index in range(5):
+                handle.write(json.dumps({
+                    'type': 'user', 'uuid': f'fk-{index}', 'sessionId': 'skill', 'timestamp': f'2026-01-01T00:0{index}:00Z',
+                    'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                    'message': {'role': 'user', 'content': f'FXKILL-{index:02d} message'}}) + '\n')
+
+    def test_a_failure_partway_through_leaves_nothing_of_the_session_written_at_all(self):
+        real_insert_message = store.insert_message
+        calls = {'n': 0}
+
+        def flaky_insert_message(*args, **kwargs):
+            calls['n'] += 1
+            if calls['n'] == 3:
+                raise RuntimeError('simulated kill partway through this session\'s own increment')
+            return real_insert_message(*args, **kwargs)
+
+        store.insert_message = flaky_insert_message
+        try:
+            with self.assertRaises(RuntimeError):
+                importer.import_project(self.repo, env=self.env, clients=['claude'])
+        finally:
+            store.insert_message = real_insert_message
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            message_count = conn.execute("SELECT count(*) FROM messages WHERE session_id='skill'").fetchone()[0]
+            search_count = conn.execute("SELECT count(*) FROM search WHERE session_id='skill'").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(message_count, 0, 'a failed increment must leave no partial message row behind')
+        self.assertEqual(search_count, 0, 'a failed increment must leave no orphaned search row behind')
+
+        # A clean re-import recovers every message, each with its own search row -- nothing
+        # left out, nothing inserted twice, by the catalog's own unchanged-file skip check
+        # mistaking the aborted attempt for a completed one.
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            message_count = conn.execute("SELECT count(*) FROM messages WHERE session_id='skill'").fetchone()[0]
+            search_count = conn.execute("SELECT count(*) FROM search WHERE session_id='skill'").fetchone()[0]
+            orphans = conn.execute(
+                "SELECT count(*) FROM messages m WHERE NOT EXISTS "
+                "(SELECT 1 FROM search s WHERE s.locator = 'claude:skill:msg:' || m.msg_id)").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(message_count, 5)
+        self.assertEqual(search_count, 5)
+        self.assertEqual(orphans, 0)
+
+
+class RebuildOnACurrentLayoutStoreTests(unittest.TestCase):
+    """Task B2: `recall import --rebuild` must re-derive every record, not only on a store from
+    an earlier layout version. Before this fix, `open_project_db` only dropped and recreated the
+    project tables when the store's own `PRAGMA user_version` did not already match
+    `LAYOUT_VERSION`; on an up-to-date store, `--rebuild` only bypassed the per-file catalog skip
+    (every file was read again), but `_import_entry`'s own `message_exists` check still found
+    every message already in the untouched table and silently skipped every single insert, so
+    nothing was actually re-derived at all -- the exact case this milestone's own origin-rule
+    repairs (the sixth commit) depend on `--rebuild` for."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxrebuild').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxrebuild/srebuild.jsonl'
+        cwd = str(self.repo)
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'rb-1', 'sessionId': 'srebuild', 'timestamp': '2026-01-01T00:00:00Z',
+                'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXREBUILD-ONE keep this reconciled'}}) + '\n')
+
+    def test_rebuild_on_an_up_to_date_store_still_re_derives_and_keeps_reconciliation(self):
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        reference = conn.execute("SELECT reference FROM messages WHERE msg_id='rb-1'").fetchone()[0]
+        conn.execute("UPDATE messages SET state='reconciled', reconciled_to='docs/y.md' WHERE reference=?",
+                    (reference,))
+        conn.commit()
+        conn.close()
+
+        # Corrupt the row in a way only a genuine re-derive (not a no-op skip) would repair:
+        # a wrong `origin_rule`, as if an earlier version of the origin rule had mis-classified it.
+        conn = store.open_project_db(self.repo, self.env)
+        conn.execute("UPDATE messages SET origin_rule='stale-rule-from-an-older-bug' WHERE reference=?",
+                    (reference,))
+        conn.commit()
+        conn.close()
+
+        stats = importer.import_project(self.repo, env=self.env, clients=['claude'], rebuild=True)
+        self.assertGreater(stats['claude']['messages_added'], 0, '--rebuild must actually re-derive, not skip')
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute(
+            "SELECT state, reconciled_to, origin_rule FROM messages WHERE reference=?", (reference,)).fetchone()
+        conn.close()
+        self.assertEqual((row['state'], row['reconciled_to']), ('reconciled', 'docs/y.md'))
+        self.assertNotEqual(row['origin_rule'], 'stale-rule-from-an-older-bug',
+                            '--rebuild must re-derive the origin rule, not keep the stale one from before')
 
 
 if __name__ == '__main__':
