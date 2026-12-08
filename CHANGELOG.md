@@ -8,6 +8,8 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+## v9.8.0 — 2026-12-08
+
 - Add the dormant `memory` feature: a private, per-machine record of every
   session a maintainer runs against a project in Claude Code, Codex and
   OpenCode, searched with one `recall` command across clients. `recall on`
