@@ -621,14 +621,16 @@ messages from Claude Code, 517 from Codex and 15 from OpenCode, none of them
 open. A headless Claude Code session in a
 disposable repository that carries the harness profile then ended in one turn
 under the registered hooks; its prompt was stored as `unknown` and the hook log
-held no failure. The OpenCode plugin is registered and has run only in isolated
-homes. No OpenCode session has run in the maintainer's own home since the
-plugin was registered, so the plugin has not run there. The next session needs the
-client's background service, and every start of that service since 2026-10-20
-has failed, the last on 2026-12-08: a service started on 2026-10-20 under a
-temporary home that held a kit installation still holds the client's default
-port
+held no failure. The OpenCode plugin is registered; with a real model's answer
+it has run only in isolated homes. In the maintainer's own home the OpenCode client could not start its
+background service from 2026-10-21 until 2026-12-08, when the operator stopped
+a service left running since 2026-10-20 that held the client's default port
 ([known issue](../known-issues-and-solutions.md#the-opencode-2-background-service-cannot-start-while-a-leftover-one-holds-its-port)).
+The service then started and loaded the plugin. A headless session in a
+disposable repository that carries the harness profile ended with a failed
+model call, on an expired key of the client's default provider; the plugin
+imported it at that end, with its prompt stored as `unknown`. No session with
+a model's answer has run in that home since the plugin was registered.
 
 ## Completed: the recall experiment
 

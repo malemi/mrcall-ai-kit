@@ -170,19 +170,20 @@ Configure another port with `opencode service set port <port>` and start the
 service again.
 ```
 
-On the maintainer's machine every start of that service since 2026-10-20 failed
-this way, the last on 2026-12-08.
+On the maintainer's machine every start of that service failed this way from
+2026-10-21 until the leftover one was stopped on 2026-12-08.
 
 **Root cause**: OpenCode 2 runs sessions and plugins in a background service,
 `opencode serve --service`, which the terminal client, `opencode run` and other
 commands start when they need it and which outlives them. Started under another home
 directory, it takes the same default port. On the maintainer's machine one was
 started on 2026-10-20 under a temporary home that held an installation of the
-kit; its parent is gone and it still listens on that port.
+kit, and it kept listening on that port after its parent was gone.
 
-**Solution**: none applied yet. On 2026-12-08 the leftover service was still
-running; `ss -ltnp` names the process that holds the port, and the client's
-message offers another port.
+**Solution**: stop the process that holds the port; `ss -ltnp` names it. On the
+maintainer's machine the service started at the next attempt once that process
+was stopped, on 2026-12-08. `opencode service stop` stops the service of the
+home it is run under.
 
 **Avoiding it**: the kit's native trials do not use the background service of
 a temporary home. They run `opencode run --standalone`, which hosts its own
