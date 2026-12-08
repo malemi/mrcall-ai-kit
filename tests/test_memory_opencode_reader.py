@@ -252,5 +252,21 @@ def main():
     print('All OpenCode memory reader checks passed.')
 
 
+def test_opencode_reader_checks():
+    """The checks above as one test of the suite; a failed check raises."""
+    main()
+
+
+def test_opencode_delivery_state_machine():
+    """The plugin's delivery logic has its own checks in JavaScript; run them where node exists."""
+    import shutil
+    import unittest
+    node = shutil.which('node')
+    if node is None:
+        raise unittest.SkipTest('node is not installed')
+    script = Path(__file__).resolve().with_name('test_memory_opencode_delivery.mjs')
+    subprocess.run([node, str(script)], check=True, timeout=120, stdout=subprocess.DEVNULL)
+
+
 if __name__ == '__main__':
     main()

@@ -22,7 +22,7 @@ reading command first imports what the client files gained" (design contract, se
 it at the next `recall` read — but it is why this test checks the attempt, not the stub's receipt,
 for that one case.
 
-Run: python3 tests/test_memory_opencode_native.py
+Run: python3 tests/memory_opencode_native.py
 """
 import base64
 import http.server
