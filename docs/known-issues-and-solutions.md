@@ -157,3 +157,34 @@ holds the same refusals of the scope guard and of `opencode-claude-hooks` from
 **Not covered**: neither kit plugin is ported, and the migration skill and
 `/migrate-check` still treat `opencode-claude-hooks` as what carries Claude
 Code hooks into OpenCode; see [`harness-backlog.md`](harness-backlog.md).
+
+## The OpenCode 2 background service cannot start while a leftover one holds its port
+
+**Symptom** (verified 2026-12-08, opencode 2.0.32): the client's background
+service does not start, `opencode service status` prints `stopped`, and
+`opencode service start` and the client's log give the reason:
+
+```
+Managed service port 49374 on 127.0.0.1 is already in use by another process.
+Configure another port with `opencode service set port <port>` and start the
+service again.
+```
+
+On the maintainer's machine every start of that service since 2026-10-20 failed
+this way, the last on 2026-12-08.
+
+**Root cause**: OpenCode 2 runs sessions and plugins in a background service,
+`opencode serve --service`, which the terminal client, `opencode run` and other
+commands start when they need it and which outlives them. Started under another home
+directory, it takes the same default port. On the maintainer's machine one was
+started on 2026-10-20 under a temporary home that held an installation of the
+kit; its parent is gone and it still listens on that port.
+
+**Solution**: none applied yet. On 2026-12-08 the leftover service was still
+running; `ss -ltnp` names the process that holds the port, and the client's
+message offers another port.
+
+**Avoiding it**: the kit's native trials do not use the background service of
+a temporary home. They run `opencode run --standalone`, which hosts its own
+server and leaves no process, or start `opencode serve` on a port of their own
+and end it, as `tests/memory_opencode_native.py` does.

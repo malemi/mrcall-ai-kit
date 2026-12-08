@@ -1,5 +1,5 @@
 ---
-doc_baseline_commit: a9e5862d087b7ea3d347c3e06d0d143d39bfe9c4
+doc_baseline_commit: 3066a512e97899d9b241fb7eb7f35aa018273c17
 doc_baseline_date: 2026-12-08
 ---
 
@@ -12,8 +12,8 @@ Scope: Volatile snapshot of current verified state, unresolved work, and immedia
 ## State now
 
 The session record and the `recall` command ([contract](memory.md)) are active on the
-maintainer's machine for Claude Code and OpenCode (`recall status` shows the store, the
-registrations and the hook log); Codex is installed, not activated. The
+maintainer's machine for Claude Code and registered for OpenCode (`recall status` shows the
+store, the registrations and the hook log); Codex is installed, not activated. The
 [memory plan](execution-plans/2026-12-06-session-recall.md) has completed M1 and M2 (inputs
 frozen, baseline sealed: `python3 -m unittest tests.test_session_recall_native_v2`), not M3
 to M7. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
@@ -68,10 +68,10 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
-- The kit's Codex memory hooks were last observed natively before their command was
-  corrected. M2's checks 1, 2 and 7 on Codex wait for the account's allowance (it resets
-  on 2026-12-11) and for an addendum review before `recall on codex`.
-- The OpenCode memory plugin is verified with a real model in isolated homes only.
+- The kit's Codex memory hooks were last observed natively before their command was corrected. M2's
+  checks 1, 2 and 7 on Codex wait for the account's allowance (reset 2026-12-11) and an addendum review before `recall on codex`.
+- The OpenCode memory plugin is verified with a real model in isolated homes only. On the maintainer's machine
+  that client's background service cannot start: a leftover one from 2026-10-20 holds its port (`known-issues-and-solutions.md`).
 - The memory measurement has no second arm, grader view or report; its answers are ungraded.
 - The controller repair is merged into `main` without a native trial
   conclusion; its [plan](execution-plans/2026-11-14-supervision-controller-repair.md)

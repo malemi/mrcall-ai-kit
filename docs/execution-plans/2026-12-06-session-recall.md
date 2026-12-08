@@ -622,7 +622,13 @@ open. A headless Claude Code session in a
 disposable repository that carries the harness profile then ended in one turn
 under the registered hooks; its prompt was stored as `unknown` and the hook log
 held no failure. The OpenCode plugin is registered and has run only in isolated
-homes.
+homes. No OpenCode session has run in the maintainer's own home since the
+plugin was registered, so the plugin has not run there. The next session needs the
+client's background service, and every start of that service since 2026-10-20
+has failed, the last on 2026-12-08: a service started on 2026-10-20 under a
+temporary home that held a kit installation still holds the client's default
+port
+([known issue](../known-issues-and-solutions.md#the-opencode-2-background-service-cannot-start-while-a-leftover-one-holds-its-port)).
 
 ## Completed: the recall experiment
 
