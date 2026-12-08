@@ -1,6 +1,6 @@
 ---
-doc_baseline_commit: ba4df65f4a9cd61bdfb62dfd4db1e760ad49c664
-doc_baseline_date: 2026-12-07
+doc_baseline_commit: 8d24e4a058bd147ac33798f7fd5daf9c007162a7
+doc_baseline_date: 2026-12-08
 ---
 
 # Active Context
@@ -11,13 +11,12 @@ Scope: Volatile snapshot of current verified state, unresolved work, and immedia
 
 ## State now
 
-Project-history search remains experimental. The [native recall benchmark](session-recall.md)
-scores 17/20 with and without search; the default workflow is unchanged. The
-[memory plan](execution-plans/2026-12-06-session-recall.md) has its measurement
-inputs frozen and its baseline arm sealed: 56 native sessions, 28 each on Claude
-Code 2.1.323 and Codex 0.174.0, run by `tests/session_recall_native.py` under its
-second protocol (`python3 -m unittest tests.test_session_recall_native_v2`). The
-record, the recall command and the plan's later milestones are not on `main`.
+The session record and the `recall` command ([contract](memory.md)) are active on the
+maintainer's machine for Claude Code and OpenCode (`recall status` shows the store, the
+registrations and the hook log); Codex is installed, not activated. The
+[memory plan](execution-plans/2026-12-06-session-recall.md) has completed M1 and M2 (inputs
+frozen, baseline sealed: `python3 -m unittest tests.test_session_recall_native_v2`), not M3
+to M7. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
 
 The supervision controller and the debugger role are installed locally. Python
 observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
@@ -69,9 +68,11 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
-- The memory measurement has no second arm, grader view or report; the baseline
-  answers are sealed and ungraded. Its plan's spend table is low by about six
-  times for the rows that count native sessions.
+- The kit's Codex memory hooks were last observed natively before their command was
+  corrected. M2's checks 1, 2 and 7 on Codex wait for the account's allowance (it resets
+  on 2026-12-11) and for an addendum review before `recall on codex`.
+- The OpenCode memory plugin is verified with a real model in isolated homes only.
+- The memory measurement has no second arm, grader view or report; its answers are ungraded.
 - The controller repair is merged into `main` without a native trial
   conclusion; its [plan](execution-plans/2026-11-14-supervision-controller-repair.md)
   is failed. Never observed on live sessions: the challenge on a park requested by a convergence review, a spend
@@ -107,8 +108,7 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Next
 
-- Memory plan: M2, the record and the recall command, is in progress on the
-  `session-memory` branch; M3 to M7 follow in the plan's order.
+- Memory plan: M2's Codex addendum, then M3 (the checkpoint) onward in the plan's order.
 - The [supervisor token plan](execution-plans/2026-10-27-supervisor-token-reminder.md)
   keeps its reminder in every kit message to an entrusted session, the question
   for the operator excepted; its native behavioral verification remains pending.

@@ -227,8 +227,7 @@ health. `recall off` reverses activation; `recall forget` removes the store.
 
 `doc-check.py --startup --json` carries a bounded `memory` member once a
 store exists, so startup already surfaces what is open; reach for `recall`
-itself for a full search, another session or another project. Only a message
-the kit matched to something the operator actually typed is ever `operator`;
+itself for a full search, another session or another project. A message is `operator` only by the origin rule of `docs/memory.md`;
 everything else is marked `kit`, `client`, `inter-agent` or `unknown`, and is
 never read back as the maintainer's own words.
 

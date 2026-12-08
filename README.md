@@ -185,7 +185,7 @@ Claude Code and OpenCode.
 | `sc` | Re-read an answer against the installed checklist. |
 | `verification-warnings` | Inspect missing or stale check receipts; optionally enable runtime notifications. |
 | `scope-guard` | Manage optional protection for marked Markdown documents. |
-| `recall` | Search this project's record of earlier sessions, across every client, for what the operator said, decided or corrected. Dormant until `recall on`. |
+| `recall` | Search this project's record of earlier sessions, across every client, for what the operator said, decided or corrected. The command works once installed; the hooks and the plugin that keep the record current are dormant until `recall on`. |
 | `supervisor` | Supervise connected Codex or Claude sessions (experimental); manage tasks, memory and detachment. |
 | `/ai-budget` | Inspect or change Claude/OpenCode role budgets: `low`, `medium`, `high`. |
 | `/router` | Manage Claude's opt-in model router and session memory. |

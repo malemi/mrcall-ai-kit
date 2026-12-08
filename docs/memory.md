@@ -5,7 +5,7 @@ OpenCode session a maintainer runs against a project: what the operator typed, w
 answered, what files and commands each turn touched. One command, `recall`, searches and manages
 that record the same way in every client. The record lives outside every repository and is never
 committed; a public repository's own tracked files cite a reference and a generic paraphrase, never
-record text (`docs/documentation-harness.md`, "Reconciliation, evidence, and baseline").
+record text.
 
 A project is a Git repository root. A linked worktree belongs to the repository of its main
 worktree. Each project gets its own SQLite database; a turn belongs to the project of its own
@@ -33,8 +33,9 @@ Name one or more of `claude`, `codex`, `opencode`. With no name, `recall on` act
 Code and OpenCode and leaves Codex as it is: Codex is activated only by name, for the reason given
 under "Measured support". `recall on` registers each client's hooks (Claude Code, Codex) or plugin (OpenCode) in
 that client's own configuration, the way scope guard and verification warnings do: a foreign hook
-or plugin in the same event or group is left untouched, and only what the kit itself registered is
-ever removed. It also writes the kit's own activation flag, `memory.on` under the kit home.
+in the same event and a foreign plugin are left untouched. The kit owns the groups it wrote:
+`recall on` run again replaces them and `recall off` removes them, so a hook someone added by hand
+inside one of those groups goes with it. It also writes the kit's own activation flag, `memory.on` under the kit home.
 The flag holds the time of the first activation and keeps it while any client stays registered.
 `recall off [CLIENT...]` reverses the registration for the named clients, every client when none
 is named, and removes the flag once no client remains registered. `uninstall.sh` removes what it
@@ -75,13 +76,13 @@ that matched can have left it. A rebuild therefore cannot withdraw an origin the
 
 A Claude Code session whose own file the client has already deleted is still imported from
 whatever its prompt history still holds, under the reference it would have carried had the file
-still existed. Codex never deletes a rollout, only compresses it, so this path is Claude Code's
-alone. A resumed Codex session can span several physical rollout files, chained by the client's own
+still existed. Codex deletes a rollout only when asked to, so this path is Claude Code's alone. A resumed Codex session can span several physical rollout files, chained by the client's own
 `history_base`; they are read as the separate files they are but stored as the one session they
 represent.
 
-Every reading command first imports what the client files gained, within a time budget: ten
-seconds for most commands, 0.3 seconds for the startup slice, about one second for a hook. A
+A search, `session`, `open` and `status` first import what the client files gained, within a time
+budget: ten seconds for these commands, 0.3 seconds for the startup text, about one second for a
+hook. `show` reads what the store holds. A
 first, untimed `recall import` of a whole machine's history reports progress on standard error.
 
 **Cost.** A hook's import call stays near a second on the largest files of the maintainer's
@@ -113,14 +114,16 @@ the same order. OpenCode's history carries no session or time, so there the matc
 On OpenCode specifically: a command expansion is marked `client` by matching it against the body of
 an installed command, with its `$ARGUMENTS` placeholder filled in; a `run` prompt reaches the
 plugin with the same shape as a typed one, so the reader instead asks whether the session's own
-`time_viewed` column shows the full terminal client has displayed it, and treats one it has not
-(a headless `run`/`mini`/ACP/`serve` session, or a very new interactive one) as having no complete
-history to match against. An instruction dump, environment context and a skill body never reach a
+`time_viewed` column shows the full terminal client has displayed it. A session it has not
+displayed (a headless `run`, `mini`, ACP or `serve` session, or a very new interactive one) gets
+neither the prompt-history match nor the start-time fallback: its user messages are `unknown`. An instruction dump, environment context and a skill body never reach a
 candidate message on OpenCode at all — the client stores each as a `system`- or `skill`-typed row,
 never a `user` one.
 
-A command typed with arguments is an operator message, stored as it was typed. A bare command
-and shell-mode input are not messages. On Claude Code a built-in client command typed with
+On Claude Code a command typed with arguments is an operator message, stored as it was typed; a
+bare command and shell-mode input are not messages. On OpenCode a command's expansion is the
+client's, and Codex writes no slash command to its prompt history. On Claude Code a built-in client
+command typed with
 arguments (a model switch, a rename, a goal and its text) is not written to the session file as a
 typed prompt. It is taken from the client's prompt history and belongs to the project that entry
 names. A command passed with arguments to a headless run is not typed and stays `unknown`. A
@@ -138,7 +141,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 |---|---|
 | `recall [--operator] [--session ID] [--context N] TERM...` | Full-text search of the current project, newest first. `--operator` keeps operator messages only. `--context N` adds N surrounding turns with their final answers, files and commands. |
 | `recall session [ID]` | One session's operator messages in order, with no query; the most recent session when ID is omitted. |
-| `recall show REF` | One message with its turn, by a reference a search result gave. |
+| `recall show REF` | One operator message with its turn, by its `op-` reference. A hit that is not an operator message has no reference; `--context N` on the search shows its turn. |
 | `recall open` | This project's open operator messages. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable; needs exactly one of `--to`/`--nothing`. Refuses a reference that is not an operator message of this project, and changes nothing at all when it does. |
 | `recall status` | Store path and size, counts by client/origin/state, the number of compactions recorded (with `--json`, each one's context size and model), after-compaction deliveries by client, each client's registration and retention of session files, time of the last import, findings, and the hook log's own failure count with its most recent lines. |
@@ -149,8 +152,8 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 `--project PATH` names another project; `--all-projects` widens a search beyond the current one.
 `--json` works on every reading command. A term that is also a subcommand name is searched with
 `recall search WORD`; a leading flag of a bare search (`recall --operator TERM...`) is recognised
-the same way. Exit status is 0 on success, including an empty result, and 1 on a refusal or failure
-with one line on standard error.
+the same way. Exit status is 0 on success, including an empty result, 1 on a refusal or failure with one line
+on standard error, and 2 on a usage error.
 
 `recall hook EVENT --client claude|codex` and `recall slice startup|after-compaction|compacted` are
 internal entry points a hook or the OpenCode plugin calls; nobody types them by hand. A hook entry
@@ -166,7 +169,9 @@ creates one.
 **Startup.** `doc-check.py --startup --json` gains a `memory` member when the feature is installed
 and a store exists for the repository: the project's open operator messages, newest first, and the
 closing exchange of its most recent session — that session's own last operator message and that
-turn's final answer. The member is bounded to a hard 4,096 UTF-8 bytes, envelope included. A
+turn's final answer. The member's text is bounded to a hard 4,096 UTF-8 bytes, envelope included. In the startup JSON
+the text is escaped and sits beside a few counters: the member is about 4.3 KB there when its text
+fills the bound, and larger when that text is dense in newlines or quotes. A
 message that does not fit is cut in place with a visible mark rather than dropped, and what does
 not fit is counted. A missing feature or store adds nothing; a slow or failing call adds an
 advisory and never fails the mechanical gate. `doc-start` shows the member and names `recall` for
@@ -177,8 +182,8 @@ installed.
 latest checkpoint when one exists, bounded to a hard 8,192 UTF-8 bytes, with the same cut-and-count
 rule. Claude Code and Codex deliver it through the `SessionStart`/`compact` hook, once per
 compaction and right after it: inside the turn when the compaction happened there, at the next
-turn after a compaction by command. Claude Code also receives a short instruction to the compaction
-summary through `PreCompact`. OpenCode has no hook after a compaction; the plugin instead carries
+turn after a compaction by command. On Claude Code the kit's `PreCompact` hook also prints a short
+instruction for the compaction summary. OpenCode has no hook after a compaction; the plugin instead carries
 the text through its `context` hook, which runs before every request of the session — computing the
 text once per compaction and handing back the same bytes on every later request until the next
 compaction arms a fresh one, so a provider can cache the unchanging part of the request. The cost is the text's size, at most
@@ -198,14 +203,14 @@ established" means neither.
 
 | Capability | Claude Code 2.1.323 | Codex 0.174.0 | OpenCode 2.0.32 |
 |---|---|---|---|
-| Turn-end hook | Native: `Stop` on success, `StopFailure` on a failed turn; both registered | Native (generic hooks): `Stop` fires in `exec`, the TUI and an app-server client; the final answer is already in the rollout when it fires | Native: no turn-end hook exists; the plugin imports on `session.execution.succeeded`/`failed`/`interrupted` instead |
+| Turn-end hook | Native: `Stop` on success, `StopFailure` on a failed turn; both registered | Native (generic hooks): `Stop` fires in `exec`, the TUI and an app-server client; the final answer is already in the rollout when it fires | Native: no turn-end hook exists; the plugin imports on `session.execution.succeeded` and `interrupted` (observed) and on `failed` (read in the source) instead |
 | Session-end hook | Native: fires on exit, SIGINT, SIGTERM, SIGHUP, never SIGKILL; about 1.4s to run | Native (generic hooks), not dependable: a background process sends it ~60s after the last client detaches, sometimes more than once, never after that process is killed; the kit relies on `Stop` and on import at read time instead | Native: not delivered for any session; killing the terminal client does not stop a turn, the background service finishes it |
 | After-compaction delivery | Native: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Native once, through the kit's own hook, before a defect in its command was corrected by hand; not re-observed since: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction and inside the same turn after an automatic one | Native: the `context` hook's own system part, computed once per compaction and resent on every later request, including across the background service restarting |
-| Hook trust | Source: none required | Native (generic hooks): an untrusted definition is skipped silently; the operator trusts once per hooks-file path, event, group and handler, over a hash of the command string | Source: no trust step for a plugin |
+| Hook trust | Source: none required | Native (generic hooks): an untrusted definition is skipped silently; the operator trusts once per hooks-file path, event, group and handler, over a hash of the hook's definition: event, matcher, command, timeout and its other fields | Source: no trust step for a plugin |
 | Prompt-history completeness | Native: written by the interactive terminal only; drops a prompt identical to the one before it | Native: written by the TUI only, not by `exec`, a resumed `exec`, or a raw app-server client | Native: written by the full terminal client only; holds at most 50 entries, with no session, time or working directory |
 | Origin marking in the client's own record | Native: a typed prompt is marked `origin.kind: human`; a headless prompt is marked `promptSource: sdk` | Native and source: typed and API-submitted messages share one mark with several injected classes, so origin needs the prompt-history match, not the mark alone | Native: a command expansion and a `run` prompt reach the plugin's own hook with the same shape as a typed prompt; an installed command's own on-disk template and `session_v2.time_viewed` are what the reader uses to tell them apart |
 | Injected text excluded before origin runs | Native: an instruction/environment dump and a skill body carry `isMeta`; a task notification and a cross-session message carry another `origin.kind` | Native and source: the same classes carry a distinguishing `content_item_kinds` entry, except a subagent's own task notification, marked the same as a typed message and left `unknown` | Native: three of six classes never reach a candidate message — stored as `system`/`skill`-typed rows, never `user` — and the other three have no shape to test: no supervision transport reads an OpenCode session, and a subagent's own task lives only in its own session |
-| Old session files | Native: deleted after 30 days by default | Native and source: compressed to `.jsonl.zst` after 7 days when the feature is enabled; nothing deletes a rollout outright | Native: no deletion observed |
+| Old session files | Native: deleted after 30 days by default | Native and source: compressed to `.jsonl.zst` after 7 days when a feature is on or a request asks for it; deleted only by an explicit delete | Native: no deletion observed |
 
 On Codex, the rows above for hook delivery, trust and after-compaction text rest on a generic hook
 harness built for the probe, not the kit's own registered hook, plus one native run of the kit's
@@ -231,18 +236,15 @@ replaced by an instruction and reported as equivalent.
   prompt-history entry either, so it is `unknown`, the same as any other unmatched message of a
   client with a complete history.
 - OpenCode's prompt history is small, time-free and session-free by construction (at most 50
-  entries); its origin rule falls back to session start time for anything the history and the
-  plugin's own submission record cannot settle.
+  entries); for a session the terminal client has displayed, a message that matches no entry is the
+  operator's when the session started after activation, and nothing else tells a typed prompt from
+  another one there.
 - A turn's files and commands come from the client's own edit/shell tool records (Claude, OpenCode)
   or, on Codex, a structured `FileChange` item alongside the `exec` call's own command text; a
   subagent's own actions are included only where the client's files attribute them to the parent
   turn deterministically.
 - A turn run from a directory outside every project reaches a child project only through the files
   it changed; one with no attributable file write from such a directory is recorded nowhere.
-- Codex's own hook payload can name a session by a segment file that continues an earlier one the
-  current import run has not yet (re-)discovered; a full `recall import` re-attributes it to the
-  chain's first segment. This affects only a session resumed into a new segment, on its first turn
-  after the resume, before a full import has run since.
 - On OpenCode, a delivery made after the client's background service restarts adds its own
   delivery row even for a compaction already delivered before the restart: the plugin's in-memory
   state does not survive the restart, so it recomputes and redelivers once per session rather than

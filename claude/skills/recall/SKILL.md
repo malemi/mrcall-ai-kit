@@ -4,14 +4,15 @@ description: Search this project's own record of earlier sessions across Claude 
 ---
 
 Run `python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...` with the project shell.
-`recall` is dormant until `recall on` has registered it on this machine; a missing store or a
-disabled feature means nothing has been imported yet, not that nothing was said.
+The command imports from the clients' files when it reads; the hooks that keep the record current
+between reads are dormant until `recall on` has registered them on this machine. A missing store
+means nothing has been imported yet, not that nothing was said.
 
 | Form | Use it for |
 |---|---|
 | `recall [--operator] [--session ID] [--context N] TERM...` | Full-text search, newest first. `--operator` keeps operator messages only. `--context N` adds N surrounding turns with their final answers, files and commands. |
 | `recall session [ID]` | One session's operator messages in order, with no query; the most recent session when ID is omitted. |
-| `recall show REF` | One message with its turn, by the reference a search result gave. |
+| `recall show REF` | One operator message with its turn, by its `op-` reference. For a hit that is not an operator message, use `--context N` on the search. |
 | `recall open` | This project's open operator messages — not yet reflected in a document. |
 | `recall status` | Store size, counts by client/origin/state, last import time, and findings. |
 

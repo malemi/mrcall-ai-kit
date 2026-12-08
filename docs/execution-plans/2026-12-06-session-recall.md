@@ -576,8 +576,8 @@ On the final code the plan's checks stand as follows.
 | 5. Scope | Two repositories, a linked worktree and a turn started in a parent directory stay apart. |
 | 6. Startup bound | 3,972 bytes with sixty multibyte open messages; the remainder is counted. |
 | 7. Compaction | Claude Code: three automatic compactions in one session, the text after each, no operator message from the replay. OpenCode, with a real model: the constraint is stated at a later turn, after a second compaction and after a restart of the client's service. OpenCode stores the added text nowhere, so the store's delivery row and the plugin's log are the evidence there. |
-| 8. Existing history | This project: 142 operator messages from Claude Code for 168 prompt-history entries, the others being bare commands and shell input; 517 from Codex, 513 of them among its 521 entries, the others never sent, resent after an edit or shell input; 15 from OpenCode. Compressed rollouts are read, and sessions known only through a prompt history appear. |
-| 9. Compaction sizes | 11 compactions of Claude Code and 77 of Codex, each with the model in force and a size within its window. |
+| 8. Existing history | This project: 142 operator messages from Claude Code (58 from session files, 79 from sessions known only through the prompt history, 5 built-in commands); 517 from Codex, 513 of them among the 521 entries of its prompt history, whose other 8 were never sent, resent after an edit or shell input; 15 from OpenCode. Compressed rollouts are read, and sessions known only through a prompt history appear. |
+| 9. Compaction sizes | 11 compactions of Claude Code, each with its size, and 77 of Codex, each with the model in force; 76 of the 77 carry a size, all within the window recorded. Claude Code records no window. |
 | 10. Unreadable input | An unreadable file, a corrupt record, a truncated compressed file and an unfamiliar record type each become a finding; the import continues. |
 | 11. Existing suites | Pass; supervision's transport returns what it returned before on a file with commands. |
 
@@ -594,6 +594,18 @@ compaction.
 The native sessions of this milestone used about 7.4 million input-side tokens
 by the clients' own counters, 6.1 million in Claude Code and 1.3 million in
 Codex, against 6 million expected.
+
+The milestone review returned findings three times (nine, then two, then
+three corrections to the document) and approved at its fourth pass, with the
+Codex deferral above on record. After the merge the
+feature was installed on the maintainer's machine and activated for Claude Code
+and OpenCode. The first import of the machine's history gave this project 142 operator
+messages from Claude Code, 517 from Codex and 15 from OpenCode, none of them
+open. A headless Claude Code session in a
+disposable repository that carries the harness profile then ended in one turn
+under the registered hooks; its prompt was stored as `unknown` and the hook log
+held no failure. The OpenCode plugin is registered and has run only in isolated
+homes.
 
 ## Completed: the recall experiment
 

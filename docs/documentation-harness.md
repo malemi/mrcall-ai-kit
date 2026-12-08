@@ -111,7 +111,9 @@ facts; `--json` exposes the same facts. They include version and mechanical
 outcome, indexed count, baseline validity, complete content-drift count,
 separate staged/unstaged/untracked state, every open plan and open or malformed
 issue status, violations, and advisories. Unknown metadata is reported rather
-than silently treated as closed.
+than silently treated as closed. With the memory feature installed and a store
+for the repository, they also carry a bounded `memory` member
+([contract](memory.md)); a slow or failing call becomes an advisory.
 
 The helper owns recursive integrity work and status scans. Its compact output
 does not mean total filesystem work is constant. The lead consumes the result
