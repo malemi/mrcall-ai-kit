@@ -641,8 +641,16 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
                 if handle is not None:
                     handle.close()
             if not timed_out:
-                increment = _history_only_sessions(reader, client, project_db, catalog, root,
-                                                   history_by_session, discovered_ids, deadline=deadline)
+                # One transaction for what the prompt history adds, as for a session's increment:
+                # a kill leaves none of it, and the next import writes it again.
+                project_db.execute('BEGIN')
+                try:
+                    increment = _history_only_sessions(reader, client, project_db, catalog, root,
+                                                       history_by_session, discovered_ids, deadline=deadline)
+                    project_db.commit()
+                except BaseException:
+                    project_db.rollback()
+                    raise
                 _merge(totals, increment)
                 if deadline is not None and time.monotonic() > deadline:
                     timed_out = True

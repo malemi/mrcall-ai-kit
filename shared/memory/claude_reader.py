@@ -73,8 +73,11 @@ def read_session(entry, cursor, deadline=None, handle=None):
         marked = None
         if item.get('is_meta'):
             marked = 'injected'
-        elif item.get('origin_kind') == 'human' and (item.get('prompt_source') in ('typed', 'queued')
-                                                      or item.get('is_command_with_args')):
+        elif item.get('origin_kind') == 'human' and (
+                item.get('prompt_source') in ('typed', 'queued')
+                or (item.get('is_command_with_args') and item.get('prompt_source') != 'sdk')):
+            # A command with arguments in a headless run (`promptSource` "sdk") was passed by a
+            # script or a scheduler, not typed: it stays unmarked and falls to `unknown`.
             # A headless (`sdk`) prompt is also `origin_kind` human but carries no such mark:
             # the probes found it unrecognised by the client's own terminal history either. A
             # custom slash command or skill invocation typed with arguments carries no

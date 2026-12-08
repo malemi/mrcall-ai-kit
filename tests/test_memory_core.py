@@ -1877,6 +1877,35 @@ class VerificationFourClosingSentencesTests(unittest.TestCase):
         self.assertEqual(row['origin'], 'unknown')
 
 
+    def test_headless_command_with_arguments_is_unknown(self):
+        # A scheduled or scripted run can pass a command with arguments as its prompt. It is
+        # not typed, so it must not be stored as the operator's, nor ever become open.
+        kit_home = self.base / 'kit-headless-command'
+        kit_home.mkdir()
+        (kit_home / 'memory.on').write_text('2020-01-01T00:00:00+00:00')
+        env = dict(self.env, MRCALL_KIT_HOME=str(kit_home))
+        previous_kit_home = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = str(kit_home)
+        self.addCleanup(lambda: (os.environ.pop('MRCALL_KIT_HOME', None) if previous_kit_home is None
+                                 else os.environ.__setitem__('MRCALL_KIT_HOME', previous_kit_home)))
+        session_id = 'sclose4'
+        envelope = ('<command-message>ops</command-message>\n<command-name>/ops</command-name>\n'
+                    '<command-args>FXHEADLESSCMD run now</command-args>')
+        self._write_session(session_id, [
+            {'type': 'user', 'uuid': 'c5-headless-command', 'sessionId': session_id,
+             'timestamp': '2026-06-01T00:00:00Z', 'cwd': str(self.repo), 'entrypoint': 'sdk-cli',
+             'promptSource': 'sdk',  # real shape of a headless record: no 'origin' key
+             'message': {'role': 'user', 'content': envelope}},
+        ])
+        importer.import_project(self.repo, env=env, clients=['claude'])
+        conn = store.open_project_db(self.repo, env)
+        rows = conn.execute("SELECT origin, state FROM messages WHERE client='claude' AND session_id=?",
+                            (session_id,)).fetchall()
+        conn.close()
+        self.assertEqual([row['origin'] for row in rows], ['unknown'])
+        self.assertNotEqual(rows[0]['state'], 'open')
+
+
 class ReconcileStateTests(unittest.TestCase):
     """Item 3 (repair-pass gap): `recall reconcile REF --nothing` must store the state
     `nothing-durable`, never the `reconciled` state `--to PATH` uses -- the two had collapsed

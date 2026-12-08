@@ -596,25 +596,64 @@ class ClaudeObservationTests(unittest.TestCase):
         self.assertEqual(self.client.send(thread, str(uuid.uuid4()), 'A wake reaches a supervisor whose shell still runs')['status'], 'uncertain')
 
 
-def _load_main_transport():
-    """`claude/supervision/transport.py` as it reads on `main`, before this milestone moved its
-    `_scan`/`close_turn`/`_message` helpers into the new, shared `shared/session_scan.py` --
-    loaded as its own standalone module (never imported into this process's `sys.modules` under
-    the real name) purely to call its own, still-inlined `_scan` for a byte-for-byte comparison
-    (task B1)."""
-    root = Path(__file__).resolve().parents[1]
-    source = subprocess.run(['git', '-C', str(root), 'show', 'main:claude/supervision/transport.py'],
-                            capture_output=True, text=True, check=True).stdout
-    tmp = tempfile.NamedTemporaryFile(suffix='_claude_transport_main.py', delete=False)
-    try:
-        tmp.write(source.encode())
-        tmp.close()
-        spec = importlib.util.spec_from_file_location('claude_transport_main', tmp.name)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        os.unlink(tmp.name)
+# What the transport returned for the fixture below before its scanner moved to the shared
+# module, recorded from that revision. A literal, so the test needs no Git history and does
+# not move when the branch that changed the scanner becomes the main one.
+SCAN_BEFORE_THE_SHARED_MODULE = {
+    "ended": [
+        {
+            "completed_at": 1005.0,
+            "id": "u1",
+            "started_at": 1000.0,
+            "status": "completed"
+        }
+    ],
+    "messages": [
+        {
+            "at": 1000.0,
+            "client_id": None,
+            "id": "u1",
+            "inter_agent": False,
+            "text": "<command-message>av</command-message>\n<command-name>/av</command-name>",
+            "turn_id": "u1"
+        },
+        {
+            "at": 1010.0,
+            "client_id": None,
+            "id": "u2",
+            "inter_agent": False,
+            "text": "<command-message>probe</command-message>\n<command-name>/probe</command-name>\n<command-args>alpha beta</command-args>",
+            "turn_id": "u2"
+        }
+    ],
+    "state": {
+        "clock": 1015.0,
+        "created_at": 1000.0,
+        "dequeued": 0,
+        "inode": "<inode>",
+        "offset": 1204,
+        "path": "<path>",
+        "queue": [],
+        "recent": {},
+        "turn": {
+            "evidence": [
+                "completed",
+                1015.0
+            ],
+            "id": "u2",
+            "index": 1,
+            "last_at": 1015.0,
+            "started_at": 1010.0
+        },
+        "usage": {
+            "at": None,
+            "cached_input": 0,
+            "input": 0,
+            "output": 0,
+            "total": 0
+        }
+    }
+}
 
 
 class SupervisionScannerUnchangedTests(unittest.TestCase):
@@ -654,16 +693,14 @@ class SupervisionScannerUnchangedTests(unittest.TestCase):
             for record in records:
                 handle.write(json.dumps(record) + '\n')
 
-    def test_branch_scan_matches_main_scan_on_a_bare_and_an_args_command(self):
-        main_module = _load_main_transport()
-        main_state, main_ended, main_messages = main_module.NativeTransport._scan(
-            main_module.NativeTransport.__new__(main_module.NativeTransport), self.path, None)
+    def test_scan_is_what_it_was_before_the_shared_module_on_a_bare_and_an_args_command(self):
+        expected = SCAN_BEFORE_THE_SHARED_MODULE
         branch_state, branch_ended, branch_messages = transport.NativeTransport._scan(
             transport.NativeTransport.__new__(transport.NativeTransport), self.path, None)
-        self.assertEqual(len(main_messages), 2, 'main must see both the bare and the args command as messages')
-        self.assertEqual(branch_messages, main_messages)
-        self.assertEqual(branch_ended, main_ended)
-        self.assertEqual(branch_state, main_state)
+        self.assertEqual(branch_messages, expected['messages'])
+        self.assertEqual(branch_ended, expected['ended'])
+        # The path and inode of the temporary file differ on every run; everything else is fixed.
+        self.assertEqual(dict(branch_state, path='<path>', inode='<inode>'), expected['state'])
         # The bare command's own envelope text, verbatim, is still a message -- the memory-only
         # drop/rewrite (session_scan.command_as_typed) never reaches supervision's own call.
         self.assertIn('<command-name>/av</command-name>', branch_messages[0]['text'])

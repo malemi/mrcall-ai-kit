@@ -5,9 +5,9 @@ description: Search this project's own record of earlier sessions across Codex, 
 
 Run `python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...` with a shell tool.
 `recall` is dormant until `recall on` has registered its hooks on this machine, and Codex still
-requires the operator to trust those hook definitions once (`/hooks` -> Trust all and continue);
-a missing store or a disabled feature means nothing has been imported yet, not that nothing
-was said.
+requires the operator to trust those hook definitions once in the client itself (the TUI's "Trust
+all and continue" at startup, or `/hooks` to review and trust them individually); a missing store
+or a disabled feature means nothing has been imported yet, not that nothing was said.
 
 | Form | Use it for |
 |---|---|

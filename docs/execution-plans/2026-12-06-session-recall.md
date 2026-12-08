@@ -528,6 +528,73 @@ its activation step and Codex's hook trust inside the container, and the grader
 view the scoring rule defines, which removes tool calls and injected text from
 a transcript.
 
+### M2
+
+Native probes of the three installed clients came first and corrected the table
+at the head of this plan. Claude Code compacts inside a turn, marks a typed
+prompt itself, and has not yet written a turn's final answer when its turn-end
+hook fires. In Codex the terminal client is a front end of a background process
+that owns the sessions and runs the hooks; its session-end event is not
+dependable; a rollout is compressed only when a feature or a request asks for
+it, and a resumed session can span several files. OpenCode runs plugins in a
+background service, has no event after a compaction but lets a plugin add a
+system part to every request, keeps its sessions in tables other than those of
+its version 1, and keeps a prompt history of fifty entries. The measured-support
+table of [`docs/memory.md`](../memory.md) carries the result.
+
+The deliverable is built as that document describes it. It departs from the
+letter of the design above in six places, each from a probe result and each
+stated there: on Claude Code the client's own mark of a typed prompt counts as
+evidence beside a prompt-history match; a command typed with arguments is an
+operator message, taken from the prompt history where the session file has
+none; on OpenCode the text after a compaction is a system part added to every
+request until the next compaction, not a text at the first prompt; a record the
+client flags as injected and gives no origin is not stored; a hook or the
+plugin creates a store only in a repository that carries the harness profile;
+and a file reached through a symlink into a repository counts as that
+repository's.
+
+Verification was in independent hands, never the builders': six rounds through
+the terminal clients and five against the maintainer's real client stores and
+fixtures. The rounds and the milestone review found defects that the build then
+repaired, among them hooks registered with a command their entry point
+refused, which a client reads as a request to continue the turn; an import
+that stopped at one unreadable file; an activation time that was never read,
+so that no message was ever open; an import that a kill left half written;
+commands typed in another project entering this project's store; a shared
+scanner that changed what supervision received; and, on OpenCode, a text that
+a real model had lost one turn after the compaction.
+
+On the final code the plan's checks stand as follows.
+
+| Check | Result |
+|---|---|
+| 1. Kill | Holds on Claude Code and OpenCode, in the form `recall --operator TOKEN`. |
+| 2. Across clients | Holds with Claude Code and OpenCode each as source and as reader; the reader cites the reference. |
+| 3. Rebuild | Two fresh imports and a rebuild give identical digests. |
+| 4. Origins | Fixtures cover, per client, every injected class and every text the feature writes; none is stored as the operator's. A headless prompt is `unknown`. Classes a client lacks are stated in the document. |
+| 5. Scope | Two repositories, a linked worktree and a turn started in a parent directory stay apart. |
+| 6. Startup bound | 3,972 bytes with sixty multibyte open messages; the remainder is counted. |
+| 7. Compaction | Claude Code: three automatic compactions in one session, the text after each, no operator message from the replay. OpenCode, with a real model: the constraint is stated at a later turn, after a second compaction and after a restart of the client's service. OpenCode stores the added text nowhere, so the store's delivery row and the plugin's log are the evidence there. |
+| 8. Existing history | This project: 142 operator messages from Claude Code for 168 prompt-history entries, the others being bare commands and shell input; 517 from Codex, 513 of them among its 521 entries, the others never sent, resent after an edit or shell input; 15 from OpenCode. Compressed rollouts are read, and sessions known only through a prompt history appear. |
+| 9. Compaction sizes | 11 compactions of Claude Code and 77 of Codex, each with the model in force and a size within its window. |
+| 10. Unreadable input | An unreadable file, a corrupt record, a truncated compressed file and an unfamiliar record type each become a finding; the import continues. |
+| 11. Existing suites | Pass; supervision's transport returns what it returned before on a file with commands. |
+
+Codex is the exception. Its read path holds against the maintainer's real
+rollouts in checks 3, 4, 8, 9 and 10. Its native checks 1 and 2 held before
+the repairs, and check 7 with the hook command corrected by hand. After the
+repairs no Codex session could run: the account's weekly allowance for that
+client was exhausted until 2026-12-11. A bare `recall on` therefore leaves
+Codex out. Checks 1, 2 and 7 are repeated on Codex and reviewed as an addendum
+to this milestone before its hooks are registered; until then the Codex record
+fills when a command reads it, and a Codex session receives no text after a
+compaction.
+
+The native sessions of this milestone used about 7.4 million input-side tokens
+by the clients' own counters, 6.1 million in Claude Code and 1.3 million in
+Codex, against 6 million expected.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

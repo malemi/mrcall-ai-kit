@@ -63,7 +63,13 @@ install_memory "$test_home" all copy >/dev/null
 before_claude="$(cat "$test_home/.claude/settings.json")"
 before_codex="$(cat "$test_home/.codex/hooks.json")"
 register="$test_home/.config/mrcall-ai-kit/memory/register.py"
+# A bare `recall on` activates every installed client except Codex, which is
+# activated only by name.
 HOME="$test_home" python3 "$register" on >/dev/null
+grep -q 'recall\\" hook Stop' "$test_home/.claude/settings.json"
+test -L "$test_home/.config/opencode/plugins/mrcall-memory.ts"
+[[ "$(cat "$test_home/.codex/hooks.json")" == "$before_codex" ]]
+HOME="$test_home" python3 "$register" on codex >/dev/null
 grep -q 'foreign-stop"' "$test_home/.claude/settings.json"
 grep -q 'recall\\" hook Stop' "$test_home/.claude/settings.json"
 grep -q 'foreign-stop-codex' "$test_home/.codex/hooks.json"

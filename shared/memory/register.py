@@ -29,6 +29,10 @@ import tempfile
 
 
 CLIENTS = ("claude", "codex", "opencode")
+# Activated only when named. The kit's Codex hooks have not been observed in a native
+# session since their command was last corrected (docs/memory.md, "Measured support"),
+# so a bare `recall on` leaves them out and says so.
+NAMED_ONLY = ("codex",)
 # Per section 5a of the M2 design contract: Claude Code also gets StopFailure
 # and PreCompact; Codex needs neither (no comparable after-compaction need and
 # no failed-turn event observed in the probes).
@@ -329,8 +333,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("clients", nargs="*", choices=CLIENTS)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    targets = args.clients or list(CLIENTS)
     enable = args.action == "on"
+    held = [name for name in NAMED_ONLY if enable and not args.clients]
+    targets = args.clients or [name for name in CLIENTS if name not in held]
     try:
         for runtime in targets:
             if enable and not installed(runtime):
@@ -345,6 +350,8 @@ def main(argv: list[str]) -> int:
             remove_flag(args.dry_run)
         verb = "would enable" if args.dry_run and enable else "would disable" if args.dry_run else "enabled" if enable else "disabled"
         print(f"memory for {', '.join(targets)}: {verb}")
+        for name in held:
+            print(f"memory for {name}: left as it is; `recall on {name}` activates it by name")
         return 0
     except RuntimeError as exc:
         print(f"recall: {exc}", file=sys.stderr)
