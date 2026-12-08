@@ -686,11 +686,12 @@ def import_session(root, client, session_id, path=None, env=None, budget=None):
     payload missing the field still returns promptly rather than scanning the whole machine's
     history for this client under the usual multi-second budget.
 
-    Stated limit (Codex): `path` names one physical file, which `discover_session_files`'s own
-    chain resolution (gap C) would otherwise fold under an earlier segment's id. A hook firing on
-    a session's very first segment-continuation file, before any whole-project import has walked
-    the chain, stores that file's own id until the next full import re-attributes it; a hook on
-    an unsegmented session (the overwhelming majority) is unaffected.
+    Codex: `path` names one physical file, and its records are stored under the session the
+    caller names (`session_id`, from a hook's own payload). A whole-project import takes the
+    session from the file instead, and every file of a resumed rollout carries the session's one
+    constant id (`codex_reader._session_id_and_worker`). Whether a hook's payload names that same
+    id after a resume has not been observed natively. If it named another, the hook's records
+    and a later whole-project import's would sit under two sessions: no code merges them.
     """
     root = str(root)
     reader = _reader(client)

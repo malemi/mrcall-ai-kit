@@ -47,6 +47,22 @@ The measured client/configuration limits are in
 requires an independently supported runtime interception point with an actual
 denial and compliant retry; no such control is claimed by v9.
 
+## OPEN — the startup import cannot finish inside its budget on a long history
+
+**Logged**: 2026-12-08. `recall slice startup` gives the import that precedes
+the startup text 0.3 seconds ([contract](memory.md#automatic-uses)). The import
+takes the clients in a fixed order and, for each, parses the whole prompt
+history, examines every session file and resolves the project of each session
+known only through that history, with `git` calls. On the maintainer's machine,
+with nothing new to read, that costs 0.4 to 0.5 seconds for Claude Code, 0.2
+to 0.3 for Codex and under 0.05 for OpenCode. The 0.3-second import examines
+Claude Code's session files and stops while it resolves that client's
+history-only sessions: it completes no client and never reaches Codex or
+OpenCode, the member's `import_incomplete` field is true at every startup, and
+what those two clients' files gained enters the startup text only after a hook
+or a reading command. Closing it: keep the parsed prompt histories and the
+directory-to-project answers between calls, keyed by the files' size and time.
+
 ## Oversized docs — reviewed
 
 One line per document the gate's oversized advisory has named, with the verdict
@@ -91,7 +107,7 @@ that settled it. A document listed here is never asked about again.
 - `docs/supervision.md` — **keep whole**, 402 lines, 2026-11-25. It is one
   capability's durable contract, read by section: what Python enforces, what a
   model judges, the Claude adapter, removal and measured support.
-- `docs/execution-plans/2026-12-06-session-recall.md` — **keep whole**, 673
+- `docs/execution-plans/2026-12-06-session-recall.md` — **keep whole**, 676
   lines, 2026-12-08. One active plan read by milestone: its seven milestones
   share one design section and one per-client table, and its closing section is
   the completed first delivery, the record the later milestones start from.

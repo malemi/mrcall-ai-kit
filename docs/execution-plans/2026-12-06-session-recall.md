@@ -589,7 +589,10 @@ client was exhausted until 2026-12-11. A bare `recall on` therefore leaves
 Codex out. Checks 1, 2 and 7 are repeated on Codex and reviewed as an addendum
 to this milestone before its hooks are registered; until then the Codex record
 fills when a command reads it, and a Codex session receives no text after a
-compaction.
+compaction. The addendum also observes which session a hook's payload names
+when a resumed session continues in a new rollout file, which no native run
+has shown: a hook stores under the session its payload names, and an import
+of the whole project under the one the file names.
 
 The native sessions of this milestone used about 7.4 million input-side tokens
 by the clients' own counters, 6.1 million in Claude Code and 1.3 million in

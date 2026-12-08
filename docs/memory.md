@@ -65,6 +65,10 @@ operator message gets a **state**: `open`, `reconciled` (with a destination), `n
 `imported`. A message that predates the feature's activation on this machine starts `imported`, so
 turning the feature on creates no backlog; a later message starts `open`.
 
+A finding is the one record kept for the whole machine and not for a project: the import records
+it for every client file it reads, whichever project that file belongs to, and `recall status`
+lists them all, whichever project it is asked about.
+
 An operator message's reference is `op-` plus ten hexadecimal digits, derived from the client, the
 session and the prompt-history entry it matches (or the message id when none matches). It survives
 the deletion of the session's own file and a `--rebuild` of the store. `import --rebuild`
@@ -171,7 +175,14 @@ and a store exists for the repository: the project's open operator messages, new
 closing exchange of its most recent session — that session's own last operator message and that
 turn's final answer. The member's text is bounded to a hard 4,096 UTF-8 bytes, envelope included. In the startup JSON
 the text is escaped and sits beside a few counters: the member is about 4.3 KB there when its text
-fills the bound, and larger when that text is dense in newlines or quotes. A
+fills the bound, and larger when that text is dense in newlines or quotes. Its `import_incomplete`
+field is true when the 0.3-second import before the text ran out of time, so the text can miss
+what the clients' files gained since the last import. That import takes the clients in a fixed
+order, Claude Code first, and on the maintainer's machine it never finishes: with nothing new to
+read, Claude Code's share alone takes 0.4 to 0.5 seconds. It examines Claude Code's session files
+and its time ends on the sessions known only through that client's prompt history, so the field is
+true at every startup there, and what the files of Codex and OpenCode gained enters the text only
+after a hook or a reading command. A
 message that does not fit is cut in place with a visible mark rather than dropped, and what does
 not fit is counted. A missing feature or store adds nothing; a slow or failing call adds an
 advisory and never fails the mechanical gate. `doc-start` shows the member and names `recall` for
@@ -215,7 +226,8 @@ established" means neither.
 On Codex, the rows above for hook delivery, trust and after-compaction text rest on a generic hook
 harness built for the probe, not the kit's own registered hook, plus one native run of the kit's
 own hook before a defect in its command was corrected by hand. That corrected command has not been
-observed natively since. The Codex rollout reader is a separate question, verified against real
+observed natively since, and neither has the session a hook's payload names once a resumed session
+continues in a new rollout file. The Codex rollout reader is a separate question, verified against real
 rollout files independent of the hook question. For that reason a bare `recall on` leaves Codex
 out; without its hooks the Codex record fills when a command reads it, and a Codex session receives
 no text after a compaction.
