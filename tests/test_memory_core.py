@@ -422,6 +422,47 @@ class HistoryOnlySessionTests(unittest.TestCase):
         conn.close()
         self.assertEqual(count, 2)
 
+    def test_builtin_command_of_one_repositorys_session_does_not_leak_into_another(self):
+        """Item 1 (round 4): the file-backed recovery path above skipped the project check
+        entirely -- `discovered_ids` names every session this client's files hold ANYWHERE on
+        the machine (discovery walks every project directory, not just the one being imported),
+        so a built-in command typed in `self.repo`'s own session reached `self.other_repo`'s
+        store too, every time `self.other_repo` was imported, regardless of its own root. Real
+        data on this machine showed 14 of 19, and 23, such rows in two otherwise-unrelated
+        stores."""
+        session_path = self.claude_home / 'projects/-fixture-leak/leak-0001.jsonl'
+        session_path.parent.mkdir(parents=True)
+        cwd = str(self.repo)
+        with open(session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'leak-msg-1', 'sessionId': 'leak-0001',
+                'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd, 'entrypoint': 'cli',
+                'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FIXTURE-LEAK-TYPED please remember'},
+            }) + '\n')
+        self.write_history([
+            {'sessionId': 'leak-0001', 'project': cwd, 'display': 'FIXTURE-LEAK-TYPED please remember',
+             'timestamp': 1700000000000},
+            # Never written to the session file at all -- the same gap the recovery test above
+            # exercises, but now checked against the OTHER repository's own store.
+            {'sessionId': 'leak-0001', 'project': cwd, 'display': '/model FIXTURE-LEAK-opus',
+             'timestamp': 1700000010000},
+        ])
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        own_rows = conn.execute(
+            "SELECT text FROM messages WHERE client='claude' AND session_id='leak-0001'").fetchall()
+        conn.close()
+        self.assertEqual({row['text'] for row in own_rows},
+                         {'FIXTURE-LEAK-TYPED please remember', '/model FIXTURE-LEAK-opus'})
+
+        stats = importer.import_project(self.other_repo, env=self.env, clients=['claude'])
+        self.assertEqual(stats['claude']['messages_added'], 0, 'the other repository must gain nothing at all')
+        conn = store.open_project_db(self.other_repo, self.env)
+        leaked = conn.execute("SELECT 1 FROM messages WHERE session_id='leak-0001'").fetchone()
+        conn.close()
+        self.assertIsNone(leaked, "the other repository's store must not hold this session's built-in command")
+
 
 class ScopeTests(unittest.TestCase):
     """Gap I: `--all-projects`, and project scope across two repositories, a linked worktree and
@@ -1040,6 +1081,28 @@ class HookEntryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(paths.project_db_path(self.repo, self.env, ensure=False).exists())
 
+    def test_claude_slice_after_compaction_creates_no_store_outside_a_harness_repository(self):
+        """Item 3 (round 4): `recall slice after-compaction --client claude ...`, called directly
+        rather than through the hook, used to self-import regardless of the harness-profile gate
+        -- the documented "Claude/Codex self-import exception" never actually applied to this CLI
+        form at all, since the real hook (`_do_hook`) never reaches it."""
+        result = subprocess.run([sys.executable, str(CLI), '--project', str(self.repo), 'slice',
+                                 'after-compaction', '--client', 'claude', '--session', 'sid-claude'],
+                                cwd=str(self.repo), capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '\n')
+        self.assertFalse(Path(self.env['MRCALL_KIT_MEMORY_HOME']).exists(),
+                         'docs/.doc-profile is absent and no store existed yet: the claude CLI form must create none')
+
+    def test_codex_slice_after_compaction_creates_no_store_outside_a_harness_repository(self):
+        result = subprocess.run([sys.executable, str(CLI), '--project', str(self.repo), 'slice',
+                                 'after-compaction', '--client', 'codex', '--session', 'sid-codex'],
+                                cwd=str(self.repo), capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '\n')
+        self.assertFalse(Path(self.env['MRCALL_KIT_MEMORY_HOME']).exists(),
+                         'docs/.doc-profile is absent and no store existed yet: the codex CLI form must create none')
+
 
 class ActivationTimeTests(unittest.TestCase):
     """D4: the activation flag is written as ISO-8601 text (`register.write_flag`) and must be
@@ -1237,7 +1300,7 @@ class HistoryOnlyProjectResolutionCacheTests(unittest.TestCase):
         history_by_session = {}
         for index in range(300):  # many sessions, only two distinct project strings
             project = root if index % 2 == 0 else '/somewhere/else'
-            history_by_session[f'sess-{index}'] = [(self._StubEntry(project, 1700000000.0 + index), 0)]
+            history_by_session[f'sess-{index}'] = [(self._StubEntry(project, 1700000000.0 + index), 0, f'norm-{index}')]
         catalog = store.open_catalog_db(self.env)
         project_db = store.open_project_db(self.repo, self.env)
         try:
@@ -1253,7 +1316,7 @@ class HistoryOnlyProjectResolutionCacheTests(unittest.TestCase):
     def test_a_past_deadline_stops_the_loop_without_raising(self):
         root = str(self.repo)
         reader = self._StubReader(lambda project: root)
-        history_by_session = {f'sess-{i}': [(self._StubEntry(root, 1700000000.0 + i), 0)] for i in range(5)}
+        history_by_session = {f'sess-{i}': [(self._StubEntry(root, 1700000000.0 + i), 0, f'norm-{i}')] for i in range(5)}
         catalog = store.open_catalog_db(self.env)
         project_db = store.open_project_db(self.repo, self.env)
         try:
@@ -2162,6 +2225,12 @@ class AfterCompactionSliceSelfImportsTests(unittest.TestCase):
         self.repo.mkdir()
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
         subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        # Item 3 (round 4): this CLI form's own self-import is now gated exactly like the plugin's
+        # own after-compaction call -- it must refuse without an existing store or this profile.
+        # What this class actually pins (D12: self-import freshness, not store creation on a bare
+        # repository) still needs one or the other, so the fixture carries the profile.
+        (self.repo / 'docs').mkdir()
+        (self.repo / 'docs' / '.doc-profile').write_text('leaf\n')
         self.claude_home = base / 'claude-home'
         (self.claude_home / 'projects/-fxd12').mkdir(parents=True)
         self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
@@ -2199,6 +2268,10 @@ class AfterCompactionDeliveryRecordTests(unittest.TestCase):
         self.repo.mkdir()
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
         subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        # Item 3 (round 4): see AfterCompactionSliceSelfImportsTests.setUp -- this CLI form's own
+        # self-import needs an existing store or the harness profile now, for every client.
+        (self.repo / 'docs').mkdir()
+        (self.repo / 'docs' / '.doc-profile').write_text('leaf\n')
         self.claude_home = base / 'claude-home'
         (self.claude_home / 'projects/-fxd13').mkdir(parents=True)
         self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),

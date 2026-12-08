@@ -663,11 +663,28 @@ def cmd_slice(args, importer, mpaths, mstore):
         if result is not None:
             result["import_incomplete"] = bool(refreshed and refreshed.get("timed_out"))
         print(json.dumps(result) if result else "null")
+    elif args.kind == "compacted":
+        # The OpenCode plugin's own restart-recovery check (task item 2, docs/memory.md "After a
+        # compaction"): a plain, read-only lookup, never a self-import -- it must stay cheap on
+        # an ordinary new session's very first request, the common case, which has never
+        # compacted at all.
+        root = _resolve_project(args, mpaths)
+        result = {"compacted": slices.has_compaction(root, args.client, args.session)}
+        print(json.dumps(result) if args.json else str(result))
     else:
         root = _resolve_project(args, mpaths)
-        # Same client-specific gate as cmd_import's --client branch just above: OpenCode alone,
-        # never Claude/Codex's own documented self-import exception (D12).
-        gated_out = args.client == 'opencode' and args.session and not _store_creation_allowed(root, mpaths)
+        # The same store-creation gate as cmd_import's --client branch above, now for every
+        # client, not opencode alone: round 4's own reproduction found `recall slice
+        # after-compaction --client claude|codex ...`, called directly rather than through
+        # Claude/Codex's own hook entry, still created a store with neither an existing one nor
+        # the harness profile present. The exception this used to carve out for Claude/Codex (D12:
+        # "their own hook entry already applied this gate at that session's first turn") does not
+        # hold for this CLI form at all: Claude's and Codex's own hook (`_do_hook`, the SessionStart
+        # "compact" branch) never reaches this function -- it calls `slices.after_compaction_slice`
+        # directly and already applied `_store_creation_allowed` itself before doing so. This
+        # command's own self-import is reachable ONLY as a standalone CLI call (by hand, or by a
+        # test), for every client alike, so it must refuse exactly like the plugin's own call does.
+        gated_out = args.session and not _store_creation_allowed(root, mpaths)
         if args.client and args.session and not gated_out:
             try:
                 importer.import_session(root, args.client, args.session, budget=AFTER_COMPACTION_IMPORT_BUDGET)
@@ -740,7 +757,7 @@ def recall_main(argv):
     hook_p.add_argument("--client", required=True, choices=("claude", "codex"))
 
     slice_p = sub.add_parser("slice", parents=[common_sub])
-    slice_p.add_argument("kind", choices=("startup", "after-compaction"))
+    slice_p.add_argument("kind", choices=("startup", "after-compaction", "compacted"))
     slice_p.add_argument("--client")
     slice_p.add_argument("--session")
 

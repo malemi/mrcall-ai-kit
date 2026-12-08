@@ -178,12 +178,17 @@ def _history_key(entry, occurrence=0):
 def _load_prompt_history(reader, env):
     """Every prompt-history entry, indexed for the origin rule's rule 3.
 
-    `by_session[session_id]` holds `(entry, occurrence)` pairs with a session id (Claude Code,
-    Codex); `loose` holds the same pairs for a client whose history carries none (OpenCode),
-    matched by text alone. `occurrence` is the 0-based count of earlier entries in the same pool
-    with an equal normalized text (see `_history_key`). Drafts and image placeholders are kept
-    out of the match pools (never silently dropped from the source iteration itself) because
-    neither can ever be the text of a real message.
+    `by_session[session_id]` holds `(entry, occurrence, normalized)` triples with a session id
+    (Claude Code, Codex); `loose` holds the same triples for a client whose history carries none
+    (OpenCode), matched by text alone. `occurrence` is the 0-based count of earlier entries in
+    the same pool with an equal normalized text (see `_history_key`); `normalized` is that same
+    `match.normalize(entry.text)` call's own result, carried alongside rather than thrown away,
+    so `_match_prompt` below never has to recompute it candidate by candidate (task item 7: a
+    session with hundreds of candidates and a few large messages measured 22,552 `normalize`
+    calls -- 90,208 regex passes -- and 0.59 of a 1.73s hook call, the dominant, avoidable cost
+    behind "the write phase" overrunning the budget; this is what removes it). Drafts and image
+    placeholders are kept out of the match pools (never silently dropped from the source
+    iteration itself) because neither can ever be the text of a real message.
     """
     by_session = defaultdict(list)
     loose = []
@@ -198,9 +203,9 @@ def _load_prompt_history(reader, env):
         occurrence = seen[(pool_key, normalized)]
         seen[(pool_key, normalized)] += 1
         if entry.session_id:
-            by_session[entry.session_id].append((entry, occurrence))
+            by_session[entry.session_id].append((entry, occurrence, normalized))
         else:
-            loose.append((entry, occurrence))
+            loose.append((entry, occurrence, normalized))
     return by_session, loose
 
 
@@ -209,18 +214,25 @@ def _match_prompt(by_session, loose, session_id, text, skip=0):
     this client/session, or `None` when there is none at all to match against. `skip` is how many
     earlier operator messages of this session already consumed an entry with this normalized
     text (a DB-grounded count the caller supplies), so a second occurrence of a repeated prompt
-    or paste is matched to the SECOND history entry with that text, not the first one again."""
+    or paste is matched to the SECOND history entry with that text, not the first one again.
+
+    `text` (the message being classified) is normalized exactly once here, never once per
+    candidate the way `match.matches(candidate.text, text)` used to do it (task item 7): each
+    candidate's own normalized form was already computed once in `_load_prompt_history` and is
+    compared directly, so this whole function costs one `normalize` call plus a plain string
+    comparison per candidate, instead of two `normalize` calls per candidate."""
     if not by_session and not loose:
         return None, None
+    normalized_text = match.normalize(text)
     seen = 0
-    for candidate, occurrence in by_session.get(session_id, ()):
-        if match.matches(candidate.text, text):
+    for candidate, occurrence, normalized_candidate in by_session.get(session_id, ()):
+        if normalized_candidate == normalized_text:
             if seen == skip:
                 return True, (candidate, occurrence)
             seen += 1
     seen = 0
-    for candidate, occurrence in loose:
-        if match.matches(candidate.text, text):
+    for candidate, occurrence, normalized_candidate in loose:
+        if normalized_candidate == normalized_text:
             if seen == skip:
                 return True, (candidate, occurrence)
             seen += 1
@@ -487,6 +499,26 @@ def _history_only_sessions(reader, client, project_db, catalog, root, history_by
             break
         file_backed = session_id in discovered_ids
         ordered = sorted(pairs, key=lambda pair: pair[0].at if pair[0].at is not None else 0)
+        # The project a session's own prompt-history entries name (`entry.project`, resolved
+        # through `history_project`) decides whether this session is even a candidate for THIS
+        # project's store -- for a history-only session as much as a file-backed one (the exact
+        # defect this closes): `discovered_ids` names every session this CLIENT's files hold
+        # ANYWHERE on the machine (discovery walks every project directory, not just `root`'s
+        # own), so "file-backed" alone never meant "belongs to this project" -- it only ever
+        # meant "exists somewhere". Skipping this check for a file-backed session let a built-in
+        # command typed in one project's session reach every OTHER project's store too (its own
+        # `root` never entered into it at all): measured on this machine, 14 of 19 such rows in
+        # one store and 23 in another, all from sessions of other projects entirely. A real
+        # per-turn belonging check (`_belongs`/`_touches`, main loop above) already protects an
+        # ordinary file-sourced message; a built-in command has no turn of its own to run that
+        # check against, so this is the one place it must run instead.
+        project = None
+        for entry, _occurrence, _normalized in ordered:
+            project = cached_project(entry)
+            if project:
+                break
+        if project != str(root):
+            continue
         if file_backed:
             # The file already covers everything but a built-in command with arguments (see the
             # docstring above): narrow the candidates instead of walking `ordered` in full, so an
@@ -496,18 +528,11 @@ def _history_only_sessions(reader, client, project_db, catalog, root, history_by
             if not candidates:
                 continue
         else:
-            project = None
-            for entry, _occurrence in ordered:
-                project = cached_project(entry)
-                if project:
-                    break
-            if project != str(root):
-                continue
             candidates = ordered
             session_existed = store.session_exists(project_db, client, session_id)
             if not session_existed:
-                first_at = next((entry.at for entry, _occ in ordered if entry.at is not None), None)
-                last_at = next((entry.at for entry, _occ in reversed(ordered) if entry.at is not None), None)
+                first_at = next((entry.at for entry, _occ, _norm in ordered if entry.at is not None), None)
+                last_at = next((entry.at for entry, _occ, _norm in reversed(ordered) if entry.at is not None), None)
                 store.upsert_session(project_db, client, session_id, None, None, None, first_at, last_at)
                 added_sessions += 1
         activated = paths.is_active()
@@ -516,7 +541,7 @@ def _history_only_sessions(reader, client, project_db, catalog, root, history_by
         # schemes can never collide if this ever ran over the very same `pairs` twice; `N` is
         # this filtered list's own fixed position, stable across reimports like `ordered`'s.
         prefix = 'hist-cmd-' if file_backed else 'hist-'
-        for index, (entry, occurrence) in enumerate(candidates):
+        for index, (entry, occurrence, _normalized) in enumerate(candidates):
             msg_id = prefix + str(index)
             if store.message_exists(project_db, client, session_id, msg_id):
                 continue

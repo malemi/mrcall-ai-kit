@@ -20,23 +20,38 @@
  *    — one background service can serve more than one project's sessions).
  *
  * 2. After a compaction, give the session its own constraint back without storing a new
- *    operator message or spending an extra turn. Of the three paths a native probe found
- *    (memory-probes-20261207/opencode/NOTES.txt) — rewriting the next prompt, a synthetic
+ *    operator message or spending an extra turn -- and keep giving it back on EVERY request of
+ *    that session from the compaction on, not only the one that follows it (M2 task item 2; the
+ *    native round-5 defect D14: the first design delivered once and cleared its own mark, so the
+ *    model no longer knew the constraint one turn later). Of the three paths a native probe
+ *    found (memory-probes-20261207/opencode/NOTES.txt) — rewriting the next prompt, a synthetic
  *    message at `session.compaction.ended`, and a system part added by the `context` hook — only
- *    the third reaches the model exactly once, inside the very next primary request, without
- *    ever being stored (confirmed: the fixture provider saw the marker on that one request only,
- *    and the session's own `session_message` rows never carried it). This plugin tracks which
- *    sessions have a compaction pending and clears the flag the moment it has injected once, so
- *    a session that compacts mid-turn is covered by the rest of that same turn and a session
- *    that compacts between turns is covered by its next one.
+ *    the third reaches the model without ever being stored (confirmed: the fixture provider saw
+ *    the marker on that one request, and the session's own `session_message` rows never carried
+ *    it), so it is still the one this plugin uses; what changed is how long it keeps using it.
  *
- *    The pending flag is set from the `compaction` hook, not the `session.compaction.ended`
+ *    opencode/plugins/memory-delivery.js carries the actual per-session state machine (pure,
+ *    framework-free, unit-tested without starting a client: tests/test_memory_opencode_delivery.mjs).
+ *    It computes the after-compaction text once per compaction — the same bytes are then handed
+ *    back on every following request, so a provider can cache the request between two
+ *    compactions — and the `delivery` member of this module's own debug log records every one of
+ *    those requests, not just the first.
+ *
+ *    The recompute is armed from the `compaction` hook, not the `session.compaction.ended`
  *    event: the hook runs inline, before the summary request, on the very same call chain the
  *    continuing turn's next `context` hook belongs to; the event arrives through a separate
  *    `ctx.event.subscribe()` consumer loop that can still be mid-iteration when that `context`
- *    hook already fired for a compaction that happened mid-turn, so the flag landed one request
- *    too late (native defect D3). The event is still watched too, as a harmless, idempotent
- *    second chance for whichever ordering a future version gives these two signals.
+ *    hook already fired for a compaction that happened mid-turn. The old one-shot design treated
+ *    the event as a second arming of the very same compaction and delivered it twice (native
+ *    round-5 defect D16: 4 delivery rows for 2 real compactions); `createCompactionDelivery`'s
+ *    own `armFromEvent` only ever arms a session this process has no record of at all, so the
+ *    event can no longer re-arm what the hook already delivered for the same compaction.
+ *
+ *    The store-backed check (`slice compacted`) covers the host's background service restarting
+ *    mid-session: this plugin's own in-memory state starts empty again then, even for a session
+ *    that already compacted before the restart, so the very first `context` hook call for a
+ *    session this process has never seen asks the store once (never once per request) whether a
+ *    compaction already exists there.
  *
  * `session.viewed` is read only to decide the installation path above is not a candidate: a
  * `run` prompt and a typed prompt reach the `prompt` hook identically, so this plugin cannot
@@ -53,6 +68,7 @@ import { spawn } from "node:child_process"
 import { appendFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { createCompactionDelivery } from "./memory-delivery.js"
 
 const DEBUG = process.env.MRCALL_MEMORY_DEBUG
 function dbg(...args: unknown[]): void {
@@ -98,30 +114,55 @@ function importSession(ctx: any, sessionID: string): void {
   })
 }
 
+async function checkStoreForCompaction(directory: string, sessionID: string): Promise<boolean> {
+  const { status, stdout } = await run(
+    ["--project", directory, "slice", "compacted", "--client", "opencode", "--session", sessionID, "--json"])
+  if (status !== 0) return false
+  try {
+    return JSON.parse(stdout).compacted === true
+  } catch {
+    return false
+  }
+}
+
 export default {
   id: "mrcall-memory",
   async setup(ctx: any) {
     dbg("setup-start")
-    const pendingCompaction = new Set<string>()
+    const delivery = createCompactionDelivery()
 
     ctx.session.hook("compaction", async (input: any) => {
       const sessionID = input.sessionID
-      if (sessionID) pendingCompaction.add(sessionID)
+      if (sessionID) delivery.armFromHook(sessionID)
     })
 
     ctx.session.hook("context", async (input: any) => {
       const sessionID = input.sessionID
-      if (!sessionID || !pendingCompaction.has(sessionID)) return
-      pendingCompaction.delete(sessionID)
-      const directory = await sessionDirectory(ctx, sessionID)
-      if (!directory) {
-        dbg("context-hook-no-directory", sessionID)
-        return
+      if (!sessionID) return
+      if (delivery.needsStoreCheck(sessionID) || delivery.needsRecompute(sessionID)) {
+        const directory = await sessionDirectory(ctx, sessionID)
+        if (!directory) {
+          dbg("context-hook-no-directory", sessionID)
+          delivery.recordStoreChecked(sessionID, false)
+          delivery.recomputed(sessionID, undefined)
+        } else {
+          if (delivery.needsStoreCheck(sessionID)) {
+            delivery.recordStoreChecked(sessionID, await checkStoreForCompaction(directory, sessionID))
+          }
+          if (delivery.needsRecompute(sessionID)) {
+            const { status, stdout } = await run(
+              ["--project", directory, "slice", "after-compaction", "--client", "opencode", "--session", sessionID])
+            const text = status === 0 ? stdout.trim() : ""
+            delivery.recomputed(sessionID, text)
+            if (text) dbg("delivery-recomputed", sessionID, text.length)
+          }
+        }
       }
-      const { status, stdout } = await run(
-        ["--project", directory, "slice", "after-compaction", "--client", "opencode", "--session", sessionID])
-      const text = status === 0 ? stdout.trim() : ""
-      if (text) input.system.push({ type: "text", text })
+      const text = delivery.textFor(sessionID)
+      if (text) {
+        input.system.push({ type: "text", text })
+        dbg("delivery", sessionID, text.length)
+      }
     })
 
     // Not awaited: `setup` must return once the hooks and the loop below are registered, or the
@@ -139,10 +180,10 @@ export default {
             importSession(ctx, sessionID)
             break
           case "session.compaction.ended":
-            // A harmless second chance, idempotent with the `compaction` hook above (a `Set`):
-            // see the module docstring for why the hook, not this event, is the one load-bearing
-            // signal for the ordering `context` depends on.
-            pendingCompaction.add(sessionID)
+            // A fallback only for a session this process holds no record of at all (module
+            // docstring): once the `compaction` hook above has armed or delivered for a
+            // compaction, this event can never re-arm the same one a second time.
+            delivery.armFromEvent(sessionID)
             break
         }
       }

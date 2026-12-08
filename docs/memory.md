@@ -62,14 +62,24 @@ no backlog. Every reading command re-imports what the client files gained
 first, within a bounded time; a turn-end or session-end hook imports only its
 own session (named by the hook's own `transcript_path`), so a later read
 never has to catch up on a whole machine's history and a hook entry stays
-well under a second even on this machine's largest live session files,
-including a session's very first, largest read: a Claude Code or Codex
-reader given a deadline stops at the next clean record boundary once it is
-spent, rather than finishing the whole file regardless, and leaves the
-client catalog's own entry `'partial'` (never `'complete'`) with the cursor
-needed to resume exactly there, at the next hook firing or reading command's
-own top-up. The after-compaction text says so in a short, fixed sentence when
-the session it answers for is still in that state.
+at about one second — never a hard ceiling, since the deadline bounds only
+the reader's own loop and the small, fixed per-call work around it (opening
+the store, writing what was read) is not itself cut short — even on this
+machine's largest live session files, including a session's very first,
+largest read: a Claude Code or Codex reader given a deadline stops at the
+next clean record boundary once it is spent, rather than finishing the
+whole file regardless, and leaves the client catalog's own entry `'partial'`
+(never `'complete'`) with the cursor needed to resume exactly there, at the
+next hook firing or reading command's own top-up. The after-compaction text
+says so in a short, fixed sentence when the session it answers for is still
+in that state. A first import of a very large session costs one hook call
+per roughly one second of work it still needs once decompression (below)
+and the per-message classification both stay linear rather than quadratic;
+measured on this machine's own largest files: a 52 MB, 18,186-line Claude
+session and a 60 MB, 16,794-line Codex rollout each finish in the ONE call
+that discovers them (0.9s), and the largest compressed Codex rollout found
+(a 55 MB `.jsonl.zst`) needs 6 calls (0.9-1.2s each) before a 7th finds
+nothing left to read.
 
 A Claude Code session whose own file has already been deleted (the client's
 30-day default) is still imported, under the same session id and the same
@@ -118,11 +128,25 @@ read out of its `input` string by a regular expression whose capturing group
 was a textbook catastrophic-backtracking shape, and one real record (5,440
 characters, no adversarial intent — just many quote characters inside it)
 cost it 26 of a real 28-second read on this machine; a linear scan replaces
-it, with no backtracking risk at all regardless of input shape. A Claude Code
-or Codex file the operator cannot read, a line that fails to parse (other
-than a live file's still-growing last line), and a record of a type this
-import does not recognise at all are each a finding `recall status` shows,
-and the rest of that file, and every other file, still import.
+it, with no backtracking risk at all regardless of input shape. A second,
+later bottleneck — past the one-second budget once this one was fixed —
+was the write phase every import makes right after reading, for every
+client alike: classifying a message against this session's own
+prompt-history candidates (origin rule 3) renormalized the MESSAGE's own
+text once per candidate it was compared against, even though that text
+never changes across candidates within one classification; on a 151-message,
+52 MB real session with about 45 candidates per message this call alone
+cost 0.59 of a 1.73-second hook call (22,552 `normalize` calls, 90,208 regex
+passes) — quadratic in messages times candidates, and the dominant cost
+once reading itself was bounded. Both sides of the comparison are now
+normalized exactly once (the message's own text at the top of the
+classification, each candidate's own text once when the prompt history is
+first loaded), so the cost is linear in messages plus candidates, not their
+product. A Claude Code or Codex file the operator cannot read, a line that
+fails to parse (other than a live file's still-growing last line), and a
+record of a type this import does not recognise at all are each a finding
+`recall status` shows, and the rest of that file, and every other file,
+still import.
 
 OpenCode keeps every session in one shared database rather than one file
 each; the importer opens that one database once for its whole run — not once
@@ -204,10 +228,15 @@ hand, never implicitly. OpenCode has no hook of its own: the plugin's own
 `recall import --client opencode ...` and `recall slice after-compaction
 --client opencode ...` calls are its only entry points, so this same gate
 applies to them, never only to the Claude/Codex hook entry's own `recall
-hook` form. Claude's and Codex's own self-import through the second form (a
-mid-turn automatic compaction's own message, not yet through any turn-end
-import) keeps running regardless of the profile, since their own hook entry
-already applied this gate at that session's first turn.
+hook` form. The gate applies the same way to `recall slice after-compaction
+--client claude|codex ...` run directly, by hand or by a test, rather than
+through the hook: Claude's and Codex's own hook (`recall hook ... --client
+claude|codex`, the `SessionStart`/`compact` branch) never reaches this CLI
+form at all — it answers the after-compaction text itself, straight from
+the store, already past this same gate at that session's first turn — so
+this form has no case left where skipping the gate is actually needed, and
+refuses exactly like the plugin's own call where neither a store nor the
+profile exists yet.
 
 ## Origin
 
@@ -293,6 +322,24 @@ Codex's own prompt history is written by its TUI only and holds no record
 of a built-in command at all (neither typed nor as an envelope), so this
 recovery has nothing to find there.
 
+Every path that can turn a prompt-history entry into a message — a
+history-only session's own and a built-in command recovered from a
+file-backed one alike — applies the same project check first: the entry's
+own `project` field (Claude's prompt history carries one) must resolve to
+*this* project's root before any of its entries are even considered,
+whether or not the session's file still exists. Discovery itself walks
+every project directory a client's files hold, on every project's own
+import run, so a session being "file-backed" never by itself meant "backed
+by a file of *this* project" — only the per-turn belonging check
+(`_belongs`/`_touches`) the main import loop already runs ever meant that,
+and a built-in command has no turn of its own to run that check against.
+Skipping the project check for a file-backed session let a built-in
+command typed in one project's session reach every other project's store
+that happened to import the same client's files afterward — measured on
+this machine, 14 of 19 such rows in one store and 23 in another, all from
+sessions of other projects entirely; the project check now runs
+unconditionally, closing that gap.
+
 An injected record the client itself flags as meta (`isMeta`) and gives no
 origin at all — an instruction/environment dump, a skill body, a task
 notification, any record the client marks this way without also marking who
@@ -335,24 +382,52 @@ After a compaction, the session is given its own operator messages back,
 verbatim, with its latest checkpoint when one exists, bounded to a hard
 8,192 UTF-8 bytes, envelope included, with the same cut-in-place-with-a-mark
 and counted-omission rule as the startup member above. Claude Code and
-Codex receive it through the `SessionStart`/`compact` hook each offers.
-OpenCode has no hook after a compaction; the plugin instead carries the text
-through its `context` hook, which reaches only the next primary request and
-is never persisted to any stored message — the one path, of the three the
-probe found, that satisfies both "no extra turn is spent" and "never stored
-as a new operator message" at once (measured-support table above). Because
+Codex receive it through the `SessionStart`/`compact` hook each offers, once
+per compaction, exactly at the next turn.
+
+OpenCode has no hook after a compaction; the plugin instead carries the
+text through its `context` hook, which runs before every primary request —
+the one path, of the three the probe found, that satisfies both "no extra
+turn is spent" and "never stored as a new operator message" at once
+(measured-support table above). Unlike Claude Code and Codex, that hook
+runs before EVERY request of a session, not only the one right after a
+compaction, so the plugin itself (`opencode/plugins/memory.ts`, its own
+state machine in `opencode/plugins/memory-delivery.js`) is what decides how
+long the text stays in force: it computes the text once per compaction —
+the `compaction` hook arms the next `context` call to recompute it — and
+then hands back that exact same string, byte for byte, on every following
+request of that session until the NEXT compaction arms a fresh one, so a
+provider can cache the unchanging part of the request between two
+compactions. Nothing beyond that cached string is ever added: the cost to
+each request from a compaction on is the system part's own byte count (the
+same hard 8,192-byte bound above), delivered with no extra model call and
+no extra `recall` process once the text is cached. The `session.compaction.
+ended` event is watched too, but only as a fallback for a session the
+plugin's own in-memory state has never armed at all by either signal —
+once the hook has armed or delivered for a given compaction, the event
+(which can still arrive after the hook, from a separate, asynchronous
+event loop) can no longer re-arm the very same one a second time.
+
+The plugin's own in-memory state does not survive the host's background
+service restarting; after one, the plugin asks the store once per session
+— never once per request — whether a compaction already exists there
+(`recall slice compacted --client opencode --session ID`, a plain read-only
+lookup that never self-imports and never creates a store) the first time it
+sees that session with no local record at all, and arms a recompute from a
+positive answer exactly as the `compaction` hook would have. Because
 OpenCode itself never stores this text anywhere, the client's own record
 cannot show that it was delivered; the store's own `after_compaction_
-deliveries` table — one row per delivery, holding its time, byte count and,
-where a compaction record for that session already exists by then, the
-compaction it answers — and the plugin's own debug log are the only
-evidence on this client, shown by `recall status` — a stated limit, not
-something this milestone works around. Every delivery, on every client,
-writes this same row; Claude Code's and Codex's own hook payloads give the
-client's record a second, independent confirmation this table does not
-need to carry alone. The checkpoint itself — the hand-off a session writes
-as its context grows — is M3; M2 delivers only the transport that would
-carry it.
+deliveries` table — one row per COMPACTION (never one per request the
+cached text is reused for), holding its time, byte count and, where a
+compaction record for that session already exists by then, the compaction
+it answers — and the plugin's own debug log (which records every actual
+delivery to a request, cached reuse included) are the only evidence on this
+client, shown by `recall status` — a stated limit, not something this
+milestone works around. Claude Code's and Codex's own hook payloads give
+their own client's record a second, independent confirmation this table
+does not need to carry alone for them. The checkpoint itself — the hand-off
+a session writes as its context grows — is M3; M2 delivers only the
+transport that would carry it.
 
 ## Measured support
 
@@ -364,7 +439,7 @@ means read in that version's source rather than exercised in a run.
 |---|---|---|---|
 | Turn-end hook | Observed: `Stop` (success) or `StopFailure` (a failed turn) | Observed: `Stop`; the turn's final answer is already in the rollout when it fires | No turn-end hook; the plugin's prompt/context hooks substitute, and `session.execution.*` marks a turn ending |
 | Session-end hook | Observed: fires on exit, SIGINT, SIGTERM, SIGHUP, never SIGKILL; about 1.4s to run | Observed, but not dependable: a background process sends it ~60s after the last client detaches, sometimes more than once, never after that process is killed | Not delivered for any session; killing the terminal client does not stop a turn, the background service finishes it |
-| After-compaction delivery | Observed: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Observed: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction and inside the same turn after an automatic one | No hook after compaction; of the three paths the probe found (rewriting the next prompt, a synthetic message on `compaction.ended`, the `context` hook's system part), only the `context` hook reaches the model without polluting a stored message or spending an extra model call (native proof: `tests/test_memory_opencode_native.py`); it is what the plugin uses |
+| After-compaction delivery | Observed: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Observed: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction and inside the same turn after an automatic one | No hook after compaction; of the three paths the probe found (rewriting the next prompt, a synthetic message on `compaction.ended`, the `context` hook's system part), only the `context` hook reaches the model without polluting a stored message or spending an extra model call; it is what the plugin uses, now caching the text per compaction and reusing it on every later request of that session (`opencode/plugins/memory-delivery.js`, unit-tested without a client: `tests/test_memory_opencode_delivery.mjs`). A single-compaction, single-next-request round trip was native-proved (`tests/test_memory_opencode_native.py`, round 5); a native run across several requests and a second compaction, and across the host's background service restarting mid-session, is not yet re-proved against this cached design |
 | Hook trust | None required | Observed: an untrusted hook definition is skipped silently; the operator trusts once per hooks-file path, event, group and handler, over a hash of the command string | Source: no trust step for a plugin |
 | Prompt history completeness | Observed: written by the interactive terminal only, and drops a prompt identical to the one before it — not complete even for terminal use | Observed: written by the TUI only, not by `exec`, a resumed `exec`, or a raw app-server client | Observed: written by the full TUI only, holds at most 50 entries with no session/time/directory, cleared at the next TUI start if in the old (v1) record shape |
 | Origin marking in the client's own record | Observed: a typed prompt is marked `origin.kind: human`; a headless prompt is marked `promptSource: sdk` | Observed: typed and API-submitted messages share one `content_item_kinds: ["user.text"]` marking with several injected classes (supervision envelopes, the model's question-tool replies, `exec` prompts) — origin there needs the prompt-history match, not the mark alone | Observed: a command expansion and a `run` prompt reach the plugin's own `prompt` hook with the identical shape as a typed one, so the plugin itself cannot tell them apart. Two reader-side facts the database itself carries can: an installed command's on-disk `$ARGUMENTS` template matched against the message text, and `session_v2.time_viewed` (set only once OpenCode's full terminal client has displayed the session, never for `run`/`mini`/ACP/`serve`) |

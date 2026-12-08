@@ -565,6 +565,10 @@ if $DO_MEMORY; then
     # `recall on opencode` (shared/memory/register.py) symlinks it into the
     # live plugin directory; installing the feature does not.
     add_one "$SCRIPT_DIR/opencode/plugins/memory.ts" "$KIT_GLOBAL/memory-opencode/memory.ts"
+    # memory.ts imports this sibling by relative path; `recall on opencode`'s own symlink
+    # (shared/memory/register.py, mutate_opencode) follows the TARGET's own directory when
+    # resolving that import, so the sibling has to live right beside it here too.
+    add_one "$SCRIPT_DIR/opencode/plugins/memory-delivery.js" "$KIT_GLOBAL/memory-opencode/memory-delivery.js"
   fi
 fi
 if $DO_SCOPE; then

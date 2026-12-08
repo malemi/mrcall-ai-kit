@@ -220,6 +220,27 @@ def after_compaction_slice(root, client, session_id, env=None):
         conn.close()
 
 
+def has_compaction(root, client, session_id, env=None):
+    """Whether `client`/`session_id` already has at least one compaction recorded for this
+    project -- a plain, read-only lookup against the `compactions` table, never `_refresh`'s own
+    bounded re-import first: the OpenCode plugin is the one caller (its own in-memory "pending
+    compaction" state is lost whenever its host service restarts, item 2's own "the plugin learns
+    again from the store" requirement), and it needs this answer on every session it has no
+    in-memory record for yet, including an ordinary new session that has never compacted at all
+    -- a heavier call here would tax exactly that common case. `False`, never an exception, when
+    the repository has no store yet (creates none, like every other slice)."""
+    db_path = paths.project_db_path(root, env, ensure=False)
+    if not db_path.exists():
+        return False
+    conn = store.open_project_db(root, env)
+    try:
+        return conn.execute(
+            'SELECT 1 FROM compactions WHERE client=? AND session_id=? LIMIT 1',
+            (client, session_id)).fetchone() is not None
+    finally:
+        conn.close()
+
+
 def record_after_compaction_delivery(root, client, session_id, text, env=None):
     """D13 (native, round 2): one row per time `text` (the already-enveloped after-compaction
     text `after_compaction_slice` returned) was actually handed to a session -- on OpenCode,
