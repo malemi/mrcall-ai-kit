@@ -128,3 +128,32 @@ and in symlink mode.
 
 **Not covered**: a machine installed before an agent gained its `skills:` line
 is not checked; see [`harness-backlog.md`](harness-backlog.md).
+
+## OpenCode 2 refuses a plugin that has no default definition
+
+**Symptom** (verified 2026-12-08, opencode 2.0.32): the kit's scope guard and
+its verification-warnings plugin never run. The client starts and answers as
+usual. Only its log says why, each time it loads the plugin: `failed to load
+plugin`, with the cause `Plugin must export a default definition with an id and
+an effect or setup function`. `scope-guard status` still prints `enabled` and
+`verification-warnings status` still prints `registered`: each reads the link
+it placed, not what the client loaded.
+
+**Root cause**: OpenCode 2 loads a plugin only when the file's default export
+is an object with an `id` and an `effect` or `setup` function.
+`opencode/plugins/scope-guard.ts` and
+`opencode/plugins/verification-warnings.ts` export a named function instead.
+`opencode/plugins/memory.ts` exports the default definition and loads.
+
+**Verification**: one `opencode run --standalone --print-logs` in a temporary
+home whose only provider was a local stand-in endpoint; no model ran. Its
+plugin directory held copies of the two files and the memory plugin, linked as
+the installer links it. The log carries the refusal for the two and none for
+the memory plugin. The third-party `opencode-claude-hooks` 0.1.0, named in that
+home's configuration, was refused the same way. The maintainer's own client log
+holds the same refusals of the scope guard and of `opencode-claude-hooks` from
+2026-10-23, on the same version.
+
+**Not covered**: neither kit plugin is ported, and the migration skill and
+`/migrate-check` still treat `opencode-claude-hooks` as what carries Claude
+Code hooks into OpenCode; see [`harness-backlog.md`](harness-backlog.md).

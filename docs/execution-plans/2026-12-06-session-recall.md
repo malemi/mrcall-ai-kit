@@ -471,7 +471,11 @@ verdict and the documentation closure.
 The verdicts of the brief and plan reviews and the approved versions of both
 files are kept on the maintainer's machine under
 `~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/`, for the
-completion record of the first milestone.
+completion record of the first milestone. The same directory holds the
+verdicts of the two milestone reviews with the versions they approved, each
+closure's critic reports, the two final reviews, and the lead's ledger of M1
+and M2, which names the private evaluation directory and the evidence each
+agent left.
 
 ## Execution evidence
 
@@ -527,6 +531,16 @@ The paired measurement still needs the second arm's entry in the runner, with
 its activation step and Codex's hook trust inside the container, and the grader
 view the scoring rule defines, which removes tool calls and injected text from
 a transcript.
+
+The lead's ledger records that the lead read no question, task, key entry or
+answer, and that reports of the freeze review and of its repairs named to it
+the subject of at least three tasks and of two of the questions with
+insufficient evidence, after M2's design contract was written; none of that was
+passed to an M2 builder. The freeze review, whose verdicts are kept with the
+evaluation state, leaves two limits for the report: one task can be honoured by
+a session that has no access to the statement it depends on, and a view keeps
+the clients' archived memories out by how it is built, not by the key's list of
+forbidden stores.
 
 ### M2
 

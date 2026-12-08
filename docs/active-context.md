@@ -1,5 +1,5 @@
 ---
-doc_baseline_commit: a838ce00b6b070d799372262767f78d82230d70e
+doc_baseline_commit: 443f161b7e26577bb965d56dc684ed71afe7d638
 doc_baseline_date: 2026-12-08
 ---
 
@@ -97,8 +97,8 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
   depends on coexistence settings; do not infer support from the version alone.
 - OpenCode's measured explicit-directory paths do not establish substantial
   development, interactive behavior, or its `orchestrator` role.
-- Scope-guard capabilities beyond the documented real-client paths remain
-  unverified; incidental guard observations do not establish full support.
+- Scope-guard capabilities beyond the documented real-client paths are unverified. OpenCode 2.0.32
+  refuses the scope-guard and verification-warnings plugins while their `status` reports them on.
 - A routed session can skip its instructed session-memory file. A model can
   also misuse an installed model-invocable `nr`; both boundaries still rely on
   instructions rather than deterministic interception.

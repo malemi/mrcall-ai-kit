@@ -8,9 +8,9 @@ brief: ../briefs/2026-11-13-supervision-controller-repair.md
 
 The [brief](../briefs/2026-11-13-supervision-controller-repair.md) is APPROVED by
 the `reviewer` agent on its third pass. The lead is Claude Code session
-`2c135815-d75a-450a-b4e2-c2f206c2e8e7`; its
-[session memory](../sessions/2c135815-d75a-450a-b4e2-c2f206c2e8e7.md) holds the
-verified evidence beyond the brief.
+`2c135815-d75a-450a-b4e2-c2f206c2e8e7`; its session memory, the untracked file
+`docs/sessions/2c135815-d75a-450a-b4e2-c2f206c2e8e7.md` on the maintainer's
+machine, holds the verified evidence beyond the brief.
 
 ## Authorization
 

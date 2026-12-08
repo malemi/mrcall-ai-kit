@@ -28,6 +28,10 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/verification-warnings/r
 
 Use `claude` or `opencode` for those clients. Codex registration still requires
 its native hook trust review; registration alone does not establish activation.
+OpenCode 2.0.32 refuses the kit's plugin for this feature, so registering
+`opencode` there delivers no notification
+([known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition));
+the direct check does not depend on the client.
 
 Each native session needs an explicit binding to its actual runtime identifier,
 canonical repository, worktree Git directory and existing task:

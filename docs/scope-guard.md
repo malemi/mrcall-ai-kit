@@ -107,7 +107,7 @@ installed user-facing client.
 |---|---|---|---|
 | Claude Code | Native `Write` and `Edit` pre-tool events | Partially verified: v2.1.252 main-session `Edit` under `-p` | Interactive and `Write` coverage, scope transition, resume, and subagent write |
 | Codex | Native `apply_patch` pre-tool events, including every target in a multi-file patch | Unverified | Trust/activation, single and multi-file patches, system-message visibility, resume, code-mode call, and subagent write |
-| OpenCode | `write`, `edit`, and `apply_patch` plugin events | Unverified | Compatible plugin version, error/context visibility, all mutation tools, resume, and subagent write |
+| OpenCode | `write`, `edit`, and `apply_patch` plugin events | Does not load on 2.0.32, which refuses the plugin's shape ([known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)); unverified on OpenCode 1 | Whether OpenCode 2 offers a hook before a file mutation, then a port to the shape it loads, then error/context visibility, all mutation tools, resume, and subagent write |
 
 Exact runtime versions and observed capability labels are recorded here only
 after those tests run. Until then, this matrix deliberately makes no claim that
@@ -153,9 +153,11 @@ decision and the runtime's write. These are documented limits, not implied
 coverage.
 
 Activation also depends on each runtime loading and trusting its registered
-hook or plugin. Status output must distinguish installed, registered, active,
-and measured capability; adapter failure must never masquerade as successful
-enforcement.
+hook or plugin. `status` reports what the kit registered, not what the client
+loaded: `not installed`, `installed, dormant`, `enabled`, and for Codex
+`registered; trust unverified`. On OpenCode 2.0.32 it prints `enabled` for a
+plugin the client refuses
+([known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)).
 
 ## Harness migration
 

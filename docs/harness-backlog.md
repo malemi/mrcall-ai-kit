@@ -63,6 +63,45 @@ what those two clients' files gained enters the startup text only after a hook
 or a reading command. Closing it: keep the parsed prompt histories and the
 directory-to-project answers between calls, keyed by the files' size and time.
 
+## OPEN — two of the kit's OpenCode plugins do not load in OpenCode 2
+
+**Logged**: 2026-12-08. OpenCode 2.0.32 refuses `opencode/plugins/scope-guard.ts`
+and `opencode/plugins/verification-warnings.ts`, and each feature's `status`
+still reports it on
+([known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)).
+The suite calls the verification-warnings plugin's function directly and checks
+where the scope guard's file is installed; no test loads either in the client.
+Closing it: establish whether OpenCode 2 gives a plugin a point before a file
+mutation, which the scope guard needs and no probe has shown; port both plugins
+to the default definition; make each `status` tell a registered plugin from a
+loaded one; load every kit plugin in the installed client in a native trial, as
+`tests/memory_opencode_native.py` does for the memory plugin; and decide what
+the migration skill does with Claude Code hooks while `opencode-claude-hooks`
+is refused too.
+
+## OPEN — the gate accepts a link that only the maintainer's machine can follow
+
+**Logged**: 2026-12-08. The link check asks whether a target exists on disk
+(`check_dead_links` in `shared/scripts/doc-check.py`). A target outside the
+repository exists only on the machine that made it, and one Git ignores exists
+only in the checkout that made it, so the gate passes there and fails in
+another clone.
+`docs/briefs/2026-11-13-supervision-completion-failure.md` links fourteen files
+under the maintainer's home directory. Closing it: report a link whose target
+Git does not track, in the repository or in the nested repository that holds
+it, and write those fourteen as plain paths.
+
+## OPEN — Codex supervision does not see a worker whose rollout is compressed
+
+**Logged**: 2026-12-08. The Codex transport finds a session's workers by
+listing `rollout-*.jsonl` in the day directories from the day before the task
+began (`_scan_workers` in `codex/supervision/transport.py`). Codex names a
+compressed rollout `.jsonl.zst`, so a worker first looked for after its file
+was compressed is not found, and its usage is missing from the task's spend. A
+worker found earlier keeps its last reading. Closing it: list both names and
+read a compressed rollout through `zstd`, as `shared/memory/codex_reader.py`
+does.
+
 ## Oversized docs — reviewed
 
 One line per document the gate's oversized advisory has named, with the verdict
@@ -107,7 +146,7 @@ that settled it. A document listed here is never asked about again.
 - `docs/supervision.md` — **keep whole**, 402 lines, 2026-11-25. It is one
   capability's durable contract, read by section: what Python enforces, what a
   model judges, the Claude adapter, removal and measured support.
-- `docs/execution-plans/2026-12-06-session-recall.md` — **keep whole**, 676
+- `docs/execution-plans/2026-12-06-session-recall.md` — **keep whole**, 690
   lines, 2026-12-08. One active plan read by milestone: its seven milestones
   share one design section and one per-client table, and its closing section is
   the completed first delivery, the record the later milestones start from.
