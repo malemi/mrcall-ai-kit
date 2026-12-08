@@ -62,7 +62,14 @@ no backlog. Every reading command re-imports what the client files gained
 first, within a bounded time; a turn-end or session-end hook imports only its
 own session (named by the hook's own `transcript_path`), so a later read
 never has to catch up on a whole machine's history and a hook entry stays
-well under a second even on this machine's largest live session files.
+well under a second even on this machine's largest live session files,
+including a session's very first, largest read: a Claude Code or Codex
+reader given a deadline stops at the next clean record boundary once it is
+spent, rather than finishing the whole file regardless, and leaves the
+client catalog's own entry `'partial'` (never `'complete'`) with the cursor
+needed to resume exactly there, at the next hook firing or reading command's
+own top-up. The after-compaction text says so in a short, fixed sentence when
+the session it answers for is still in that state.
 
 A Claude Code session whose own file has already been deleted (the client's
 30-day default) is still imported, under the same session id and the same
@@ -96,6 +103,18 @@ record of a type this import does not recognise at all are each a finding
 `recall status` shows, and the rest of that file, and every other file,
 still import.
 
+OpenCode keeps every session in one shared database rather than one file
+each; the importer opens that one database once for its whole run — not once
+per session for discovery, then again for each session's own change check
+and read — and reuses the same connection throughout. The limit this leaves:
+reading that database when it already carries a write-ahead (`-wal`) file —
+the ordinary case while the client itself is running — still goes through
+SQLite's own shared index (`-shm`), which SQLite opens for locking and
+creates if it is missing, even on a connection this importer opens read-only;
+neither the database nor its write-ahead file is ever written. Without a
+`-wal` file at all (the client not currently running), nothing beside the
+database itself is opened for writing or created.
+
 ## Compaction sizes
 
 `recall status` lists the context size recorded at every compaction, per
@@ -104,7 +123,12 @@ itself recorded it, never a cumulative counter: on Codex, the input tokens
 of the last request before the compaction and the model window in force,
 from that request's own `token_count` record — never the thread's
 cumulative `token_usage_record` counter, which only ever grows and is not a
-context size at all. On OpenCode, the compaction's own row carries no size;
+context size at all. The "model" column, likewise, is the model *in force at
+that compaction*, read from Codex's own `thread_settings_applied` record as
+of that point in the rollout, not the session's own last/current model: a
+session that later switches models must not have that change retroactively
+relabel an earlier compaction it had nothing to do with. On OpenCode, the
+compaction's own row carries no size;
 the size is the last assistant message's own token fields (input, both
 cache directions, output, reasoning) summed, the one source a compaction
 row sits right after. Claude Code's own `compactMetadata` already carries
@@ -129,8 +153,8 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 | `recall open` | This project's open operator messages — not yet reflected in a document. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable. Refuses a reference that is not an operator message of this project. |
 | `recall status` | Store path and size, counts by client/origin/state, time of the last import, findings, after-compaction deliveries by client, each client's registration state, and each client's own retention of session files (read from the client's settings, never changed). |
-| `recall import [--rebuild]` | Brings the store up to date; first use creates it. The first, untimed run against a whole machine's history reports progress on standard error, one line per client it has anything to do for and one every 200 newly scanned files; a client with nothing new to scan stays silent, and no other command (a hook, the bounded top-up every reading command runs, or the startup text) ever prints this. |
-| `recall forget` | Removes this project's store, after confirmation (`--yes`). |
+| `recall import [--rebuild]` | Brings the store up to date; first use creates it. The first, untimed run against a whole machine's history reports progress on standard error, one line per client it has anything to do for and one every 200 newly scanned files; a client with nothing new to scan stays silent, and no other command (a hook, the bounded top-up every reading command runs, or the startup text) ever prints this. The project database carries its own layout version; a store from an earlier one is refused — on every command, with one line naming this form — unless this is that form with `--rebuild`, which instead drops and re-derives every record from the client files again, keeping the reconciliation state (`reconciled`/`nothing-durable`/their destination) of every reference it could still read from the old layout. |
+| `recall forget` | Removes this project's store, after confirmation (`--yes`): the project database and the store root's own catalog rows for it (the per-file cursor/status cache and the prompt-history dedup keys), so a later `recall import` starts genuinely from scratch, the same as a first import, rather than finding every client file still marked seen and importing nothing into the now-empty database. |
 | `recall on [CLIENT...]` / `recall off [CLIENT...]` | Activation, described above. |
 
 `--project PATH` names another project; `--all-projects` widens a search
@@ -177,7 +201,19 @@ carries no session at all, so a textual match against it is sound evidence
 only for a session the client's full terminal (TUI) could actually have
 produced it in: a `run`/headless session's message that happens to equal an
 unsent TUI draft elsewhere in the history is coincidence, never promoted to
-`operator`, and stays `unknown`.
+`operator`, and stays `unknown`. Which session counts as "the TUI could have
+produced it" is read per session, not merely from whether it lives in the
+current (v2) tables: a session stored only in the legacy (v1-table) tables,
+or one already in `session_v2` but under a release-1.x version string (real
+data on this machine: every `session_v2` row it has, release `1.17.18`,
+carries `time_viewed` NULL regardless of whether the TUI displayed it,
+because that tracking postdates the release line), each predate
+`time_viewed` entirely and were always written by the one front end that
+existed then, so each is treated the same as a release-2-or-later `session_v2`
+session the TUI has since displayed; only that last kind, before its own
+`time_viewed` is reached (a `run`/headless session, or a brand-new
+interactive one before the view event catches up), gets the text match
+withheld.
 
 An instruction/environment dump and a skill body never reach OpenCode's own
 origin check at all: the client keeps each as a `system`- or `skill`-typed
@@ -201,6 +237,19 @@ and only if it already exists, so a project that has never used supervision
 never gets one created as a side effect of `recall import`. OpenCode has no
 supervision transport reading its sessions at all, so this check never has
 anything to consult there — a stated limit, not a silent gap.
+
+On Claude Code, a typed custom slash command or skill invocation is stored
+as the operator's own text the way it was actually typed (command name and
+its arguments, e.g. `/probe alpha beta`), never the raw `<command-name>`/
+`<command-args>` envelope the client's own record carries it in, and this is
+true whether its session file still exists or only its prompt-history entry
+does — but only when it was typed *with* arguments: a bare command (and, on
+any client, `!`-prefixed shell-mode input) is never stored as a message at
+all, in a file-backed session or a history-only one alike, matching what the
+client itself does (a bare command the model never sees is not sent to it as
+one). `recall accounting` puts a bare command or shell-mode history entry in
+its own class, separate from a real, unsent draft or a genuine matching
+failure.
 
 ## Automatic uses
 

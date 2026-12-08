@@ -48,9 +48,9 @@ def build_fixture(env):
     conn = sqlite3.connect(str(db_path))
     conn.executescript(SCHEMA)
 
-    def insert_v2(session_id, parent_id, directory, model, time_viewed=None, agent='build'):
+    def insert_v2(session_id, parent_id, directory, model, time_viewed=None, agent='build', version='2.0.32'):
         conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                      (session_id, 'proj', parent_id, directory, 'fixture title', '2.0.32', agent,
+                      (session_id, 'proj', parent_id, directory, 'fixture title', version, agent,
                        json.dumps({'id': model, 'providerID': 'fixture'}), 1000, 2000, time_viewed))
 
     def insert_msg(session_id, mtype, seq, at, data):
@@ -92,6 +92,14 @@ def build_fixture(env):
     insert_v2('ses_D', None, PROJECT + '/sub', 'fixture-model', time_viewed=6000)
     insert_msg('ses_D', 'user', 0, 3000, {'text': 'EXPANDED-FIXTURE for GADGET, go.'})
     insert_msg('ses_D', 'assistant', 1, 3100, {'content': [{'type': 'text', 'text': 'FIXTURE-ANSWER-SUB'}]})
+
+    # Session E: lives in session_v2 (not the legacy tables) but under a release-1.x version
+    # string, with time_viewed still NULL -- the real shape found on this machine (task item 1):
+    # every session_v2 row it has, release 1.17.18, carries time_viewed NULL regardless of
+    # whether the TUI displayed it, because that tracking postdates the release line.
+    insert_v2('ses_E', None, PROJECT, 'fixture-model', time_viewed=None, version='1.17.18')
+    insert_msg('ses_E', 'user', 0, 4000, {'text': 'FIXTURE-RELEASE-ONE typed in the old TUI'})
+    insert_msg('ses_E', 'assistant', 1, 4100, {'content': [{'type': 'text', 'text': 'FIXTURE-ANSWER-RELEASE-ONE'}]})
 
     # Session C: legacy-only (v1 shape), never migrated to session_v2 at all.
     conn.execute('INSERT INTO session VALUES(?,?,?,?,?,?,?,?,?)',
@@ -160,7 +168,7 @@ def main():
         files = list(oc.discover_session_files(env))
         ids = {f.session_id for f in files}
         check('discovers the root sessions and the legacy-only one, not the child',
-              ids == {'ses_A', 'ses_B', 'ses_C', 'ses_D'})
+              ids == {'ses_A', 'ses_B', 'ses_C', 'ses_D', 'ses_E'})
 
         entry_a = next(f for f in oc.discover_session_files(env) if f.session_id == 'ses_A')
         result = oc.read_session(entry_a, None, env)
@@ -204,6 +212,15 @@ def main():
         result_c = oc.read_session(entry_c, None, env)
         check('legacy-only session yields its one user message', [m.text for m in result_c.messages] == ['FIXTURE-LEGACY-PROMPT'])
         check('legacy-only session final answer assembled from its text part', result_c.turns[0].final_answer == 'FIXTURE-LEGACY-ANSWER')
+        _cwd_c, _model_c, front_end_c = oc.session_meta(result_c.cursor)
+        check('front_end is tui for a legacy (v1) session, never conflated with "never viewed"',
+              front_end_c == 'tui')
+
+        entry_e = next(f for f in oc.discover_session_files(env) if f.session_id == 'ses_E')
+        result_e = oc.read_session(entry_e, None, env)
+        _cwd_e, _model_e, front_end_e = oc.session_meta(result_e.cursor)
+        check('front_end is tui for a session_v2 row from release 1.x, time_viewed NULL regardless',
+              front_end_e == 'tui')
 
         activity = oc.turn_activity(str(db_path), 'ses_A', env)
         turn_with_edit = next(v for v in activity.values() if v['files'] or v['commands'])

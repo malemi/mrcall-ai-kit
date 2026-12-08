@@ -255,6 +255,66 @@ class CodexCompactionSizeTests(unittest.TestCase):
         self.assertEqual(compaction.window, 258400)
 
 
+class CodexCompactionModelTests(unittest.TestCase):
+    """Task item 6: a compaction carries the model *in force at that compaction*, never the
+    session's own last model -- a `thread_settings_applied` record after an earlier compaction
+    switched models must not retroactively relabel that earlier one (the verifier's real-data
+    repro: "12 of 77 Codex rows carry the session's last model, not the model in force")."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.day_dir = base / 'codex-home/sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+
+    def _token_count(self, at, input_tokens, window=258400):
+        return {'type': 'event_msg', 'timestamp': at, 'payload': {
+            'type': 'token_count',
+            'info': {'last_token_usage': {'input_tokens': input_tokens}, 'model_context_window': window}}}
+
+    def test_two_compactions_under_two_models_each_keep_their_own(self):
+        session_id = '01afixturecompactmodel00000000000a'
+        records = [
+            _record('session_meta', {'id': session_id, 'session_id': session_id, 'cwd': '/repo',
+                                      'source': 'vscode', 'originator': 'codex-tui'}, at='2026-01-01T00:00:00Z'),
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:00Z', 'payload': {
+                'type': 'thread_settings_applied', 'thread_settings': {'model': 'fixture-model-one'}}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'cm-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FIXTURE-CM-ONE'}]}},
+            self._token_count('2026-01-01T00:00:02Z', 220000),
+            _record('compacted', {'message': ''}, at='2026-01-01T00:00:03Z'),
+            self._token_count('2026-01-01T00:00:04Z', 4000),
+            # The session switches models before its second compaction: only this later one may
+            # carry the new model.
+            {'type': 'event_msg', 'timestamp': '2026-01-01T00:00:05Z', 'payload': {
+                'type': 'thread_settings_applied', 'thread_settings': {'model': 'fixture-model-two'}}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:06Z', 'payload': {
+                'type': 'message', 'id': 'cm-msg-2', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FIXTURE-CM-TWO'}]}},
+            self._token_count('2026-01-01T00:00:07Z', 230000),
+            _record('compacted', {'message': ''}, at='2026-01-01T00:00:08Z'),
+            self._token_count('2026-01-01T00:00:09Z', 5000),
+        ]
+        path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        from memory.reader import session_file
+        entry = session_file(path, 'codex', session_id)
+        result = codex_reader.read_session(entry, None)
+        by_at = {}
+        for compaction in result.compactions:
+            by_at[compaction.at] = compaction.model  # last entry per `at` carries the final model
+        models = sorted(set(by_at.values()))
+        self.assertEqual(models, ['fixture-model-one', 'fixture-model-two'])
+        first_at = min(c.at for c in result.compactions if c.pre_tokens == 220000)
+        second_at = min(c.at for c in result.compactions if c.pre_tokens == 230000)
+        self.assertEqual(by_at[first_at], 'fixture-model-one')
+        self.assertEqual(by_at[second_at], 'fixture-model-two')
+
+
 class CodexIncrementalReadTests(unittest.TestCase):
     """The reader resumes an uncompressed, already-seen rollout from its own byte offset,
     parsing only what was appended since the last call (the hook's one-second budget on a large,

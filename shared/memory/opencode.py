@@ -28,8 +28,14 @@ Origin evidence this reader adds, beyond the generic rule in `origin.py`:
   - `session_meta(cursor)` reports a `front_end` of `"tui"` when `session_v2.time_viewed` is set
     (OpenCode persists this the first time its full terminal client displays the session; a
     headless `run`, `mini`, ACP or `serve` front end never sets it, confirmed against a native
-    probe: memory-probes-20261207/opencode/NOTES.txt) and `None` otherwise. Nothing distinguishes
-    a `run` prompt from a typed one at submission time: both reach the plugin's `prompt` hook
+    probe: memory-probes-20261207/opencode/NOTES.txt), when the session lives only in the legacy
+    (v1-table) tables, or when a `session_v2` row's own `version` names a release 1.x build —
+    every one of these predates `time_viewed` tracking entirely (real data on this machine: every
+    `session_v2` row it has, release `1.17.18`, carries it NULL) and was written by the one full
+    terminal front end that existed at the time, so each is "tui" too, never conflated with a
+    release-2-or-later `session_v2` row `time_viewed` has not yet reached — and `None` only for
+    that last case. Nothing distinguishes a `run` prompt from a typed one at submission time:
+    both reach the plugin's `prompt` hook
     with the identical shape, and both are stored identically in `session_message`. This reader
     cannot therefore mark a single message `operator` or `unknown` by itself; it reports the
     session-level fact so the importer's call to `origin.classify` can treat a never-viewed
@@ -127,16 +133,35 @@ def _model_label(raw):
     return f'{provider}/{model_id}' if provider and model_id else model_id or provider
 
 
-def discover_session_files(env=None):
+def open_handle(env=None):
+    """One shared, read-only connection to the client's single database, for a whole import run
+    (task item 9: "opens the client's database once per import, not once per session") --
+    `discover_session_files`, `session_signature` and `read_session` each accept it as `handle`
+    instead of opening their own. `None` when the database does not exist at all yet (the
+    caller then has nothing to close either)."""
+    env = os.environ if env is None else env
+    path = _db_path(env)
+    if not path.exists():
+        return None
+    return _connect_ro(path)
+
+
+def discover_session_files(env=None, handle=None, deadline=None):
+    """`deadline` is accepted for interface parity with the other two readers (task item 7) but
+    never acted on: discovery here is one indexed query, cheap even for this machine's largest
+    session count (module docstring above)."""
     env = os.environ if env is None else env
     path = _db_path(env)
     if not path.exists():
         return
-    try:
-        conn = _connect_ro(path)
-    except ReaderError as error:
-        yield session_file(path, CLIENT, None, unreadable=str(error))
-        return
+    conn = handle
+    owns_conn = conn is None
+    if owns_conn:
+        try:
+            conn = _connect_ro(path)
+        except ReaderError as error:
+            yield session_file(path, CLIENT, None, unreadable=str(error))
+            return
     try:
         rows = conn.execute(
             'SELECT id, directory, model FROM session_v2 WHERE parent_id IS NULL ORDER BY time_created').fetchall()
@@ -153,7 +178,8 @@ def discover_session_files(env=None):
                 continue
             yield session_file(path, CLIENT, row['id'], working_dir=row['directory'], model=_model_label(row['model']))
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
 
 
 def _text_of(parts):
@@ -210,7 +236,7 @@ def _has_v2_rows(conn, session_id):
     return conn.execute('SELECT 1 FROM session_message WHERE session_id=? LIMIT 1', (session_id,)).fetchone() is not None
 
 
-def session_signature(entry, env=None):
+def session_signature(entry, env=None, handle=None):
     """`(row_count, newest_time_created)` for this one session, read straight from the live
     database (gap D11): OpenCode writes through its own `opencode.db-wal` file while a session
     runs, so the shared `opencode.db` file's own inode and size can stay constant for a whole
@@ -220,11 +246,17 @@ def session_signature(entry, env=None):
     once a `-wal` file exists beside the main one, never `immutable=1`, so a concurrent writer's
     own uncommitted rows are visible here exactly as they are to a real import. `None` when the
     database itself cannot be opened (the caller then falls back to the file's own inode/size).
+    `handle`, the one connection `open_handle` gives a whole import run (task item 9), is reused
+    instead of opening (and, on every no-op import, re-touching the WAL's own `-shm` file for)
+    a fresh one per session.
     """
-    try:
-        conn = _connect_ro(Path(entry.path))
-    except ReaderError:
-        return None
+    conn = handle
+    owns_conn = conn is None
+    if owns_conn:
+        try:
+            conn = _connect_ro(Path(entry.path))
+        except ReaderError:
+            return None
     try:
         v2 = conn.execute(
             'SELECT count(*) AS n, max(time_created) AS last FROM session_message WHERE session_id=?',
@@ -241,7 +273,8 @@ def session_signature(entry, env=None):
         newest = max(candidates) if candidates else None
         return count, newest
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
 
 
 def _merged_rows(conn, session_id, v1_seen, v2_seq):
@@ -371,16 +404,51 @@ def _is_command_expansion(text, templates):
     return False
 
 
+def _predates_view_tracking(version):
+    """Whether a session's own recorded `version` (the client release that wrote it, e.g.
+    `'1.17.18'` or `'2.0.32'`) is from before OpenCode started recording `time_viewed` at all.
+
+    Real data on this machine: every `session_v2`-table session this project has, going back to
+    release `1.17.18`, carries `time_viewed` NULL regardless of whether the TUI ever displayed
+    it — confirmed against every one of this machine's 220 `session_v2` rows, all `NULL`, none
+    from release 2.x or later actually run here yet. `time_viewed` is release-2 evidence (probe,
+    OpenCode 2.0.32); a release-1 session already living in `session_v2` (schema migration
+    reached it before the release line did) is exactly as good evidence of "the TUI could have
+    produced it" as the genuinely pre-`session_v2`, legacy-table one below, never conflated with
+    a release-2-or-later session the view event has simply not reached yet (task item 1: "15
+    messages equal to a kept terminal prompt became unknown"). `False` (no special-casing, so
+    `time_viewed` alone decides) for a missing or unparseable version, or one of release 2+."""
+    if not isinstance(version, str) or not version:
+        return False
+    try:
+        return int(version.split('.', 1)[0]) < 2
+    except ValueError:
+        return False
+
+
 def _session_meta_row(conn, session_id, fallback_dir, fallback_model):
-    meta = conn.execute('SELECT directory, model, time_viewed FROM session_v2 WHERE id=?', (session_id,)).fetchone()
+    """`(directory, model, has_complete_history)`. `has_complete_history` says whether this
+    session's own front end is one whose prompt history is sound evidence for rule 3 (design
+    contract, "OpenCode origin": "a session stored in the legacy tables of version 1, and a
+    version 2 session the terminal client has displayed, use the text match of rule 3; a version
+    2 session it never displayed does not"). A legacy (v1-table) session, and a `session_v2` one
+    from release 1.x (`_predates_view_tracking`), each predate `time_viewed` entirely and count
+    as viewed; only a release-2-or-later `session_v2` row with `time_viewed` still NULL
+    (headless `run`/`mini`/ACP/`serve`, or a brand-new interactive session the view event has not
+    yet reached) does not. Conflating either kind of "predates tracking" session with "never
+    viewed" here, as an earlier fix did, is the defect that made a headless `run` prompt
+    `unknown` also strip the text match from every one of them (task item 1)."""
+    meta = conn.execute('SELECT directory, model, time_viewed, version FROM session_v2 WHERE id=?',
+                        (session_id,)).fetchone()
     if meta is not None:
-        return meta['directory'], _model_label(meta['model']), meta['time_viewed'] is not None
+        viewed = meta['time_viewed'] is not None or _predates_view_tracking(meta['version'])
+        return meta['directory'], _model_label(meta['model']), viewed
     try:
         legacy = conn.execute('SELECT directory, model FROM session WHERE id=?', (session_id,)).fetchone()
     except sqlite3.OperationalError:
         legacy = None
     if legacy is not None:
-        return legacy['directory'], _model_label(legacy['model']), False
+        return legacy['directory'], _model_label(legacy['model']), True
     return fallback_dir, fallback_model, False
 
 
@@ -399,11 +467,17 @@ def _token_size(tokens):
     return sum(parts)
 
 
-def read_session(entry, cursor, env=None):
+def read_session(entry, cursor, env=None, deadline=None, handle=None):
+    """`deadline` is accepted for interface parity with the other two readers (task item 7) but
+    never acted on: every query here is one indexed read over this one session's own rows, cheap
+    even for the largest session on this machine (module docstring above), so there is nothing
+    in this function worth stopping early. `handle`, the one connection `open_handle` gives a
+    whole import run (task item 9), is reused instead of opening a fresh one per session."""
     cursor = dict(cursor) if isinstance(cursor, dict) else {}
     v1_seen = set(cursor.get('v1_seen') or [])
     v2_seq = cursor.get('v2_seq', -1)
-    conn = _connect_ro(Path(entry.path))
+    conn = handle if handle is not None else _connect_ro(Path(entry.path))
+    owns_conn = handle is None
     try:
         working_dir, model, viewed = _session_meta_row(conn, entry.session_id, entry.working_dir, entry.model)
         templates = _command_templates(working_dir, env)
@@ -464,7 +538,8 @@ def read_session(entry, cursor, env=None):
                       'cwd': working_dir, 'model': model, 'front_end': 'tui' if viewed else None}
         return ScanResult(new_cursor, messages, turns, compactions, [])
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
 
 
 def session_meta(cursor):

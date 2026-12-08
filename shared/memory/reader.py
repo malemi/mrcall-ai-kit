@@ -16,7 +16,7 @@ own (checked by ownership and type before any read).
         with `SessionFile.unreadable` set to why: nothing is skipped silently. Order is not
         significant; the importer sorts what it needs sorted.
 
-    read_session(session_file, cursor) -> ScanResult
+    read_session(session_file, cursor, deadline=None) -> ScanResult
         Reads what `session_file.path` gained since `cursor` (`None` on a session's first read).
         Deterministic: the same bytes always yield the same messages, turns and compactions, and
         the same new cursor, so a rebuild from the same files matches byte for byte. An
@@ -24,6 +24,11 @@ own (checked by ownership and type before any read).
         genuine ownership/type refusal on the path itself raises `ReaderError`. Ordinary
         truncation of a live file's last line is not a finding. The reader opens a compressed
         Codex rollout (`.jsonl.zst`) itself, through the `zstd` program, read-only.
+        `deadline`, a `time.monotonic()` value, optionally bounds a large first read (task item
+        7: a hook's own one-second budget must hold even then): a reader that supports it stops
+        at a clean record boundary once it is spent and sets `ScanResult.incomplete`, with a
+        cursor that resumes exactly there on the next call; a reader that ignores the parameter
+        (never incomplete) always reads everything newly available in one call, as before.
 
     read_prompt_history(env=os.environ) -> Iterator[PromptEntry]
         Every entry the client's own prompt history holds, for every project, oldest first.
@@ -38,7 +43,11 @@ Shapes (plain tuples of built-in types; no reader constructs a `sqlite3` row or 
 
     SessionFile    = (path, client, session_id, working_dir, front_end, model, unreadable)
                      `unreadable` is `None` or a short reason string.
-    ScanResult     = (cursor, messages, turns, compactions, findings)
+    ScanResult     = (cursor, messages, turns, compactions, findings, incomplete)
+                     `incomplete` is True when `read_session` stopped at `deadline` before
+                     finishing everything newly available (task item 7); `False` (the default
+                     when a reader omits it) otherwise. The returned `cursor` still lets a later
+                     call resume exactly where this one stopped.
     Message        = (id, turn_id, at, text, client_marked_origin, prompt_source, client_id)
                      `client_marked_origin` is one of "typed", "injected", "inter_agent", or
                      `None` when the client marks nothing for this record (the origin rule then
@@ -97,7 +106,13 @@ class ReaderError(RuntimeError):
 
 
 SessionFile = namedtuple('SessionFile', 'path client session_id working_dir front_end model unreadable')
-ScanResult = namedtuple('ScanResult', 'cursor messages turns compactions findings')
+ScanResult = namedtuple('ScanResult', 'cursor messages turns compactions findings incomplete')
+# `incomplete` defaults to False: a reader that never stops before the end of what it read
+# (every reader before task item 7, and OpenCode's own indexed-query read today) need not pass
+# it at all. True means this call's own `deadline` ran out before the end of the file/query, so
+# what it returned is a genuine prefix, not everything available -- the caller must not mark the
+# file "complete" in the catalog, and the hook/importer must leave the session resumable.
+ScanResult.__new__.__defaults__ = (False,)
 Message = namedtuple('Message', 'id turn_id at text client_marked_origin prompt_source client_id')
 Message.__new__.__defaults__ = (None,)  # client_id defaults to None for a reader built before this grew
 Turn = namedtuple('Turn', 'id started_at ended_at final_answer files commands')

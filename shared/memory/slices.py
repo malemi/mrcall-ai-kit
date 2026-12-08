@@ -15,6 +15,7 @@ AFTER_COMPACTION_BOUND = 8192
 
 _CUT_MARK = '…[cut at the bound]'
 _MIN_CUT_BYTES = 32  # below this, a fragment is not worth showing; it is counted as left out whole.
+_NOTICE_RESERVE = 256  # upper bound on the omission notice `_with_omission_notice` appends.
 
 
 def _envelope(kind, body):
@@ -25,13 +26,16 @@ def _envelope_overhead(kind):
     return len(_envelope(kind, '').encode('utf-8'))
 
 
-def _fit(lines, bound, header_bytes=0, marks=None):
+def _fit(lines, bound, header_bytes=0, marks=None, sep_bytes=1):
     """Keep `lines` (newest first), in UTF-8 bytes, until `bound` (minus `header_bytes` for the
     envelope around them) is exhausted. The first line that does not fit in what remains is cut
     in place — with `marks[i]` (default a generic mark) appended, so the cut carries a visible
     mark and, where the caller supplied one, that message's own reference — rather than dropped
-    outright for being long; every line after that is left out whole. Returns `(kept_lines,
-    shown, omitted_lines, omitted_bytes)`.
+    outright for being long; every line after that is left out whole. `sep_bytes` is the exact
+    number of bytes the caller's own join will place between two kept lines (1 for `'\\n'.join`,
+    2 for `'\\n\\n'.join`): it must match the caller's actual join or the bound stops being hard
+    (task: "after-compaction NOT hard" — the join was `'\\n\\n'` while this counted 1 byte).
+    Returns `(kept_lines, shown, omitted_lines, omitted_bytes)`.
     """
     kept, used, shown = [], header_bytes, 0
     omitted_lines, omitted_bytes = 0, 0
@@ -42,7 +46,7 @@ def _fit(lines, bound, header_bytes=0, marks=None):
             omitted_lines += 1
             omitted_bytes += len(line_bytes)
             continue
-        separator = 1 if kept else 0
+        separator = sep_bytes if kept else 0
         remaining = bound - used - separator
         if len(line_bytes) <= remaining:
             kept.append(line)
@@ -65,21 +69,26 @@ def _fit(lines, bound, header_bytes=0, marks=None):
     return kept, shown, omitted_lines, omitted_bytes
 
 
-def _with_omission_notice(lines, bound, header_bytes, kind, label, marks=None):
+def _with_omission_notice(lines, bound, header_bytes, kind, label, marks=None, sep_bytes=1):
     """`_fit`, then — only if anything was left out — a second pass that reserves room for a
     notice stating the bound and what remains, appended last (oldest position) so the newest
     material stays first. Two passes because the notice's own size is not known until the first
     pass reports what was omitted."""
-    kept, shown, omitted_lines, omitted_bytes = _fit(lines, bound, header_bytes, marks)
+    kept, shown, omitted_lines, omitted_bytes = _fit(lines, bound, header_bytes, marks, sep_bytes)
     if not omitted_lines and not omitted_bytes:
         return kept, shown, 0, 0
-    reserve = 256
-    kept, shown, omitted_lines, omitted_bytes = _fit(lines, bound, header_bytes + reserve, marks)
+    reserve = _NOTICE_RESERVE
+    kept, shown, omitted_lines, omitted_bytes = _fit(lines, bound, header_bytes + reserve, marks, sep_bytes)
     notice = (f'({omitted_lines} earlier {label} ({omitted_bytes} bytes) left out, remaining '
               f'past the {bound}-byte bound for this {kind}; use recall for the rest.)')
     notice_bytes = notice.encode('utf-8')
-    if len(notice_bytes) > reserve:
-        notice = notice_bytes[:reserve].decode('utf-8', 'ignore')
+    # The notice joins onto `kept` the same way every other line does (the caller's own
+    # `sep_bytes`-wide separator); reserving only `reserve` for the notice text itself, with no
+    # headroom for that join, is exactly the kind of one-join-too-many miscount this function
+    # exists to avoid, so the truncation ceiling leaves `sep_bytes` out for it.
+    max_notice = max(0, reserve - sep_bytes)
+    if len(notice_bytes) > max_notice:
+        notice = notice_bytes[:max_notice].decode('utf-8', 'ignore')
     kept.append(notice)
     return kept, shown, omitted_lines, omitted_bytes
 
@@ -154,18 +163,58 @@ def after_compaction_slice(root, client, session_id, env=None):
         lines = [row['text'] for row in rows]  # verbatim, newest-first for the bound
         marks = [f'{_CUT_MARK} [{row["reference"]}]' for row in rows]
         overhead = _envelope_overhead('after-compaction')
+        sep_bytes = 2  # the body is joined with the blank line '\n\n' below; `_fit` must count
+                       # the same separator width it is given, or the bound stops being hard
+                       # (task: "after-compaction NOT hard: 10063 B with 2500 short messages").
+        # Task item 7: a hook's own one-second budget can cut the import behind this text short
+        # on a session's first, largest read; this text then says so, in a fixed, short sentence
+        # (never dynamically sized, so it never itself competes for room the way the checkpoint
+        # or an omitted message does) carved out of the bound up front, right beside the other
+        # reservations below.
+        incomplete_note = None
+        incomplete_cost = 0
+        try:
+            if store.import_incomplete(conn, client, session_id):
+                incomplete_note = ('(the import behind this text is incomplete: this session\'s own file '
+                                   'was only partially read before the one-second budget ran out; the '
+                                   'next read picks up the rest.)')
+                incomplete_cost = len(incomplete_note.encode('utf-8')) + sep_bytes
+        except Exception:
+            incomplete_note, incomplete_cost = None, 0
+        overhead = overhead + incomplete_cost
         checkpoint_cost = 0
         checkpoint_line = None
         if checkpoint and checkpoint['text']:
-            checkpoint_line = 'Latest checkpoint:\n' + checkpoint['text']
-            checkpoint_cost = len(checkpoint_line.encode('utf-8')) + 2  # the blank line joining it
+            full = ('Latest checkpoint:\n' + checkpoint['text']).encode('utf-8')
+            # The checkpoint is "cut with a visible mark like any other part" (task item 2), never
+            # included whole regardless of its own size: its own budget is what is left of the
+            # bound after the envelope and its own join separator, exactly as a message's budget
+            # is what is left after the envelope and the other kept messages. When there are
+            # operator messages at all, the omission notice they may need (`_NOTICE_RESERVE`,
+            # reserved again below) is carved out of the total bound first — never out of the
+            # checkpoint's own share alone — so a checkpoint large enough to want the whole
+            # budget cannot itself crowd out the notice that says messages were left out (the
+            # defect this fixes: 12,230 B for a 12 KB checkpoint against an 8,192-byte bound).
+            notice_headroom = _NOTICE_RESERVE if rows else 0
+            available = max(0, AFTER_COMPACTION_BOUND - overhead - sep_bytes - notice_headroom)
+            if len(full) <= available:
+                checkpoint_line = full.decode('utf-8')
+            else:
+                mark_bytes = _CUT_MARK.encode('utf-8')
+                room = available - len(mark_bytes)
+                if room >= _MIN_CUT_BYTES:
+                    checkpoint_line = full[:room].decode('utf-8', 'ignore') + _CUT_MARK
+            if checkpoint_line:
+                checkpoint_cost = len(checkpoint_line.encode('utf-8')) + sep_bytes
         kept, _shown, _omitted_lines, omitted_bytes = _with_omission_notice(
             lines, AFTER_COMPACTION_BOUND, overhead + checkpoint_cost, 'after-compaction', 'operator message(s)',
-            marks=marks)
+            marks=marks, sep_bytes=sep_bytes)
         kept = list(reversed(kept))  # back to chronological order
         body_lines = list(kept)
         if checkpoint_line:
             body_lines.append(checkpoint_line)
+        if incomplete_note:
+            body_lines.append(incomplete_note)
         return _envelope('after-compaction', '\n\n'.join(body_lines))
     finally:
         conn.close()

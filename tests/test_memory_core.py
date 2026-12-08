@@ -16,7 +16,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'shared'))
 
-from memory import origin, importer, store, match, paths, register, slices  # noqa: E402
+from memory import origin, importer, store, match, paths, register, slices, claude_reader  # noqa: E402
+import session_scan  # noqa: E402
 
 CLI = ROOT / 'shared/scripts/session_recall.py'
 
@@ -609,10 +610,18 @@ class RepeatedPromptAndPasteReferenceTests(unittest.TestCase):
         conn = store.open_project_db(self.repo, self.env)
         before = {row['msg_id']: row['reference'] for row in conn.execute(
             "SELECT msg_id, reference FROM messages WHERE client='claude' AND session_id='sid'")}
+        # Task item 8: the history's own placeholder for this second paste keeps only a cache
+        # hash (`contentHash`, never `content`), but the session file this import just read
+        # still carries the paste expanded in full -- the message must not be marked incomplete
+        # on the strength of the history's own, unrelated bookkeeping (the defect this fixes).
+        incomplete_before = dict(conn.execute(
+            "SELECT msg_id, incomplete FROM messages WHERE client='claude' AND session_id='sid'").fetchall())
         conn.close()
         self.assertEqual(len(set(before.values())), 5, before)  # five distinct messages, five distinct references
         self.assertEqual(before['u1'] == before['u3'], False)  # the repeated "FXCONT continue" keeps two refs
         self.assertEqual(before['u0'] == before['u4'], False)  # the two pastes keep two refs
+        self.assertEqual(incomplete_before['u4'], 0,
+                         "a paste's own session file still held it in full; never incomplete")
 
         self.session_path.unlink()
         env2 = dict(self.env, MRCALL_KIT_MEMORY_HOME=str(Path(self.tmp.name) / 'memory-store-2'))
@@ -620,10 +629,16 @@ class RepeatedPromptAndPasteReferenceTests(unittest.TestCase):
         conn2 = store.open_project_db(self.repo, env2)
         after = {row['msg_id']: row['reference'] for row in conn2.execute(
             "SELECT msg_id, reference FROM messages WHERE client='claude' AND session_id='sid'")}
+        incomplete_after = dict(conn2.execute(
+            "SELECT reference, incomplete FROM messages WHERE client='claude' AND session_id='sid'").fetchall())
         conn2.close()
         self.assertEqual(len(after), 5)
         self.assertEqual(sorted(before.values()), sorted(after.values()),
                          'every reference the file-backed import gave survives the file disappearing')
+        # Now genuinely lost: this store never saw the file at all, only the history's own
+        # hash-only placeholder for this same paste.
+        self.assertEqual(incomplete_after[before['u4']], 1,
+                         'the body really is lost once no store has ever read the file')
 
 
 class RelativeEditPathScopeTests(unittest.TestCase):
@@ -775,6 +790,59 @@ class StartupAndAfterCompactionSliceTests(unittest.TestCase):
         self.assertLessEqual(len(text.encode('utf-8')), slices.AFTER_COMPACTION_BOUND)
         self.assertIn('FXAFTHUGE', text)
         self.assertIn('op-', text)  # the cut message's own reference stays visible
+
+
+    def _typed(self, session_id, index, text):
+        return {'type': 'user', 'uuid': f'{session_id}-{index}', 'sessionId': session_id,
+                'timestamp': f'2026-01-01T{index // 3600:02d}:{index // 60 % 60:02d}:{index % 60:02d}Z',
+                'cwd': str(self.repo), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'turnOrigin': True, 'turnPosition': {'turnIndex': index},
+                'message': {'role': 'user', 'content': text}}
+
+    def test_after_compaction_bound_holds_with_thousands_of_short_messages(self):
+        # The body is joined by a blank line, two bytes a message: counting it as one let the
+        # text reach ten thousand bytes with 2,500 short messages.
+        self.write_session('smany', [self._typed('smany', index, f'FXM{index:04d} é') for index in range(2500)])
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        text = slices.after_compaction_slice(self.repo, 'claude', 'smany', self.env)
+        self.assertLessEqual(len(text.encode('utf-8')), slices.AFTER_COMPACTION_BOUND)
+        # Short failure messages on purpose: the text under test is eight kilobytes long.
+        self.assertTrue('FXM2499' in text, 'the newest message is missing')
+        self.assertFalse('FXM0000 ' in text, 'the oldest message was kept')
+        self.assertTrue('left out' in text and 'recall' in text, 'what was left out is not counted')
+
+    def test_after_compaction_bound_holds_with_a_checkpoint_larger_than_the_bound(self):
+        self.write_session('sckp', [self._typed('sckp', 0, 'FXCKPMSG keep the constraint')])
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            conn.execute('INSERT INTO checkpoints(client, session_id, at, text, state) VALUES(?,?,?,?,?)',
+                         ('claude', 'sckp', 2000.0, 'FXCKPHEAD ' + ('漢' * 6000), None))
+            conn.commit()
+        finally:
+            conn.close()
+        text = slices.after_compaction_slice(self.repo, 'claude', 'sckp', self.env)
+        self.assertLessEqual(len(text.encode('utf-8')), slices.AFTER_COMPACTION_BOUND)
+        self.assertTrue('FXCKPMSG' in text, 'the operator message was crowded out')
+        self.assertTrue('FXCKPHEAD' in text, 'the checkpoint was dropped instead of cut')
+
+
+class TypedCommandTests(unittest.TestCase):
+    """A command typed with arguments reads as typed; a bare one is no message."""
+
+    def test_an_envelope_with_arguments_reads_as_what_was_typed(self):
+        envelope = ('<command-message>probe</command-message>\n<command-name>/probe</command-name>\n'
+                    '<command-args>alpha beta</command-args>')
+        self.assertEqual(session_scan.command_as_typed(envelope), ('/probe alpha beta', True))
+
+    def test_a_bare_envelope_has_no_arguments(self):
+        envelope = '<command-message>probe</command-message>\n<command-name>/probe</command-name>'
+        self.assertEqual(session_scan.command_as_typed(envelope), ('/probe', False))
+        empty = envelope + '\n<command-args></command-args>'
+        self.assertEqual(session_scan.command_as_typed(empty), ('/probe', False))
+
+    def test_ordinary_text_is_not_a_command(self):
+        self.assertIsNone(session_scan.command_as_typed('please run /probe alpha'))
 
 
 class HookEntryTests(unittest.TestCase):
@@ -1102,20 +1170,22 @@ class VerificationFourFixtureMatrixClaudeTests(unittest.TestCase):
         records = []
         counter = [0]
 
-        def human(uid, text, meta=False, origin_kind='human', msg_id=None, body=None):
+        def human(uid, text, meta=False, origin_kind='human', msg_id=None, body=None, no_origin=False,
+                  prompt_source='typed'):
             counter[0] += 1
             record = {'type': 'user', 'uuid': uid, 'sessionId': 'smatrix',
-                      'timestamp': f'2026-02-01T00:{counter[0]:02d}:00Z', 'cwd': cwd,
-                      'origin': {'kind': origin_kind}}
-            if msg_id:
-                record['origin']['msg_id'] = msg_id
-            if body:
-                record['origin']['body'] = body
+                      'timestamp': f'2026-02-01T00:{counter[0]:02d}:00Z', 'cwd': cwd}
+            if not no_origin:
+                record['origin'] = {'kind': origin_kind}
+                if msg_id:
+                    record['origin']['msg_id'] = msg_id
+                if body:
+                    record['origin']['body'] = body
             if meta:
                 record['isMeta'] = True
             else:
                 record['entrypoint'] = 'cli'
-                record['promptSource'] = 'typed'
+                record['promptSource'] = prompt_source
                 record['turnOrigin'] = True
                 record['turnPosition'] = {'turnIndex': counter[0]}
             record['message'] = {'role': 'user', 'content': text}
@@ -1123,12 +1193,20 @@ class VerificationFourFixtureMatrixClaudeTests(unittest.TestCase):
 
         # 1-3: the classes Claude marks `isMeta` (probe evidence, memory-probes-20261207/claude/
         # NOTES.txt: "Skill bodies are isMeta"; an instruction/environment dump shares the mark).
-        records.append(human('inst-1', 'FXM-INSTRUCTION-DUMP tool definitions follow', meta=True))
-        records.append(human('env-1', 'FXM-ENVIRONMENT-CONTEXT working-directory variables follow', meta=True))
-        records.append(human('skill-1', 'FXM-SKILL-BODY skill instructions follow', meta=True))
-        # 4: a task notification -- an origin kind that is neither "human" nor "peer"
-        # (session_scan.py's `_message`: any kind other than "human" is inter-agent).
-        records.append(human('task-1', 'FXM-TASK-NOTIFICATION the subagent finished', origin_kind='task'))
+        # A real `isMeta` record carries no `origin` field at all (task item 10, fixed as part of
+        # this task: the fixture used to put `origin.kind: "human"` on these, a shape no real
+        # injected record has).
+        records.append(human('inst-1', 'FXM-INSTRUCTION-DUMP tool definitions follow', meta=True, no_origin=True))
+        records.append(human('env-1', 'FXM-ENVIRONMENT-CONTEXT working-directory variables follow', meta=True,
+                              no_origin=True))
+        records.append(human('skill-1', 'FXM-SKILL-BODY skill instructions follow', meta=True, no_origin=True))
+        # 4: a task notification. Its own origin kind is the literal one the client writes,
+        # `"task-notification"` (confirmed against this machine's own real session files, task
+        # item 10 -- the fixture used to write a placeholder `"task"`), with `promptSource:
+        # "system"` alongside it, as real data pairs the two; `_message`'s own rule (any kind
+        # other than "human" is inter-agent) is unaffected by the literal string.
+        records.append(human('task-1', 'FXM-TASK-NOTIFICATION the subagent finished',
+                              origin_kind='task-notification', prompt_source='system'))
         # 5: a cross-session message -- a peer message; the client wraps it in its own words, and
         # the registry keeps the sender's own unwrapped body (session_scan.py's `_message`),
         # unknown to the supervision ledger here (no ledger file exists in this fixture).
@@ -1158,9 +1236,15 @@ class VerificationFourFixtureMatrixClaudeTests(unittest.TestCase):
         for msg_id, row in rows.items():
             self.assertNotEqual(row['origin'], 'operator', f"{msg_id} must never be stored as the operator's")
 
-        self.assertEqual(rows['inst-1']['origin'], 'client')
-        self.assertEqual(rows['env-1']['origin'], 'client')
-        self.assertEqual(rows['skill-1']['origin'], 'client')
+        # A real `isMeta` record carries no `origin` field at all (confirmed against this
+        # machine's own session files, task item 10); `session_scan.py`'s own gate on a "user"
+        # record (`origin.get('kind') and not toolUseResult`) never builds a message from one at
+        # all, so each stays entirely absent from the store rather than present under 'client' --
+        # a pre-existing, stated limit this fixture correction leaves unchanged ("outcome
+        # unaffected"), not something item 10 asks this task to repair.
+        self.assertNotIn('inst-1', rows)
+        self.assertNotIn('env-1', rows)
+        self.assertNotIn('skill-1', rows)
         self.assertEqual(rows['task-1']['origin'], 'inter-agent')
         self.assertEqual(rows['peer-1']['origin'], 'inter-agent')
         self.assertEqual(rows['sup-1']['origin'], 'kit')
@@ -1683,6 +1767,62 @@ class OpenCodeChangeDetectionWalTests(unittest.TestCase):
                       'the second message must not be skipped by stale inode/size change detection')
 
 
+class OpenCodeOnceConnectionPerImportTests(unittest.TestCase):
+    """Task item 9: the OpenCode reader opens its one shared database once per import run, not
+    once per session -- the defect this fixes touched the WAL's own `-shm` file 221 times on a
+    no-op import of this many real sessions; here, ten fixture sessions must cost at most one
+    `sqlite3.connect`-level open for the whole run, including a no-op re-import."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        data_home = base / 'data'
+        (data_home / 'opencode').mkdir(parents=True)
+        self.env = dict(os.environ, XDG_DATA_HOME=str(data_home), XDG_STATE_HOME=str(base / 'state'),
+                        XDG_CONFIG_HOME=str(base / 'config'), HOME=str(base),
+                        CLAUDE_CONFIG_DIR=str(base / 'claude-home-unused'),
+                        CODEX_HOME=str(base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.db_path = data_home / 'opencode' / 'opencode.db'
+        import sqlite3
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_memory_opencode_reader import SCHEMA  # noqa: E402
+        conn = sqlite3.connect(str(self.db_path))
+        conn.executescript(SCHEMA)
+        for i in range(10):
+            conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                        (f'sfx{i}', 'p', None, str(self.repo), 't', '2.0.32', 'build', None, 1000, 1000, 1500))
+            conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                        (f'm{i}', f'sfx{i}', 'user', 0, 1000, json.dumps({'text': f'FXONCE-{i} hello'})))
+        conn.commit()
+        conn.close()
+
+    def test_a_no_op_reimport_of_ten_sessions_opens_the_database_at_most_once(self):
+        import memory.opencode as opencode_module
+        importer.import_project(self.repo, env=self.env, clients=['opencode'])  # first import, populates the store
+
+        calls = []
+        real_connect_ro = opencode_module._connect_ro
+
+        def counting_connect_ro(path):
+            calls.append(path)
+            return real_connect_ro(path)
+
+        opencode_module._connect_ro = counting_connect_ro
+        try:
+            stats = importer.import_project(self.repo, env=self.env, clients=['opencode'])
+        finally:
+            opencode_module._connect_ro = real_connect_ro
+        self.assertEqual(stats['opencode']['files_skipped'], 10, 'this must be a genuine no-op re-import')
+        self.assertLessEqual(len(calls), 1,
+                             f'expected at most one connection for the whole no-op import of 10 sessions, got {len(calls)}')
+
+
 class AfterCompactionSliceSelfImportsTests(unittest.TestCase):
     """D12 (native, round 2): `recall slice after-compaction` must import the session's own
     latest turn before answering, not only read whatever the store already happens to hold --
@@ -1785,6 +1925,221 @@ class AfterCompactionDeliveryRecordTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         status = json.loads(result.stdout)
         self.assertEqual(status['after_compaction_deliveries'].get('claude'), 1)
+
+
+class HookBudgetOnALargeFirstReadTests(unittest.TestCase):
+    """Task item 7: a hook's own one-second budget must hold on the first, largest read of a
+    session too. `time.monotonic()` already past `deadline` before the first line even forces
+    the reader to stop at line 200 of a 500-record fixture; a second, unbounded call then
+    finishes it with nothing lost or duplicated, and `recall status`/the after-compaction text
+    both show the gap in between."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxd7').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxd7/sd7.jsonl'
+        cwd = str(self.repo)
+        records = []
+        for i in range(250):
+            records.append({'type': 'user', 'uuid': f'd7-u{i}', 'sessionId': 'sd7',
+                            'timestamp': f'2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z', 'cwd': cwd,
+                            'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                            'message': {'role': 'user', 'content': f'FXD7-MSG-{i:03d} body'}})
+            records.append({'type': 'assistant', 'uuid': f'd7-a{i}', 'sessionId': 'sd7',
+                            'timestamp': f'2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z',
+                            'message': {'role': 'assistant', 'model': 'fixture-model',
+                                        'content': [{'type': 'text', 'text': f'FXD7-ANSWER-{i:03d}'}]}})
+        with open(self.session_path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+
+    def test_an_already_expired_deadline_stops_at_a_line_boundary_and_resumes(self):
+        from memory.reader import session_file
+        entry = session_file(self.session_path, 'claude', 'sd7')
+        expired = time.monotonic() - 1
+        first = claude_reader.read_session(entry, None, deadline=expired)
+        self.assertTrue(first.incomplete)
+        self.assertLess(len(first.messages), 500, 'an already-expired deadline must stop short of the whole file')
+        self.assertGreater(len(first.messages), 0, 'at least the first checked-every-200-lines batch must land')
+        second = claude_reader.read_session(entry, first.cursor, deadline=None)
+        self.assertFalse(second.incomplete)
+        self.assertEqual(len(first.messages) + len(second.messages), 250,
+                         'resuming from the returned cursor must account for every user message exactly once')
+        first_texts = {m.text for m in first.messages}
+        second_texts = {m.text for m in second.messages}
+        self.assertEqual(first_texts & second_texts, set(), 'nothing may be read twice across the two calls')
+
+    def test_import_project_marks_the_catalog_partial_and_status_incomplete_then_clears_it(self):
+        deadline_env = dict(self.env)
+        from memory import importer as importer_module
+        real_import_entry = importer_module._import_entry
+
+        def forced_short_budget(*args, **kwargs):
+            kwargs['deadline'] = time.monotonic() - 1
+            return real_import_entry(*args, **kwargs)
+
+        importer_module._import_entry = forced_short_budget
+        try:
+            importer.import_project(self.repo, env=self.env, clients=['claude'])
+        finally:
+            importer_module._import_entry = real_import_entry
+        conn = store.open_project_db(self.repo, self.env)
+        partial_count = conn.execute("SELECT count(*) FROM messages WHERE client='claude'").fetchone()[0]
+        self.assertLess(partial_count, 250, 'the forced-short first import must not have read everything')
+        self.assertTrue(store.import_incomplete(conn, 'claude', 'sd7'))
+        conn.close()
+        catalog = store.open_catalog_db(self.env)
+        row = catalog.execute(
+            "SELECT status FROM files WHERE client='claude' AND session_id='sd7'").fetchone()
+        catalog.close()
+        self.assertEqual(row['status'], 'partial', 'a partial read must never be marked complete')
+
+        # `slices.after_compaction_slice` re-imports what it can within its own small budget
+        # before answering (by design: it is always as fresh as the budget allows), which would
+        # finish this tiny fixture's file outright and clear the very marker just set -- calling
+        # it directly, bypassing that re-import, isolates what this item actually pins: the text
+        # itself states incompleteness when the marker says so.
+        text = slices.after_compaction_slice(self.repo, 'claude', 'sd7', self.env)
+        self.assertIn('incomplete', text)
+
+        # An ordinary, unbounded import then finishes the file and clears the marker.
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        full_count = conn.execute("SELECT count(*) FROM messages WHERE client='claude'").fetchone()[0]
+        self.assertEqual(full_count, 250)
+        self.assertFalse(store.import_incomplete(conn, 'claude', 'sd7'))
+        conn.close()
+
+
+class ForgetThenImportTests(unittest.TestCase):
+    """Task item 3: `recall forget --yes` followed by `recall import` must give the same store a
+    first import would -- the defect this fixes left the store-root catalog's own rows for this
+    project in place, so every client file stayed marked seen and the freshly empty database
+    stayed empty until `--rebuild` forced a re-derive."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxforget').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxforget/sforget.jsonl'
+        cwd = str(self.repo)
+        with open(self.session_path, 'w') as handle:
+            for record in [
+                {'type': 'user', 'uuid': 'fg-1', 'sessionId': 'sforget', 'timestamp': '2026-01-01T00:00:00Z',
+                 'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                 'message': {'role': 'user', 'content': 'FXFORGET-ONE first message'}},
+                {'type': 'assistant', 'uuid': 'fg-a1', 'sessionId': 'sforget', 'timestamp': '2026-01-01T00:00:01Z',
+                 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'FXFORGET-ANSWER'}]}},
+            ]:
+                handle.write(json.dumps(record) + '\n')
+
+    def _digest(self):
+        conn = store.open_project_db(self.repo, self.env)
+        rows = sorted(dict(row) for row in conn.execute(
+            "SELECT client, session_id, msg_id, text, origin FROM messages ORDER BY client, session_id, msg_id"))
+        conn.close()
+        return rows
+
+    def test_forget_then_import_matches_a_first_import(self):
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        first_digest = self._digest()
+        self.assertTrue(first_digest)
+
+        result = subprocess.run([sys.executable, str(CLI), 'forget', '--yes'],
+                               cwd=str(self.repo), text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(paths.project_db_path(self.repo, self.env, ensure=False).exists())
+
+        stats = importer.import_project(self.repo, env=self.env, clients=['claude'])
+        self.assertEqual(stats['claude']['files_skipped'], 0,
+                         'a forgotten project must be re-scanned from scratch, not skipped as unchanged')
+        self.assertEqual(stats['claude']['messages_added'], 1)
+        second_digest = self._digest()
+        self.assertEqual(first_digest, second_digest)
+
+
+class LayoutVersionMigrationTests(unittest.TestCase):
+    """Task item 4: a store built under an earlier layout version is recognised and either
+    migrated (`--rebuild`, keeping whatever reconciliation state it can still read) or refused
+    with one line naming `recall import --rebuild` -- never a raw database error."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxlayout').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxlayout/slayout.jsonl'
+        cwd = str(self.repo)
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'lay-1', 'sessionId': 'slayout', 'timestamp': '2026-01-01T00:00:00Z',
+                'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXLAYOUT-ONE keep this reconciled'}}) + '\n')
+
+    def _downgrade_layout(self):
+        """Simulates a store built by an older commit: the `search` table predates its own
+        `reference` column, and the database carries no layout version at all (0, SQLite's own
+        default) -- the exact shape the verifier's real store hit."""
+        conn = store.open_project_db(self.repo, self.env)
+        reference = conn.execute("SELECT reference FROM messages WHERE msg_id='lay-1'").fetchone()[0]
+        conn.execute("UPDATE messages SET state='reconciled', reconciled_to='docs/x.md' WHERE reference=?",
+                    (reference,))
+        conn.execute('DROP TABLE search')
+        conn.execute("CREATE VIRTUAL TABLE search USING fts5(text, locator UNINDEXED, client UNINDEXED, "
+                    "session_id UNINDEXED, at UNINDEXED, origin UNINDEXED, is_operator UNINDEXED)")
+        conn.execute('PRAGMA user_version=0')
+        conn.commit()
+        conn.close()
+        return reference
+
+    def test_plain_commands_refuse_with_one_line_never_a_database_error(self):
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        self._downgrade_layout()
+        for args in (['import'], ['search', 'FXLAYOUT']):
+            result = subprocess.run([sys.executable, str(CLI), *args], cwd=str(self.repo),
+                                   text=True, capture_output=True, env=self.env)
+            self.assertEqual(result.returncode, 1, args)
+            self.assertIn('recall import --rebuild', result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
+
+    def test_rebuild_migrates_and_keeps_the_reconciliation_state(self):
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        reference = self._downgrade_layout()
+        result = subprocess.run([sys.executable, str(CLI), 'import', '--rebuild'], cwd=str(self.repo),
+                               text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute('SELECT state, reconciled_to FROM messages WHERE reference=?', (reference,)).fetchone()
+        conn.close()
+        self.assertEqual((row['state'], row['reconciled_to']), ('reconciled', 'docs/x.md'))
+        search_result = subprocess.run([sys.executable, str(CLI), 'search', 'FXLAYOUT'], cwd=str(self.repo),
+                                      text=True, capture_output=True, env=self.env)
+        self.assertEqual(search_result.returncode, 0, search_result.stderr)
+        self.assertIn('FXLAYOUT-ONE', search_result.stdout)
 
 
 if __name__ == '__main__':

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import stat
+import time
 from datetime import datetime, timedelta, timezone
 
 
@@ -131,6 +132,35 @@ def _unqueue(queue, digest=None, event=None, kind=None):
         del queue[position]
 
 
+_COMMAND_NAME_RE = re.compile(r'<command-name>\s*(.*?)\s*</command-name>', re.S)
+_COMMAND_ARGS_RE = re.compile(r'<command-args>\s*(.*?)\s*</command-args>', re.S)
+
+
+def command_as_typed(text):
+    """`(as_typed_text, has_args)` for a human-typed custom-command or skill-invocation
+    envelope -- "one human record whose text is the command envelope" (design contract 7a);
+    `None` when `text` is not that shape. `as_typed_text` is the command name and its arguments
+    the way the operator actually typed them ("`<command-message>probe</command-message>\\n
+    <command-name>/probe</command-name>\\n<command-args>alpha beta</command-args>`" read back as
+    the operator typed them: "/probe alpha beta", probe evidence against this machine's own
+    session files), never the raw tags (task item 5: "a stored custom slash command should read
+    as what was typed ..., not as the envelope"). `has_args` is False for a *bare* invocation (no
+    `<command-args>` tag at all, or an empty one): the caller never stores that as a message at
+    all (item 5: "a bare command ... [is] not a message"), only a command or skill invocation
+    typed *with* arguments is."""
+    if not isinstance(text, str) or '<command-name>' not in text:
+        return None
+    name_match = _COMMAND_NAME_RE.search(text)
+    if not name_match:
+        return None
+    name = name_match.group(1).strip()
+    if not name:
+        return None
+    args_match = _COMMAND_ARGS_RE.search(text)
+    args = args_match.group(1).strip() if args_match else ''
+    return (f'{name} {args}' if args else name), bool(args)
+
+
 def _message(ident, turn, origin, at, text):
     """A message a session received. Only what a human typed is not inter-agent."""
     if origin.get('kind') == 'peer':
@@ -164,7 +194,7 @@ _KNOWN_RECORD_TYPES = (
 )
 
 
-def scan_claude_session(path, state, light=False):
+def scan_claude_session(path, state, light=False, deadline=None):
     """Read what one Claude Code session file gained since `state`.
 
     Returns the new state, the turns that ended and the user messages found, plus (in
@@ -173,6 +203,14 @@ def scan_claude_session(path, state, light=False):
     live file's in-progress write — never a finding) and for a record whose top-level `type` this
     scanner does not recognise at all. Raises `ScanError` when the file is not an owned regular
     file, or cannot be read at all (a permission bit `os.stat` alone does not catch).
+
+    `deadline`, a `time.monotonic()` value, optionally bounds a large first read (task item 7: a
+    hook's own one-second budget must hold on a 39 MB session file too, not only on an
+    already-seen one): once past it, this stops at the next clean line boundary, with
+    `state['offset']` left exactly after the last line it actually processed (never the whole
+    batch it read into memory) and `state['_incomplete']` set, so the next call -- a later hook
+    firing, or a plain `recall import` -- picks up precisely where this one left off rather than
+    reprocessing or skipping anything.
     """
     info = os.stat(path)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
@@ -192,10 +230,16 @@ def scan_claude_session(path, state, light=False):
         raise ScanError('Claude history unreadable: ' + str(path) + ': ' + str(error)) from error
     end = data.rfind(b'\n')
     lines = data[:end].split(b'\n') if end >= 0 else []
-    state['offset'] += end + 1
+    base_offset = state['offset']
+    consumed = base_offset
+    incomplete = False
     ended, messages, findings = [], [], []
     last_index = len(lines) - 1
     for index, line in enumerate(lines):
+        if deadline is not None and index and index % 200 == 0 and time.monotonic() > deadline:
+            incomplete = True
+            break
+        consumed += len(line) + 1
         if not line.strip():
             continue
         try:
@@ -228,6 +272,12 @@ def scan_claude_session(path, state, light=False):
         if kind == 'user':
             origin = item.get('origin') if isinstance(item.get('origin'), dict) else {}
             text = text_of((item.get('message') if isinstance(item.get('message'), dict) else {}).get('content'))
+            # The human-typed envelope of a custom slash command or skill invocation ("isMeta" is
+            # its separate expansion, never this record): read back as what was actually typed,
+            # never the raw `<command-name>`/`<command-args>` tags (task item 5).
+            command = None if item.get('isMeta') else command_as_typed(text)
+            if command is not None:
+                text = command[0]
             if origin.get('kind') and not item.get('toolUseResult'):
                 position = item.get('turnPosition') if isinstance(item.get('turnPosition'), dict) else {}
                 index = position.get('turnIndex')
@@ -247,7 +297,12 @@ def scan_claude_session(path, state, light=False):
                 message = _message(item.get('uuid'), turn, origin, at, text)
                 message['prompt_source'] = item.get('promptSource')
                 message['is_meta'] = bool(item.get('isMeta'))
-                messages.append(message)
+                message['is_command_with_args'] = bool(command and command[1])
+                # A *bare* command/skill invocation (no arguments) is never stored as a message
+                # at all (task item 5: "a bare command and shell-mode input are not messages");
+                # `recall accounting` is where it is counted, from the prompt history alone.
+                if not (command is not None and not command[1]):
+                    messages.append(message)
             elif turn is not None:
                 turn['last_at'] = at if at is not None else turn['last_at']
                 stopped = bool(item.get('interruptedMessageId')) or text.startswith('[Request interrupted by user')
@@ -313,6 +368,8 @@ def scan_claude_session(path, state, light=False):
     # catalog row by the time `claude_reader.read_session` reports them; see store.record_finding's
     # own de-duplication for why re-reporting an old one, if it ever happened, would be harmless).
     state['_findings'] = findings
+    state['offset'] = consumed
+    state['_incomplete'] = incomplete
     return state, ended, messages
 
 

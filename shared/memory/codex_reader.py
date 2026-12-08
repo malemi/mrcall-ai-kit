@@ -146,10 +146,13 @@ def _save_discovery_cache(env, cache):
         pass  # a cache is an optimization only; losing it costs speed, never correctness.
 
 
-def discover_session_files(env=None, deadline=None):
+def discover_session_files(env=None, deadline=None, handle=None):
     """`deadline`, a `time.monotonic()` value, bounds discovery itself: the first-line check
     below spawns `zstd` per compressed file, which a budgeted caller (the startup slice) must be
-    able to cut short before it, not only between the entries this generator yields.
+    able to cut short before it, not only between the entries this generator yields. `handle` is
+    accepted for interface parity with OpenCode's reader (task item 9) but never used: Codex
+    keeps one physical rollout file per session, never one shared store to hold a connection
+    open against.
 
     `_session_id_and_worker`'s result for an unchanged file (same inode/mtime/size) is cached
     across calls, under the store root, never the client's own store: a no-op re-import
@@ -252,20 +255,27 @@ _OTHER_KNOWN_KINDS = ('token_usage_record', 'turn_context', 'world_state', 'inte
 def _new_lines(path, cursor):
     """The lines to parse this call, and the new cursor fields describing how far they reach.
 
-    Returns `(lines, fresh, raw_offset)`. `fresh` is True when this is a first read (or a
+    Returns `(lines, fresh, base_offset)`. `fresh` is True when this is a first read (or a
     compressed/immutable rollout, always read whole): every piece of per-session state the
     caller carries across calls (`meta`, the one still-open turn, the compaction/token-size
     trackers) starts over. `False` resumes from `cursor['raw_offset']`, reading and parsing only
-    what the file gained since then, split at the last confirmed newline so an in-progress
-    trailing write (not yet newline-terminated) is left whole for the next call, exactly as the
-    Claude reader already does.
+    what the file gained since then. `base_offset` is the file position immediately before
+    `lines` (0 when fresh, `cursor['raw_offset']` otherwise): the caller (not this function)
+    turns it into the new `raw_offset` by adding up exactly how many of `lines` it actually
+    processed, which may be fewer than all of them when a budget runs out mid-file (task item
+    7) -- never the whole batch's own byte length, the way a single `len(data)`/`end + 1`
+    returned from here used to force. Every batch is split at the last confirmed newline, so an
+    in-progress trailing write (not yet newline-terminated) is left whole for the next call,
+    exactly as the Claude reader already does.
     """
     compressed = path.name.endswith('.zst')
     resumable = (not compressed and cursor.get('raw_path') == str(path)
                 and isinstance(cursor.get('raw_offset'), int) and cursor['raw_offset'] >= 0)
     if not resumable:
         data = _read_bytes(path)
-        return data.splitlines(), True, (None if compressed else len(data))
+        end = data.rfind(b'\n')
+        lines = data[:end].split(b'\n') if end >= 0 else []
+        return lines, True, 0
     try:
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
@@ -277,13 +287,17 @@ def _new_lines(path, cursor):
         raise ReaderError('Codex rollout unreadable: ' + str(path) + ': ' + str(error)) from error
     end = tail.rfind(b'\n')
     lines = tail[:end].split(b'\n') if end >= 0 else []
-    return lines, False, cursor['raw_offset'] + end + 1
+    return lines, False, cursor['raw_offset']
 
 
-def read_session(entry, cursor):
+def read_session(entry, cursor, deadline=None, handle=None):
+    """`handle` is accepted for interface parity with OpenCode's reader (task item 9) but never
+    used: Codex has one physical rollout file per session, so there is no shared connection to
+    reuse here."""
     cursor = dict(cursor) if isinstance(cursor, dict) else {}
     path = Path(entry.path)
-    lines, fresh, raw_offset = _new_lines(path, cursor)
+    lines, fresh, base_offset = _new_lines(path, cursor)
+    compressed = path.name.endswith('.zst')
 
     if fresh:
         meta = {'cwd': None, 'model': None, 'front_end': None, 'session_id': entry.session_id}
@@ -305,8 +319,20 @@ def read_session(entry, cursor):
     messages = []
     compactions = []
     findings = []
-    for number, line in enumerate(lines, 1):
-        line = line.strip() if isinstance(line, bytes) else line.strip()
+    position = base_offset
+    incomplete = False
+    for number, raw_line in enumerate(lines, 1):
+        # The hook's own one-second budget (design contract, "Speed") must hold on the first,
+        # largest read of a session too (task item 7: 2.4s/22s/16s measured on this machine's
+        # biggest files); checked every 200 lines, not every one, so the check itself stays
+        # cheap next to the JSON parsing it is bounding. `position` tracks exactly how many
+        # bytes of `lines` have actually been committed so a later call resumes right after the
+        # last one processed here, never reprocessing or skipping a line.
+        if deadline is not None and number % 200 == 0 and time.monotonic() > deadline:
+            incomplete = True
+            break
+        line = raw_line.strip() if isinstance(raw_line, bytes) else raw_line.strip()
+        position += len(raw_line) + 1
         if not line:
             continue
         try:
@@ -362,8 +388,13 @@ def read_session(entry, cursor):
         elif kind == 'event_msg':
             pass  # a recognised envelope whose own payload.type this reader does not act on
         elif kind == 'compacted':
+            # The model *in force at this compaction* (design contract, "Compaction sizes": a
+            # context size "read at the point the client itself recorded it"), never the
+            # session's own last/current model this scan ends on: a later `thread_settings_
+            # applied` record changing `meta['model']` must never retroactively relabel an
+            # earlier compaction (task item 6: "12 of 77 rows carry the session's last model").
             compaction = {'at': at, 'trigger': None, 'pre_tokens': last_context_tokens,
-                          'post_tokens': None, 'window': last_context_window}
+                          'post_tokens': None, 'window': last_context_window, 'model': meta['model']}
             compactions.append(dict(compaction))
             pending_compaction = compaction
         elif kind == 'response_item' and payload.get('type') in TOOL_CALL_TYPES:
@@ -402,16 +433,20 @@ def read_session(entry, cursor):
                   info.get('files', []), info.get('commands', []))
              for turn_id, info in turns_map.items()]
     compaction_objs = [Compaction(record['at'], record['trigger'], record['pre_tokens'], record.get('post_tokens'),
-                                  meta['model'], record.get('window'))
+                                  record.get('model') or meta['model'], record.get('window'))
                       for record in compactions]
+    # A compressed rollout is never resumed regardless of how far this call got (always read
+    # whole on the next call too; its own idempotent inserts make that safe -- store.py's own
+    # dedup on `(client, session_id, msg_id)`/`(..., at)` -- never a reason to track a byte
+    # offset into compressed data at all).
     new_cursor = {
-        'raw_path': str(path), 'raw_offset': raw_offset,
+        'raw_path': str(path), 'raw_offset': None if compressed else position,
         'session_id': meta['session_id'], 'cwd': meta['cwd'], 'model': meta['model'], 'front_end': meta['front_end'],
         'current_turn': current_turn, 'open_turn': turns_map.get(current_turn) if current_turn is not None else None,
         'last_context_tokens': last_context_tokens, 'last_context_window': last_context_window,
         'pending_compaction': pending_compaction,
     }
-    return ScanResult(new_cursor, messages, turns, compaction_objs, findings)
+    return ScanResult(new_cursor, messages, turns, compaction_objs, findings, incomplete)
 
 
 def session_meta(cursor):

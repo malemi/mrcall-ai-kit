@@ -11,17 +11,15 @@ another one. This needs nothing beyond what `import_project` already wrote.
 from . import store, match, importer
 
 
-def _slash_or_shell(text):
-    stripped = text.lstrip()
-    return stripped.startswith('!') or (stripped.startswith('/') and not stripped.startswith('//'))
-
-
 def history_accounting(root, env=None, clients=None):
     """`{client: {"classes": {...}, "examples": [(session_id, class), ...]}}`.
 
     Classes: `never_sent` (a draft or placeholder entry the reader itself already marks),
-    `slash_or_shell` (a `!`/`/`-prefixed entry; Codex's shell-mode input never becomes a chat
-    message at all), `matched` (its text is already among the session's stored messages, under
+    `slash_or_shell` (a *bare* `/`-prefixed command/skill invocation, with no arguments, or any
+    `!`-prefixed shell-mode input -- design contract item 5: neither is ever a chat message, with
+    or without a file; a command or skill invocation typed *with* arguments is a real message and
+    belongs in `matched` instead, never here), `matched` (its text is already among the session's
+    stored messages, under
     whatever origin that earned), `outside_project` (the session's file belongs to a different
     project), `draft` (Codex only: the session's own rollout was read in full for this project
     and holds no message with this text at all — the client's own UI cleared it before it was
@@ -60,7 +58,7 @@ def history_accounting(root, env=None, clients=None):
                     if match.normalize(entry.text) in stored:
                         classes['matched'] += 1
                         continue
-                    if _slash_or_shell(entry.text):
+                    if match.is_bare_command_or_shell(entry.text):
                         classes['slash_or_shell'] += 1
                         continue
                     if file_row is None:

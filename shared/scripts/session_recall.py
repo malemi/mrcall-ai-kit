@@ -458,6 +458,17 @@ def cmd_forget(args, importer, mpaths, mstore):
     if not args.yes:
         raise ValueError("recall forget needs --yes to confirm")
     db_path.unlink(missing_ok=True)
+    # Deleting only the project database left the store-root catalog's own rows for this
+    # project in place, each still marked 'complete'/'unrelated' from before the forget; the
+    # next `recall import` then found every client file unchanged and skipped every one of
+    # them, leaving the freshly empty database empty forever short of `--rebuild` (task item 3:
+    # "forget --yes followed by import gives the same store as a first import").
+    catalog = mstore.open_catalog_db()
+    try:
+        mstore.forget_project(catalog, root)
+        catalog.commit()
+    finally:
+        catalog.close()
     print(f"Removed {db_path}.")
 
 

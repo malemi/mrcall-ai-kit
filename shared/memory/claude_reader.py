@@ -29,7 +29,10 @@ def _load_session_scan():
 _scan = _load_session_scan()
 
 
-def discover_session_files(env=None, deadline=None):
+def discover_session_files(env=None, deadline=None, handle=None):
+    """`handle` is accepted for interface parity with OpenCode's reader (task item 9) but never
+    used: Claude keeps one physical file per session, never one shared store to hold a
+    connection open against."""
     env = os.environ if env is None else env
     base = paths.claude_config_dir(env) / 'projects'
     if not base.is_dir():
@@ -54,21 +57,32 @@ def discover_session_files(env=None, deadline=None):
             yield session_file(path, CLIENT, session_id)
 
 
-def read_session(entry, cursor):
-    """`entry` is a `reader.SessionFile`; `cursor` the opaque state this reader returned before."""
+def read_session(entry, cursor, deadline=None, handle=None):
+    """`entry` is a `reader.SessionFile`; `cursor` the opaque state this reader returned before.
+    `deadline` (task item 7) bounds a large first read; see `ScanResult.incomplete`. `handle`
+    is accepted for interface parity with OpenCode's reader (task item 9) but never used: Claude
+    has one physical file per session, so there is no shared connection to reuse here."""
     try:
-        state, ended, raw_messages = _scan.scan_claude_session(entry.path, cursor, light=False)
+        state, ended, raw_messages = _scan.scan_claude_session(entry.path, cursor, light=False, deadline=deadline)
     except _scan.ScanError as error:
         raise ReaderError(str(error)) from error
+    incomplete = bool(state.pop('_incomplete', False))
     findings = [finding(entry.path, item['kind'], item['detail']) for item in state.pop('_findings', [])]
     messages = []
     for item in raw_messages:
         marked = None
         if item.get('is_meta'):
             marked = 'injected'
-        elif item.get('origin_kind') == 'human' and item.get('prompt_source') in ('typed', 'queued'):
+        elif item.get('origin_kind') == 'human' and (item.get('prompt_source') in ('typed', 'queued')
+                                                      or item.get('is_command_with_args')):
             # A headless (`sdk`) prompt is also `origin_kind` human but carries no such mark:
-            # the probes found it unrecognised by the client's own terminal history either.
+            # the probes found it unrecognised by the client's own terminal history either. A
+            # custom slash command or skill invocation typed with arguments carries no
+            # `promptSource` at all (probe evidence against this machine's own session files),
+            # so its own envelope's `origin.kind: human` is the positive mark instead (task item
+            # 5: "an operator message with the text as typed"; design contract 7a, "the client's
+            # own mark of a typed prompt counts as the positive evidence of rule 3 ... either is
+            # enough").
             marked = 'typed'
         elif item.get('inter_agent'):
             marked = 'inter_agent'
@@ -80,7 +94,7 @@ def read_session(entry, cursor):
     compactions = [Compaction(record.get('at'), record.get('trigger'), record.get('pre_tokens'),
                                record.get('post_tokens'), state.get('model'), None)
                    for record in state.get('compactions', [])]
-    return ScanResult(state, messages, turns, compactions, findings)
+    return ScanResult(state, messages, turns, compactions, findings, incomplete)
 
 
 def session_meta(cursor):

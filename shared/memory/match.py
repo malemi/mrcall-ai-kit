@@ -32,3 +32,22 @@ def matches(prompt_text, message_text):
     if not prompt_text or not message_text:
         return False
     return normalize(prompt_text) == normalize(message_text)
+
+
+def is_bare_command_or_shell(text):
+    """Whether `text` (a prompt-history entry's own typed text) is a *bare* custom-command/skill
+    invocation (no arguments) or shell-mode input -- design contract item 5: "a bare command and
+    shell-mode input are not messages", never the operator's, in a file-backed session (where the
+    reader itself already excludes them) or a history-only one (where only this text-shape check
+    can tell). `!`-prefixed shell-mode input is never a message whatever follows the `!`; a
+    `/`-prefixed command (never `//`, to avoid misreading a path or URL fragment as one) is bare
+    only when nothing but whitespace follows its own first word."""
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if stripped.startswith('!'):
+        return True
+    if not stripped.startswith('/') or stripped.startswith('//'):
+        return False
+    rest = stripped[1:].split(None, 1)
+    return len(rest) < 2 or not rest[1].strip()

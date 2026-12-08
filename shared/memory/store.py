@@ -44,7 +44,32 @@ CREATE TABLE IF NOT EXISTS checkpoints(
 -- log are the only evidence the text was ever produced.
 CREATE TABLE IF NOT EXISTS after_compaction_deliveries(
     client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, bytes INTEGER, compaction_at REAL);
+-- Task item 7: present for a session whose most recent read of its own file stopped at a
+-- reader's own `deadline` before reaching the end of what was newly available (a hook's
+-- one-second budget on a large first import); removed once a later read finishes it. The
+-- after-compaction text consults this to say the import behind it may still be incomplete.
+CREATE TABLE IF NOT EXISTS incomplete_imports(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, PRIMARY KEY(client, session_id));
 """
+
+# Bumped whenever PROJECT_SCHEMA changes an existing table's own shape (a column added,
+# removed or retyped) rather than only adding a new, independent table: `CREATE TABLE IF NOT
+# EXISTS` never alters a table that is already there, so opening an older store with a newer
+# version of this module left it silently on its old shape until a query against the gained
+# column failed with a raw database error (task item 4: a store built by an earlier commit hit
+# "table search has no column named reference" on every `import`/`search`). `PRAGMA
+# user_version` records which shape a given project database was last written in.
+LAYOUT_VERSION = 2
+
+_PROJECT_TABLES = ('sessions', 'turns', 'messages', 'compactions', 'search', 'checkpoints',
+                   'after_compaction_deliveries')
+
+
+class LayoutMismatch(ValueError):
+    """Raised by `open_project_db` for a store from a different layout version when the caller
+    did not ask for a rebuild; a `ValueError` so the CLI's existing top-level catch already turns
+    it into the one-line refusal the design contract asks for, with no change needed there."""
+
 
 CATALOG_SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -72,10 +97,77 @@ def _busy_connect(path):
     return conn
 
 
-def open_project_db(root, env=None):
+def _table_exists(conn, name):
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name=?", (name,)).fetchone() is not None
+
+
+def _read_reconciliation_states(conn):
+    """Best-effort `{reference: (state, reconciled_to)}` for every message the existing
+    `messages` table can still be read from (task item 4: a rebuild "keeps the reconciliation
+    states it can read"). `{}` when that table is missing or too different in shape even for
+    this one query -- the layout mismatch being guarded against is exactly that some column it
+    expects may not exist; a reference is reused across a rebuild by construction (derived from
+    client/session/prompt-history data, never from store content), so this is never guessing
+    which old row corresponds to which new one."""
+    try:
+        rows = conn.execute(
+            "SELECT reference, state, reconciled_to FROM messages WHERE reference IS NOT NULL").fetchall()
+    except sqlite3.Error:
+        return {}
+    return {row[0]: (row[1], row[2]) for row in rows}
+
+
+def apply_preserved_reconciliation(conn):
+    """Copies back, by reference, the `state`/`reconciled_to` a layout rebuild preserved from
+    the store's previous shape, then drops the side table holding them. A no-op when this
+    project's database was not just rebuilt (the common case on every ordinary import)."""
+    if not _table_exists(conn, '_layout_migration_preserved'):
+        return 0
+    cursor = conn.execute("""
+        UPDATE messages SET
+            state = COALESCE((SELECT state FROM _layout_migration_preserved
+                              WHERE reference = messages.reference), state),
+            reconciled_to = COALESCE((SELECT reconciled_to FROM _layout_migration_preserved
+                                      WHERE reference = messages.reference), reconciled_to)
+        WHERE reference IN (SELECT reference FROM _layout_migration_preserved)
+    """)
+    conn.execute('DROP TABLE _layout_migration_preserved')
+    return cursor.rowcount
+
+
+def open_project_db(root, env=None, rebuild=False):
+    """Opens (creating if absent) this project's own database. A store from an earlier layout
+    version is left untouched and refused with `LayoutMismatch` unless `rebuild` is set, in
+    which case it is dropped and recreated fresh -- the caller (`import_project`'s own
+    `rebuild=True` path) then re-derives every record from the client files again, and
+    `apply_preserved_reconciliation` restores the `state`/`reconciled_to` this function could
+    still read from the old shape before dropping it (design contract section 3, "A rebuild
+    re-derives every record and keeps the states"; task item 4)."""
     path = paths.project_db_path(root, env)
     conn = _busy_connect(path)
+    if _table_exists(conn, 'messages'):
+        version = conn.execute('PRAGMA user_version').fetchone()[0]
+        if version != LAYOUT_VERSION:
+            if not rebuild:
+                conn.close()
+                raise LayoutMismatch(
+                    f"store layout at {path} predates this version; run `recall import --rebuild`")
+            preserved = _read_reconciliation_states(conn)
+            for name in _PROJECT_TABLES:
+                conn.execute(f'DROP TABLE IF EXISTS {name}')
+            conn.executescript(PROJECT_SCHEMA)
+            conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')
+            if preserved:
+                conn.execute(
+                    'CREATE TABLE _layout_migration_preserved(reference TEXT PRIMARY KEY, state TEXT, reconciled_to TEXT)')
+                conn.executemany('INSERT INTO _layout_migration_preserved VALUES(?,?,?)',
+                                 [(reference, state, reconciled_to)
+                                  for reference, (state, reconciled_to) in preserved.items()])
+            paths.ensure_private_file_mode(path)
+            return conn
     conn.executescript(PROJECT_SCHEMA)
+    conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')
     paths.ensure_private_file_mode(path)
     return conn
 
@@ -221,6 +313,24 @@ def insert_after_compaction_delivery(conn, client, session_id, at, num_bytes, co
         (client, session_id, at, num_bytes, compaction_at))
 
 
+def mark_import_incomplete(conn, client, session_id, at):
+    """Task item 7: records that the most recent read of this session's own file stopped at the
+    reader's own `deadline` before reaching everything newly available."""
+    conn.execute("""
+        INSERT INTO incomplete_imports(client, session_id, at) VALUES(?,?,?)
+        ON CONFLICT(client, session_id) DO UPDATE SET at=excluded.at
+    """, (client, session_id, at))
+
+
+def clear_import_incomplete(conn, client, session_id):
+    conn.execute('DELETE FROM incomplete_imports WHERE client=? AND session_id=?', (client, session_id))
+
+
+def import_incomplete(conn, client, session_id):
+    return conn.execute('SELECT 1 FROM incomplete_imports WHERE client=? AND session_id=?',
+                        (client, session_id)).fetchone() is not None
+
+
 def record_finding(catalog_conn, client, path, kind, detail, at):
     exists = catalog_conn.execute(
         'SELECT 1 FROM findings WHERE client=? AND path=? AND kind=? AND detail=?', (client, path, kind, detail)).fetchone()
@@ -247,6 +357,20 @@ def put_file_state(catalog_conn, client, path, project_root, kind, session_id, i
             working_dir=COALESCE(excluded.working_dir, working_dir)
     """, (client, str(path), session_id, str(project_root), kind, inode, size,
           json.dumps(cursor) if cursor is not None else None, status, now, working_dir))
+
+
+def forget_project(catalog_conn, project_root):
+    """Removes this project's own rows from the catalog -- the `files` cursor/status cache,
+    its `prompt_history_seen` dedup keys, and its `projects` registration -- so that a later
+    `recall import` re-scans every client file from scratch instead of finding every one of
+    them still marked 'complete'/'unrelated' from before `recall forget` and skipping all of
+    them (task item 3: "forget --yes followed by import gives the same store as a first
+    import"; the defect this fixes left the catalog's own rows in place, so the freshly empty
+    project database stayed empty until `--rebuild` forced a re-derive)."""
+    project_root = str(project_root)
+    catalog_conn.execute('DELETE FROM files WHERE project_root=?', (project_root,))
+    catalog_conn.execute('DELETE FROM prompt_history_seen WHERE project_root=?', (project_root,))
+    catalog_conn.execute('DELETE FROM projects WHERE root=?', (project_root,))
 
 
 def files_for_project(catalog_conn, project_root):
