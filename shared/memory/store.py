@@ -274,7 +274,20 @@ def open_project_db(root, env=None, rebuild=False):
     if _table_exists(conn, 'messages'):
         version = conn.execute('PRAGMA user_version').fetchone()[0]
         if version == 2:
-            conn.execute('BEGIN')
+            # Milestone review of M3, round 3, non-blocking note 1: a plain `BEGIN` is DEFERRED
+            # -- it takes no lock until the migration's own first write -- so when several
+            # processes open the same real version-2 store at once, more than one can pass the
+            # `version == 2` check and then race to upgrade to a write lock together; whichever
+            # loses that race got `OperationalError: database is locked` even with the 10s
+            # `busy_timeout` `_busy_connect` already sets (reproduced: 18 of 30 concurrent first
+            # opens of 10 real stores failed this way). `BEGIN IMMEDIATE` takes the write lock up
+            # front, before `_migrate_v2_to_v3` ever runs, so a second process blocks cleanly on
+            # acquiring it -- honouring the existing busy_timeout instead of racing a lock
+            # upgrade -- until the first one commits. `_migrate_v2_to_v3` is itself idempotent
+            # (every step is already guarded by an existence check), so a process that blocked
+            # here and only then sees the store already at version 3 just re-sets the same
+            # version number rather than re-doing the migration.
+            conn.execute('BEGIN IMMEDIATE')
             try:
                 _migrate_v2_to_v3(conn)
                 conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')

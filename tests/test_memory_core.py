@@ -2878,6 +2878,61 @@ class RegisterPostToolUseOptInTests(unittest.TestCase):
                          [{'hooks': [{'type': 'command', 'command': 'echo not-ours'}]}])
 
 
+# Shared by LayoutMigrationV2ToV3Tests and ConcurrentMigrationTests (milestone review of M3,
+# round 3): a module-level helper, never a base class either test inherits, so the second test
+# class does not also re-run the first one's own test methods under its own name.
+V2_SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS sessions(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, working_dir TEXT, front_end TEXT, model TEXT,
+    first_at REAL, last_at REAL, PRIMARY KEY(client, session_id));
+CREATE TABLE IF NOT EXISTS turns(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+    started_at REAL, ended_at REAL, final_answer TEXT, files_json TEXT, commands_json TEXT,
+    PRIMARY KEY(client, session_id, turn_id));
+CREATE TABLE IF NOT EXISTS messages(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, turn_id TEXT,
+    at REAL, text TEXT NOT NULL, origin TEXT NOT NULL, origin_rule TEXT NOT NULL,
+    reference TEXT, state TEXT, reconciled_to TEXT, incomplete INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(client, session_id, msg_id));
+CREATE UNIQUE INDEX IF NOT EXISTS messages_reference_idx ON messages(reference) WHERE reference IS NOT NULL;
+CREATE TABLE IF NOT EXISTS compactions(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, trigger_kind TEXT,
+    pre_tokens INTEGER, post_tokens INTEGER, model TEXT, window_size INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS compactions_idx ON compactions(client, session_id, at);
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+    text, locator UNINDEXED, client UNINDEXED, session_id UNINDEXED, at UNINDEXED,
+    origin UNINDEXED, is_operator UNINDEXED, reference UNINDEXED);
+CREATE TABLE IF NOT EXISTS checkpoints(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT);
+CREATE TABLE IF NOT EXISTS after_compaction_deliveries(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, bytes INTEGER, compaction_at REAL);
+CREATE TABLE IF NOT EXISTS incomplete_imports(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, PRIMARY KEY(client, session_id));
+"""
+
+
+def _build_v2_store(root, env):
+    path = paths.project_db_path(root, env)
+    conn = store._busy_connect(path)
+    conn.executescript(V2_SCHEMA)
+    conn.execute('INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at) '
+                "VALUES('claude', 's1', '/tmp/x', 'interactive', 'm', 1.0, 2.0)")
+    conn.execute("INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule) "
+                "VALUES('claude', 's1', 'm1', 't1', 1.0, 'hello', 'operator', 'typed')")
+    conn.execute("INSERT INTO turns(client, session_id, turn_id, started_at, ended_at, final_answer, "
+                "files_json, commands_json) VALUES('claude', 's1', 't1', 1.0, 2.0, 'answer', '[]', '[]')")
+    conn.execute("INSERT INTO compactions(client, session_id, at, trigger_kind, pre_tokens, post_tokens) "
+                "VALUES('claude', 's1', 3.0, 'auto', 500000, 100000)")
+    conn.execute("INSERT INTO checkpoints(client, session_id, at, text, state) "
+                "VALUES('claude', 's1', 4.0, 'old-shape checkpoint text', 'received')")
+    conn.execute("INSERT INTO after_compaction_deliveries(client, session_id, at, bytes, compaction_at) "
+                "VALUES('claude', 's1', 5.0, 123, 3.0)")
+    conn.execute('PRAGMA user_version=2')
+    conn.commit()
+    conn.close()
+
+
 class LayoutMigrationV2ToV3Tests(unittest.TestCase):
     """Milestone review of M3, finding B2: a store at layout version 2 (the shape every real
     project store on this machine was still at when M3 bumped `LAYOUT_VERSION` to 3) must open
@@ -2885,36 +2940,6 @@ class LayoutMigrationV2ToV3Tests(unittest.TestCase):
     Builds a genuine v2-shaped store by hand (main's own pre-M3 `PROJECT_SCHEMA`), never reusing
     the current module's schema, so this test actually exercises the migration path rather than
     starting from the already-current shape."""
-
-    V2_SCHEMA = """
-    PRAGMA journal_mode=WAL;
-    CREATE TABLE IF NOT EXISTS sessions(
-        client TEXT NOT NULL, session_id TEXT NOT NULL, working_dir TEXT, front_end TEXT, model TEXT,
-        first_at REAL, last_at REAL, PRIMARY KEY(client, session_id));
-    CREATE TABLE IF NOT EXISTS turns(
-        client TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
-        started_at REAL, ended_at REAL, final_answer TEXT, files_json TEXT, commands_json TEXT,
-        PRIMARY KEY(client, session_id, turn_id));
-    CREATE TABLE IF NOT EXISTS messages(
-        client TEXT NOT NULL, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, turn_id TEXT,
-        at REAL, text TEXT NOT NULL, origin TEXT NOT NULL, origin_rule TEXT NOT NULL,
-        reference TEXT, state TEXT, reconciled_to TEXT, incomplete INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(client, session_id, msg_id));
-    CREATE UNIQUE INDEX IF NOT EXISTS messages_reference_idx ON messages(reference) WHERE reference IS NOT NULL;
-    CREATE TABLE IF NOT EXISTS compactions(
-        client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, trigger_kind TEXT,
-        pre_tokens INTEGER, post_tokens INTEGER, model TEXT, window_size INTEGER);
-    CREATE UNIQUE INDEX IF NOT EXISTS compactions_idx ON compactions(client, session_id, at);
-    CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
-        text, locator UNINDEXED, client UNINDEXED, session_id UNINDEXED, at UNINDEXED,
-        origin UNINDEXED, is_operator UNINDEXED, reference UNINDEXED);
-    CREATE TABLE IF NOT EXISTS checkpoints(
-        client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT);
-    CREATE TABLE IF NOT EXISTS after_compaction_deliveries(
-        client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, bytes INTEGER, compaction_at REAL);
-    CREATE TABLE IF NOT EXISTS incomplete_imports(
-        client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, PRIMARY KEY(client, session_id));
-    """
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -2924,24 +2949,7 @@ class LayoutMigrationV2ToV3Tests(unittest.TestCase):
         self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store')}
 
     def _build_v2_store(self):
-        path = paths.project_db_path(self.root, self.env)
-        conn = store._busy_connect(path)
-        conn.executescript(self.V2_SCHEMA)
-        conn.execute('INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at) '
-                    "VALUES('claude', 's1', '/tmp/x', 'interactive', 'm', 1.0, 2.0)")
-        conn.execute("INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule) "
-                    "VALUES('claude', 's1', 'm1', 't1', 1.0, 'hello', 'operator', 'typed')")
-        conn.execute("INSERT INTO turns(client, session_id, turn_id, started_at, ended_at, final_answer, "
-                    "files_json, commands_json) VALUES('claude', 's1', 't1', 1.0, 2.0, 'answer', '[]', '[]')")
-        conn.execute("INSERT INTO compactions(client, session_id, at, trigger_kind, pre_tokens, post_tokens) "
-                    "VALUES('claude', 's1', 3.0, 'auto', 500000, 100000)")
-        conn.execute("INSERT INTO checkpoints(client, session_id, at, text, state) "
-                    "VALUES('claude', 's1', 4.0, 'old-shape checkpoint text', 'received')")
-        conn.execute("INSERT INTO after_compaction_deliveries(client, session_id, at, bytes, compaction_at) "
-                    "VALUES('claude', 's1', 5.0, 123, 3.0)")
-        conn.execute('PRAGMA user_version=2')
-        conn.commit()
-        conn.close()
+        _build_v2_store(self.root, self.env)
 
     def test_v2_store_opens_without_rebuild_and_keeps_every_row(self):
         self._build_v2_store()
@@ -2986,6 +2994,65 @@ class LayoutMigrationV2ToV3Tests(unittest.TestCase):
         conn = store.open_project_db(self.root, self.env, rebuild=True)
         self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], store.LAYOUT_VERSION)
         conn.close()
+
+
+class ConcurrentMigrationTests(unittest.TestCase):
+    """Milestone review of M3, round 3, non-blocking note 1: several processes opening the SAME
+    real version-2 store at once used to race the migration's own write-lock upgrade -- a plain
+    `BEGIN` takes no lock until the first write, so more than one process could pass the
+    `version == 2` check and then race to upgrade together -- and fail with `OperationalError:
+    database is locked` even with the 10s `busy_timeout` already in place (the reviewer's own
+    reproduction: 18 of 30 concurrent first opens of 10 real stores failed this way).
+    `BEGIN IMMEDIATE` fixes it by taking the write lock up front, so a second process blocks
+    cleanly on it instead. This drives several REAL, separate `python3` processes (never only
+    threads of this one interpreter, which would not reproduce SQLite's real file-level locking)
+    against one v2 store at once, and requires every open to succeed with the data intact --
+    reuses the module-level `_build_v2_store`/`V2_SCHEMA` above (never a copy, never inheriting
+    `LayoutMigrationV2ToV3Tests` as a base class, which would re-run its own tests a second time
+    under this class's name too)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store')}
+
+    WORKER_TEMPLATE = (
+        "import json, pathlib, sys\n"
+        "sys.path.insert(0, {shared!r})\n"
+        "from memory import store\n"
+        "store.paths.project_db_path = lambda root, env=None, ensure=True: pathlib.Path({db_path!r})\n"
+        "try:\n"
+        "    conn = store.open_project_db({root!r}, {{}})\n"
+        "    version = conn.execute('PRAGMA user_version').fetchone()[0]\n"
+        "    messages = conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0]\n"
+        "    turn_id = conn.execute(\"SELECT turn_id FROM checkpoints WHERE session_id='s1'\").fetchone()[0]\n"
+        "    conn.close()\n"
+        "    print(json.dumps({{'ok': True, 'version': version, 'messages': messages, 'turn_id': turn_id}}))\n"
+        "except Exception as exc:\n"
+        "    print(json.dumps({{'ok': False, 'error': type(exc).__name__ + ': ' + str(exc)}}))\n"
+    )
+
+    def test_several_real_processes_opening_one_v2_store_at_once_all_succeed(self):
+        _build_v2_store(self.root, self.env)
+        db_path = paths.project_db_path(self.root, self.env)
+        worker_path = Path(self.tmp.name) / 'worker.py'
+        worker_path.write_text(self.WORKER_TEMPLATE.format(
+            shared=str(ROOT / 'shared'), db_path=str(db_path), root=self.root))
+
+        procs = [subprocess.Popen(['python3', str(worker_path)], stdout=subprocess.PIPE, text=True)
+                for _ in range(5)]
+        results = [json.loads(p.communicate(timeout=30)[0]) for p in procs]
+
+        failures = [r for r in results if not r['ok']]
+        self.assertEqual(failures, [], f'every concurrent first open must succeed; got {failures}')
+        self.assertTrue(all(r['version'] == store.LAYOUT_VERSION for r in results),
+                        f'every open must see the migrated version 3: {results}')
+        self.assertTrue(all(r['messages'] == 1 for r in results),
+                        f'the one real message must survive the migration intact: {results}')
+        self.assertEqual(len({r['turn_id'] for r in results}), 1,
+                         'every process must see the SAME synthetic turn_id, not a fresh one each time')
 
 
 if __name__ == '__main__':
