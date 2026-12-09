@@ -330,7 +330,10 @@ def cmd_session(args, importer, mpaths, mstore):
             print(json.dumps([dict(row) for row in rows]))
             return
         for row in rows:
-            print(f"[{row['reference']}] {row['at']} ({row['state']})\n{row['text']}\n")
+            # A readable time, not raw epoch seconds, as `cmd_search` already gives (D6); this
+            # command was missed by that fix even though it is the one the skill names for
+            # "a session's operator messages in order" and so hits the same raw-epoch output.
+            print(f"[{row['reference']}] {_readable_time(row['at'])} ({row['state']})\n{row['text']}\n")
     finally:
         conn.close()
 
@@ -366,7 +369,8 @@ def cmd_open(args, importer, mpaths, mstore):
         if not rows:
             print("No open operator messages.")
         for row in rows:
-            print(f"[{row['reference']}] {row['client']}/{row['session_id']} {row['at']}\n{row['text']}\n")
+            # Same D6 fix as `cmd_search`/`cmd_session`: a readable time, not raw epoch seconds.
+            print(f"[{row['reference']}] {row['client']}/{row['session_id']} {_readable_time(row['at'])}\n{row['text']}\n")
     finally:
         conn.close()
 

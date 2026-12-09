@@ -1199,6 +1199,28 @@ class SearchOutputTests(unittest.TestCase):
         self.assertIn('2026-01-02', result.stdout)
         self.assertNotIn('locator', result.stdout)
 
+    def test_session_output_shows_a_readable_time(self):
+        # Same D6 fix as search, but `cmd_session` kept printing the raw epoch float
+        # (native M2 Codex addendum, 2026-12-09: `recall session` on a real Codex rollout).
+        result = subprocess.run([sys.executable, str(CLI), 'session'], cwd=str(self.repo),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('2026-01-02', result.stdout)
+        self.assertNotIn('1767', result.stdout)  # the epoch seconds for 2026-01-02 start with 1767
+
+    def test_open_output_shows_a_readable_time(self):
+        # `cmd_open` only lists state='open' messages, which needs activation before the fixture's
+        # own timestamp -- isolate MRCALL_KIT_HOME so the real machine's own flag never decides it.
+        kit_home = self.repo.parent / 'kit-open'
+        kit_home.mkdir()
+        (kit_home / 'memory.on').write_text('2020-01-01T00:00:00+00:00')
+        env = dict(self.env, MRCALL_KIT_HOME=str(kit_home))
+        result = subprocess.run([sys.executable, str(CLI), 'open'], cwd=str(self.repo),
+                                text=True, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('2026-01-02', result.stdout)
+        self.assertNotIn('1767', result.stdout)
+
 
 class RecallStatusDeliverableTests(unittest.TestCase):
     """Task B6: `recall status` is a plan M2 deliverable and must report each client's own
