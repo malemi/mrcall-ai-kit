@@ -91,7 +91,10 @@ that settled it. A document listed here is never asked about again.
 - `docs/supervision.md` — **keep whole**, 402 lines, 2026-11-25. It is one
   capability's durable contract, read by section: what Python enforces, what a
   model judges, the Claude adapter, removal and measured support.
-- `docs/execution-plans/2026-12-06-session-recall.md` — **keep whole**, 698
-  lines, 2026-12-08. One active plan read by milestone: its seven milestones
+- `docs/execution-plans/2026-12-06-session-recall.md` — **keep whole**, 1421
+  lines, 2026-12-09. One active plan read by milestone: its seven milestones
   share one design section and one per-client table, and its closing section is
   the completed first delivery, the record the later milestones start from.
+- `docs/memory.md` — **keep whole**, 681 lines, 2026-12-09. One feature's
+  contract, read by section: the command, the store, automatic uses, the
+  checkpoint, measured support per client and limits.

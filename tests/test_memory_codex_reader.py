@@ -164,6 +164,36 @@ class CodexFileChangeTests(unittest.TestCase):
         self.assertEqual(sorted(turn.files), ['/repo/widget.py', '/repo/widget_test.py'])
 
 
+class CodexMessageWithoutIdTests(CodexFileChangeTests):
+    """A rollout of an older client carries no id on a message; the reader derives a stable one."""
+
+    test_filechange_item_names_the_turn_files = None
+
+    def test_message_without_an_id_gets_the_same_derived_id_on_every_read(self):
+        session_id = '01afixturenoid000000000000000000a'
+        records = [
+            _record('session_meta', {'id': session_id, 'session_id': session_id, 'cwd': str(self.repo),
+                                      'source': 'vscode', 'originator': 'codex-tui'}, at='2026-01-01T00:00:00Z'),
+            _record('response_item', {'type': 'message', 'role': 'user',
+                                       'content': [{'type': 'input_text', 'text': 'FIXTURE-NOID first'}]},
+                   at='2026-01-01T00:00:01Z'),
+            _record('response_item', {'type': 'message', 'role': 'user',
+                                       'content': [{'type': 'input_text', 'text': 'FIXTURE-NOID second'}]},
+                   at='2026-01-01T00:00:02Z'),
+        ]
+        path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        with open(path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+        from memory.reader import session_file
+        first = [m.id for m in codex_reader.read_session(session_file(path, 'codex', session_id), None).messages]
+        second = [m.id for m in codex_reader.read_session(session_file(path, 'codex', session_id), None).messages]
+        self.assertEqual(len(first), 2)
+        self.assertTrue(all(isinstance(i, str) and i for i in first))
+        self.assertNotEqual(first[0], first[1])
+        self.assertEqual(first, second)
+
+
 class CodexContentItemKindsTests(unittest.TestCase):
     """D10 (native): the client's own mark of an injected class lives at
     `payload.internal_chat_message_metadata_passthrough.content_item_kinds`, not directly on

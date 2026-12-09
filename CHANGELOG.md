@@ -8,6 +8,9 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+- The Codex reader gives a message that carries no id, as rollouts of older
+  clients do, a stable derived id; before, the first such message stopped the
+  project's import.
 - Add the checkpoint to the `memory` feature: when a live session's context passes half of its
   client's own compaction point, Claude Code and Codex ask it once, at a turn boundary or (Claude
   Code, opt-in) inside a turn after a tool call, for its own hand-off in the router's fixed

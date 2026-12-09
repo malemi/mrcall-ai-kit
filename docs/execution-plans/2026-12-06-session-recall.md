@@ -816,7 +816,7 @@ a model's answer has run in that home since the plugin was registered.
 
 ### M3
 
-Built by `execute`, pending its own review. The versions installed during
+Built by `execute`; the milestone review's outcome closes this record, below. The versions installed during
 this milestone had moved past the ones M2 measured: Claude Code stayed at
 2.1.323, Codex at 0.175.0 (was 0.174.0), OpenCode at 2.5.0 (was 2.0.32).
 OpenCode's published plugin types no longer name the events the M2 plugin
@@ -1338,6 +1338,22 @@ fixture script (`memory_checkpoint_claude_native.py`,
 `memory_checkpoint_claude_posttooluse_native.py` and
 `memory_checkpoint_codex_native.py` all pass with every repair above in
 place, both before and after that rebase.
+
+### M3: milestone review and merge
+
+A fresh reviewer returned REVISE twice and APPROVED on its third round; its
+three reports and the builder's reports are kept under
+`~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/m3/`. After the
+approval the migration of a version-2 store takes its write lock at once, so
+several processes that open one store together all succeed. The branch is
+merged, and on the maintainer's machine the six project stores are at layout
+version 3 with their rows kept. There `recall status` shows Claude Code's
+request point at 100,000 tokens, Codex's checkpoint off, no mid-turn hook
+registered and no hook failure. The first import of the meta repository's
+store after the merge met a Codex rollout of an older client whose messages
+carry no id; the reader derives a stable id for such a message. Not yet
+observed: a checkpoint in one of the operator's own sessions, an OpenCode
+round trip with a real model, and the week of use that check 8 asks for.
 
 ## Completed: the recall experiment
 

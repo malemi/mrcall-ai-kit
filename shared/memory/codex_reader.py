@@ -9,6 +9,7 @@ since the last call; a hook's own one-second budget depends on this for a large,
 a compressed `.jsonl.zst` one (decompressed into memory through the `zstd` program; immutable
 once written, so never resumed), is still read whole.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -480,6 +481,11 @@ def read_session(entry, cursor, deadline=None, handle=None):
             role = payload.get('role')
             msg_id = payload.get('id')
             text = _text_of(payload.get('content'))
+            if role == 'user' and not isinstance(msg_id, str):
+                # A rollout written by an older client carries no id on a message. The store keys
+                # a message by its id, so one is derived from what the record holds; a second
+                # read of the same record derives the same one.
+                msg_id = 'noid-' + hashlib.sha1(f'{at}|{text}'.encode('utf-8', 'replace')).hexdigest()[:20]
             kinds = _content_item_kinds(payload)
             if role == 'user':
                 marked = None
