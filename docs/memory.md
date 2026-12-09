@@ -85,7 +85,7 @@ still existed. Codex deletes a rollout only when asked to, so this path is Claud
 represent.
 
 A search, `session`, `open` and `status` first import what the client files gained, within a time
-budget: ten seconds for these commands, 0.3 seconds for the startup text, about one second for a
+budget: ten seconds for these commands, 1.5 seconds for the startup text, about one second for a
 hook. `show` reads what the store holds. A
 first, untimed `recall import` of a whole machine's history reports progress on standard error.
 
@@ -176,13 +176,14 @@ closing exchange of its most recent session — that session's own last operator
 turn's final answer. The member's text is bounded to a hard 4,096 UTF-8 bytes, envelope included. In the startup JSON
 the text is escaped and sits beside a few counters: the member is about 4.3 KB there when its text
 fills the bound, and larger when that text is dense in newlines or quotes. Its `import_incomplete`
-field is true when the 0.3-second import before the text ran out of time, so the text can miss
+field is true when the 1.5-second import before the text ran out of time, so the text can miss
 what the clients' files gained since the last import. That import takes the clients in a fixed
-order, Claude Code first, and on the maintainer's machine it never finishes: with nothing new to
-read, Claude Code's share alone takes 0.4 to 0.5 seconds. It examines Claude Code's session files
-and its time ends on the sessions known only through that client's prompt history, so the field is
-true at every startup there, and what the files of Codex and OpenCode gained enters the text only
-after a hook or a reading command. A
+order, Claude Code first, then Codex, then OpenCode. On the maintainer's machine, with nothing new
+to read, it completes all three inside the budget: Claude Code's share takes 0.4 to 0.5 seconds,
+Codex's 0.2 to 0.3, and OpenCode's under 0.05, for a total of 0.7 to 0.85 seconds. A history long
+enough, or a machine slow enough, can still exceed the budget; the field says so rather than
+guessing, and what the clients' files gained then enters the text only after a hook or a reading
+command. A
 message that does not fit is cut in place with a visible mark rather than dropped, and what does
 not fit is counted. A missing feature or store adds nothing; a slow or failing call adds an
 advisory and never fails the mechanical gate. `doc-start` shows the member and names `recall` for

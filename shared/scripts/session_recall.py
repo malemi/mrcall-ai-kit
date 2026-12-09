@@ -639,8 +639,12 @@ def run_hook_entry(raw_args, importer, mpaths, mstore):
 
 
 # Startup reads what the store already holds; it does not wait on a fresh import of the client
-# stores, only on a best-effort top-up bounded far below the second doc-check's startup budget.
-STARTUP_REFRESH_BUDGET = 0.3
+# stores, only on a best-effort top-up bounded comfortably below the second doc-check's startup
+# budget. Measured on the maintainer's machine with nothing new to read, the import of all three
+# clients' prompt histories and session files, in order, takes 0.7 to 0.85 seconds; 1.5 seconds
+# gives that honest margin while leaving the outer `MEMORY_SLICE_TIMEOUT` (5s, in doc-check.py)
+# most of its own budget for the slice read and the subprocess itself.
+STARTUP_REFRESH_BUDGET = 1.5
 # D12 (native, round 2): the after-compaction text is built from what the store already holds,
 # and a message typed in the very turn that compacts can still be waiting for its own first
 # import (a mid-turn automatic compaction fires before that turn's own turn-end import call, on

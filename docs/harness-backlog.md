@@ -47,22 +47,6 @@ The measured client/configuration limits are in
 requires an independently supported runtime interception point with an actual
 denial and compliant retry; no such control is claimed by v9.
 
-## OPEN — the startup import cannot finish inside its budget on a long history
-
-**Logged**: 2026-12-08. `recall slice startup` gives the import that precedes
-the startup text 0.3 seconds ([contract](memory.md#automatic-uses)). The import
-takes the clients in a fixed order and, for each, parses the whole prompt
-history, examines every session file and resolves the project of each session
-known only through that history, with `git` calls. On the maintainer's machine,
-with nothing new to read, that costs 0.4 to 0.5 seconds for Claude Code, 0.2
-to 0.3 for Codex and under 0.05 for OpenCode. The 0.3-second import examines
-Claude Code's session files and stops while it resolves that client's
-history-only sessions: it completes no client and never reaches Codex or
-OpenCode, the member's `import_incomplete` field is true at every startup, and
-what those two clients' files gained enters the startup text only after a hook
-or a reading command. Closing it: keep the parsed prompt histories and the
-directory-to-project answers between calls, keyed by the files' size and time.
-
 ## OPEN — two of the kit's OpenCode plugins do not load in OpenCode 2
 
 **Logged**: 2026-12-08. OpenCode 2.0.32 refuses `opencode/plugins/scope-guard.ts`
