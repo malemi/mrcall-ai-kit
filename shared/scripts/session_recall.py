@@ -644,7 +644,7 @@ def _emit_checkpoint_request_if_due(client, event, session_id, root, payload):
     design accepts elsewhere never produces a second request for the same crossing on its own).
     """
     import memory.checkpoint as checkpoint
-    if checkpoint.memory_off() or not session_id:
+    if checkpoint.checkpoint_off() or not session_id:
         return
     if event == "Stop" and payload.get("stop_hook_active"):
         return
@@ -655,6 +655,14 @@ def _emit_checkpoint_request_if_due(client, event, session_id, root, payload):
     # asking anyway would cost the operator a real extra turn for nothing. `checkpoint.decide_
     # from_store` is never even called for Codex here unless the opt-in is set.
     if client == "codex" and not checkpoint.codex_checkpoint_enabled():
+        return
+    # Lead decision, 2026-12-09 (checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV's own comment): two
+    # real trials reproduced the real Claude API refusing the turn outright
+    # ("[reasoning_extraction]") when the request was delivered mid-turn. Repeated here (not
+    # only in `_do_hook`'s own earlier, cheaper check) so this function stays correct even if a
+    # caller reaches it directly, the same defence-in-depth the Codex gate just above already
+    # has.
+    if event == "PostToolUse" and client == "claude" and not checkpoint.claude_posttooluse_checkpoint_enabled():
         return
     decision = checkpoint.decide_from_store(root, client, session_id)
     if not decision["due"]:
@@ -682,14 +690,48 @@ def _do_hook(client, event, payload, importer, mpaths, slices):
         # event when the repository carries the harness profile; elsewhere a store exists only
         # after `recall import` was run there by hand" (design contract 5a; D8).
         return
+    session_id = payload.get("session_id")
+    if event == "PostToolUse" and client in ("claude", "codex"):
+        # Milestone review of M3, finding B5: this used to fall through to the SAME full
+        # `importer.import_session` call as every other event below -- which always loads and
+        # normalizes the WHOLE prompt history first, regardless of whether anything changed
+        # (`importer._load_prompt_history`'s own docstring) -- on every tool call, measured
+        # 0.28-0.81s per call against this machine's real ~8,800-line history. PostToolUse's own
+        # arithmetic never needed message classification at all, only this session's live
+        # occupancy, so it takes its own cheap path instead: the off-switch first (one env read,
+        # no file opened at all when the checkpoint cannot fire anyway -- the actual state of
+        # this machine today), then `importer.peek_live_occupancy` (that function's own
+        # docstring: the session file alone, never prompt history, never messages/turns/
+        # compactions). `Stop`'s own full import below is unchanged, still exactly what it cost
+        # before M3.
+        import memory.checkpoint as checkpoint
+        if checkpoint.checkpoint_off() or not session_id:
+            return
+        if client == "codex" and not checkpoint.codex_checkpoint_enabled():
+            return
+        # Lead decision, 2026-12-09 (checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV's own comment):
+        # two real trials reproduced the real Claude API refusing the turn outright
+        # ("[reasoning_extraction]") when the checkpoint request was delivered mid-turn, right
+        # after a tool result. Opt-in, off by default; Stop's own delivery is unaffected.
+        if client == "claude" and not checkpoint.claude_posttooluse_checkpoint_enabled():
+            return
+        try:
+            importer.peek_live_occupancy(root, client, session_id, path=payload.get("transcript_path"))
+        except Exception as exc:
+            _hook_log(mpaths, client, event, exc)
+            return
+        try:
+            _emit_checkpoint_request_if_due(client, event, session_id, root, payload)
+        except Exception as exc:
+            _hook_log(mpaths, client, event, exc)
+        return
     try:
         # Imports this hook's own session only (design contract 5a; gap G): a whole-catalog scan,
         # even budgeted, measured over one second end to end on this machine's real stores.
-        importer.import_session(root, client, payload.get("session_id"), path=payload.get("transcript_path"))
+        importer.import_session(root, client, session_id, path=payload.get("transcript_path"))
     except Exception as exc:
         _hook_log(mpaths, client, event, exc)
         return
-    session_id = payload.get("session_id")
     if event == "SessionStart" and payload.get("source") == "compact" and session_id:
         text = slices.after_compaction_slice(root, client, session_id)
         if text:
@@ -698,7 +740,7 @@ def _do_hook(client, event, payload, importer, mpaths, slices):
     elif event == "PreCompact" and client == "claude":
         print("<mrcall-kit-memory kind=\"after-compaction\">The session's own operator messages and latest "
               "checkpoint are restored after this compaction; summarize accordingly.</mrcall-kit-memory>")
-    elif event in ("Stop", "PostToolUse") and client in ("claude", "codex"):
+    elif event == "Stop" and client in ("claude", "codex"):
         try:
             _emit_checkpoint_request_if_due(client, event, session_id, root, payload)
         except Exception as exc:
@@ -813,7 +855,7 @@ def cmd_slice(args, importer, mpaths, mstore):
             sys.stderr.write(f"recall: import before checkpoint-request slice did not complete: {exc}\n")
         import memory.checkpoint as checkpoint
         text = ""
-        if not checkpoint.memory_off():
+        if not checkpoint.checkpoint_off():
             decision = checkpoint.decide_from_store(root, "opencode", args.session,
                                                      opencode_model_limit=args.opencode_model_limit)
             if decision["due"]:

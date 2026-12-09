@@ -109,15 +109,34 @@ def extract_checkpoint(text):
 # --- Threshold resolution -----------------------------------------------------------------
 
 # Bounds confirmed against the installed 2.1.323 CLI's own `--autocompact` help text (100k-1M
-# tokens). The default itself was native-confirmed by this milestone's own probe (verification
-# 3): a real claude-opus-5-5 session at default configuration (no `autoCompactWindow` set)
-# compacted at 998,928 tokens, not the 400,000 this constant assumed before that run. Set here
-# to 900,000, safely below the one real reading rather than equal to it, because a threshold
-# that landed above a real client's own trigger would break the one property this whole feature
-# exists for -- the checkpoint coming BEFORE the compaction, not after.
+# tokens).
+#
+# The default WINDOW below was re-derived, milestone review of M3, finding B1: the single
+# piped-growth session this constant previously rested on (four prompts of ~250,000 tokens
+# each, compacting at 998,928) grew in steps too coarse to locate the real trigger anywhere
+# inside (749,952, 998,928] -- it could not show the default was safe, only that it had not yet
+# been proven unsafe. The brief's own rule ("The checkpoint") is that the threshold is never
+# above the size at which the client may compact on its own; plan M2 check 9 names the observed
+# compaction sizes as "the reference for M3's resolver". So the real reference is the compaction
+# sizes this machine's own stores already hold, read read-only with sqlite3 in mode=ro (never
+# the real client configuration):
+#     hb: 27 automatic compactions, 20 below 450,000
+#     mrcall-ai-kit: 15 automatic compactions, 9 below 450,000
+#     octopus: 1 automatic compaction, at 222,316
+# 43 automatic compactions in total; the smallest is 202,575 (model claude-fable-5-2), with
+# several more in the low 200,000s (207,688; 207,886; 210,543; 214,971; 216,961; 222,316;
+# 222,813...). No per-compaction `window_size` is recorded by any of the three readers today, so
+# there is no client-reported window to prefer here; this default is the fallback the brief
+# itself anticipates ("or from the lowest size at which the client may compact"). WINDOW is set
+# to 200,000 -- the largest round number still below the smallest real compaction -- giving a
+# THRESHOLD (window // 2) of 100,000: comfortably below half of even the smallest real reading
+# (101,287), with a 102,575-token margin to the smallest compaction itself to allow for the
+# one-response lag between the hand-off firing and the model's own next turn landing. Against
+# all 43 real automatic compactions this machine holds, a checkpoint at 100,000 tokens precedes
+# every one of them by at least 102,575 tokens.
 CLAUDE_WINDOW_MIN = 100_000
 CLAUDE_WINDOW_MAX = 1_000_000
-CLAUDE_DEFAULT_WINDOW = 900_000  # native-informed by one real session; see docs/memory.md.
+CLAUDE_DEFAULT_WINDOW = 200_000  # derived from 43 real automatic compactions; see docs/memory.md.
 
 # Codex: `model_post_turn_compact_threshold_percent` (confirmed present in the installed 0.175.0
 # binary's own strings) defaults to 90% of the model's context window unless
@@ -129,7 +148,19 @@ CODEX_DEFAULT_PERCENT = 0.90
 OPENCODE_DEFAULT_BUFFER = 0.10
 
 OVERRIDE_ENV = 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS'
-OFF_ENV = 'MRCALL_KIT_SESSION_MEMORY'
+
+# Milestone review of M3, finding B3a: this module used to read `MRCALL_KIT_SESSION_MEMORY`
+# itself, the SAME variable the opt-in model router's own `router-hook.py` already defines as
+# its own, unrelated off-switch ("a scheduled headless run ... sets MRCALL_KIT_SESSION_MEMORY=
+# off in its environment and gets no [router shared-memory] output either" -- that hook's own
+# docstring; README.md "Model router", docs/model-router.md). The operator's real
+# ~/.claude/settings.json sets exactly that variable to "off" for the router's own reason, and
+# every real Claude Code session and its hooks inherit it -- so the checkpoint, reusing the same
+# name, was silently off in every real session on this machine, for a reason that had nothing to
+# do with the checkpoint at all. The two features are unrelated (the plan's own "Out of scope"
+# says the router's file "stays as it is"), so the checkpoint gets its own, dedicated variable
+# here, read by nothing else in this repository.
+CHECKPOINT_OFF_ENV = 'MRCALL_KIT_SESSION_MEMORY_CHECKPOINT'
 
 # Lead decision, 2026-12-09, before the M3 milestone review: five real trials (four single-
 # exchange wordings plus one real default-configuration compaction session) all reached a
@@ -142,16 +173,45 @@ OFF_ENV = 'MRCALL_KIT_SESSION_MEMORY'
 # way to turn it on, and turning it on does not change the compliance finding above.
 CODEX_CHECKPOINT_OPT_IN_ENV = 'MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT'
 
+# Lead decision, 2026-12-09, milestone review of M3 (made while answering the review's own
+# "unverified" item -- whether a real model's mid-turn hand-off lands where extraction looks):
+# two independent real trials (`tests/memory_checkpoint_claude_real_posttooluse.py`), same
+# prompt, same lowered threshold, driving a real `claude-opus-5-5` session through one tool call
+# with the checkpoint request delivered through `PostToolUse`'s own `additionalContext` right
+# after the tool result -- both times the real API refused the turn outright with "Opus 5.5's
+# safeguards flagged this message ... Details: `[reasoning_extraction]`", before the model ever
+# produced a reply to classify as compliant or not. The STOP-based delivery has no such finding
+# anywhere in this milestone's record (four real crossings, docs/memory.md "Real-model
+# compliance", no safety refusal); only the mid-turn, same-turn injection right after a tool
+# result reproduced it, twice. This is a materially different and more serious risk than B5's
+# own cost finding: a real session crossing the threshold mid-turn could have that whole turn
+# fail with an API error, not merely answer slowly. Mirroring the Codex opt-in precedent exactly:
+# the mechanism stays (correct, fixture-tested, and `register.py` keeps registering `PostToolUse`
+# itself -- B5 found that cheap to leave registered), but the mid-turn REQUEST is never emitted
+# unless this one variable turns it on; Stop's own delivery is unaffected by this switch.
+CLAUDE_POSTTOOLUSE_OPT_IN_ENV = 'MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT'
 
-def memory_off(env=None):
+
+def claude_posttooluse_checkpoint_enabled(env=None):
+    """Mid-turn delivery through `PostToolUse` is opt-in, never on by default (see
+    `CLAUDE_POSTTOOLUSE_OPT_IN_ENV`'s own comment: two real trials reproduced the real Claude
+    API refusing the turn outright). Stop's own delivery is unaffected either way."""
     env = os.environ if env is None else env
-    return env.get(OFF_ENV, '').strip().lower() == 'off'
+    return env.get(CLAUDE_POSTTOOLUSE_OPT_IN_ENV, '').strip().lower() == 'on'
+
+
+def checkpoint_off(env=None):
+    """Whether the checkpoint request itself is switched off -- `CHECKPOINT_OFF_ENV`, a variable
+    this module alone reads, never the router's own `MRCALL_KIT_SESSION_MEMORY` (B3a: the two
+    used to collide under one name; see `CHECKPOINT_OFF_ENV`'s own comment)."""
+    env = os.environ if env is None else env
+    return env.get(CHECKPOINT_OFF_ENV, '').strip().lower() == 'off'
 
 
 def codex_checkpoint_enabled(env=None):
     """Codex's own checkpoint request is opt-in, never on by default (see
     `CODEX_CHECKPOINT_OPT_IN_ENV`'s own comment for why); every other client's is on whenever
-    the feature as a whole is not turned off by `memory_off`."""
+    the checkpoint as a whole is not turned off by `checkpoint_off`."""
     env = os.environ if env is None else env
     return env.get(CODEX_CHECKPOINT_OPT_IN_ENV, '').strip().lower() == 'on'
 
@@ -218,7 +278,7 @@ def resolve_threshold(client, env=None, model_context_window=None, codex_config_
     if client == 'claude':
         window, source = _claude_configured_window(env)
         if window is None:
-            window, source = CLAUDE_DEFAULT_WINDOW, 'default-native-900k'
+            window, source = CLAUDE_DEFAULT_WINDOW, 'default-native-200k'
         return {'window': window, 'threshold': window // 2, 'source': source}
     if client == 'codex':
         if codex_config_limit is None and codex_config_percent is None:

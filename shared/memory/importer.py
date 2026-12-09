@@ -748,3 +748,75 @@ def import_session(root, client, session_id, path=None, env=None, budget=None):
             handle.close()
         project_db.close()
         catalog.close()
+
+
+def peek_live_occupancy(root, client, session_id, path=None, env=None, budget=None):
+    """Refreshes ONLY `sessions.last_context_tokens`/`last_context_window` for this session,
+    never messages, turns, compactions or checkpoints, and never loads or matches prompt
+    history at all.
+
+    Milestone review of M3, finding B5: Claude's own `PostToolUse` registration (register.py's
+    `CLAUDE_EVENTS`; no other client registers it) called this module's own `import_session` on
+    every tool call, which always loads and normalizes the WHOLE prompt-history file first
+    (`_load_prompt_history`, unconditionally, before `_import_entry` even checks whether the
+    session file changed) -- measured 0.28-0.81s per call against this machine's real
+    ~8,800-line history, a cost PostToolUse's own arithmetic never needed: it asks only whether
+    this session's current occupancy crossed a threshold, never which messages are the
+    operator's own. This reads the session file alone, incrementally from the catalog's own
+    LAST-STORED cursor (`_import_entry`'s own cursor, i.e. wherever the last full `import_session`
+    -- always still run once per turn, at `Stop`, exactly as before M3 -- left off), the same
+    cursor-based `reader.read_session` call `_import_entry` already makes. It deliberately never
+    writes that cursor back to the catalog (`store.put_file_state` is never called here): the
+    next full import, whether from another peek or from this turn's own `Stop`, must still start
+    from the last FULL import's own position, never from a peek's, so nothing a peek reads is
+    ever skipped by the full import that follows, and nothing is ever double-counted either --
+    the full import classifies and stores every one of those same lines exactly once, on its own
+    schedule, unaffected by how many times a peek re-read them in between.
+
+    Any failure, or a reader with no live-occupancy cursor field at all, is a silent no-op: the
+    checkpoint arithmetic then answers from whatever the store already has, exactly as it did
+    before this function existed.
+    """
+    root = str(root)
+    reader = _reader(client)
+    if not path and hasattr(reader, '_db_path'):
+        path = str(reader._db_path(env))
+    if not path:
+        return
+    info = _stat(path)
+    if info[0] is None:
+        return
+    deadline = time.monotonic() + (budget if budget is not None else 0.3)
+    catalog = store.open_catalog_db(env)
+    project_db = store.open_project_db(root, env)
+    handle = reader.open_handle(env) if hasattr(reader, 'open_handle') else None
+    try:
+        from .reader import session_file
+        entry = session_file(path, client, session_id)
+        previous = store.get_file_state(catalog, client, entry.path, session_id, root)
+        cursor = previous.get('cursor') if previous else None
+        cursor = json.loads(cursor) if isinstance(cursor, str) else None
+        try:
+            result = reader.read_session(entry, cursor, deadline=deadline, handle=handle)
+        except ReaderError:
+            return
+        cursor_dict = result.cursor if isinstance(result.cursor, dict) else {}
+        last_context_tokens = cursor_dict.get('last_context_tokens')
+        last_context_window = cursor_dict.get('last_context_window')
+        if last_context_tokens is None and last_context_window is None:
+            return
+        working_dir = model = front_end = None
+        if hasattr(reader, 'session_meta'):
+            working_dir, model, front_end = reader.session_meta(result.cursor)
+        working_dir = working_dir or entry.working_dir
+        front_end = front_end or entry.front_end
+        model = model or entry.model
+        project_db.execute('BEGIN')
+        store.upsert_session(project_db, client, session_id, working_dir, front_end, model, None, None,
+                             last_context_tokens=last_context_tokens, last_context_window=last_context_window)
+        project_db.commit()
+    finally:
+        if handle is not None:
+            handle.close()
+        project_db.close()
+        catalog.close()

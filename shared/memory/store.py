@@ -91,9 +91,58 @@ _PROJECT_TABLES = ('sessions', 'turns', 'messages', 'compactions', 'search', 'ch
 
 
 class LayoutMismatch(ValueError):
-    """Raised by `open_project_db` for a store from a different layout version when the caller
-    did not ask for a rebuild; a `ValueError` so the CLI's existing top-level catch already turns
-    it into the one-line refusal the design contract asks for, with no change needed there."""
+    """Raised by `open_project_db` for a store from a layout version this module has no additive
+    migration for, and the caller did not ask for a rebuild; a `ValueError` so the CLI's existing
+    top-level catch already turns it into the one-line refusal the design contract asks for."""
+
+
+def _migrate_v2_to_v3(conn):
+    """In place, before the mismatch check, so opening a v2 store under the new code never
+    raises and never needs `--rebuild` (milestone review of M3, finding B2: all four real
+    project stores on this machine were still at v2 when M3 bumped `LAYOUT_VERSION` to 3, and
+    the old refuse-unless-rebuilt path would have stopped every one of them, dropping their
+    `after_compaction_deliveries` rows along the way since no client file can re-derive those).
+
+    Additive only, never drops or rewrites an existing value:
+    - `sessions` gains `last_context_tokens`/`last_context_window` (`ALTER TABLE ... ADD COLUMN`,
+      which SQLite fills with NULL for every existing row -- exactly "not yet observed", the same
+      meaning `session_live_occupancy` already gives a session this module has no reading for).
+    - `checkpoints` gains `turn_id` (NOT NULL in the v3 shape, naming no column in v2 at all),
+      `context_tokens` and `missing_fields_json`, plus the `UNIQUE(client, session_id, turn_id)`
+      constraint the v3 shape adds. SQLite cannot add a NOT NULL column with no default to a
+      table that may already hold rows, or add a UNIQUE constraint to an existing table, so the
+      table is recreated under the v3 shape and every v2 row is copied across with a synthetic
+      `'legacy-' || rowid` turn_id -- unique by construction, since `rowid` already is -- and
+      `context_tokens`/`missing_fields_json` left NULL (truthfully: the v2 shape never recorded
+      either). No v2 `checkpoints` row is dropped.
+    - `checkpoint_requests` did not exist at v2 at all; created fresh, empty -- there is nothing
+      to preserve for a table that recorded nothing before this version.
+    """
+    session_cols = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
+    if 'last_context_tokens' not in session_cols:
+        conn.execute('ALTER TABLE sessions ADD COLUMN last_context_tokens INTEGER')
+    if 'last_context_window' not in session_cols:
+        conn.execute('ALTER TABLE sessions ADD COLUMN last_context_window INTEGER')
+    checkpoint_cols = {row[1] for row in conn.execute('PRAGMA table_info(checkpoints)')}
+    if 'turn_id' not in checkpoint_cols:
+        conn.execute('ALTER TABLE checkpoints RENAME TO checkpoints_v2_migrate')
+        conn.execute("""
+            CREATE TABLE checkpoints(
+                client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT,
+                turn_id TEXT NOT NULL, context_tokens INTEGER, missing_fields_json TEXT,
+                UNIQUE(client, session_id, turn_id))
+        """)
+        conn.execute("""
+            INSERT INTO checkpoints(client, session_id, at, text, state, turn_id, context_tokens, missing_fields_json)
+            SELECT client, session_id, at, text, state, 'legacy-' || rowid, NULL, NULL
+            FROM checkpoints_v2_migrate
+        """)
+        conn.execute('DROP TABLE checkpoints_v2_migrate')
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS checkpoint_requests(
+            client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, context_tokens INTEGER,
+            threshold INTEGER, window_size INTEGER, source TEXT, answered_at REAL)
+    """)
 
 
 CATALOG_SCHEMA = """
@@ -224,6 +273,17 @@ def open_project_db(root, env=None, rebuild=False):
     conn = _busy_connect(path)
     if _table_exists(conn, 'messages'):
         version = conn.execute('PRAGMA user_version').fetchone()[0]
+        if version == 2:
+            conn.execute('BEGIN')
+            try:
+                _migrate_v2_to_v3(conn)
+                conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')
+            except Exception:
+                conn.execute('ROLLBACK')
+                raise
+            else:
+                conn.execute('COMMIT')
+            version = LAYOUT_VERSION
         mismatch = version != LAYOUT_VERSION
         if mismatch and not rebuild:
             conn.close()
