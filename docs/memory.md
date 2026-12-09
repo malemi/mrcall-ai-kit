@@ -298,6 +298,36 @@ let the very next `Stop` see the same old baseline and ask again before the firs
 chance to land. `shared/memory/checkpoint.py`'s own `decide`/`_latest_mark` hold this arithmetic,
 driven only by plain counters and a SQLite read — no process, no socket, no model call.
 
+**Frequency.** Milestone review of M3, round 2: the lead asked to re-arm geometrically instead
+(after a request at growth X since the baseline, the next due at growth 2X, not a further fixed
+X) to cut how often a long session is asked, and asked that this be checked against the brief
+and plan first. It conflicts with both, and was not implemented. The brief ("The checkpoint")
+says plainly: "A checkpoint is due again whenever the context has grown by THE threshold since
+the last checkpoint or compaction" — a fixed quantity, used identically every time, not a
+doubling one; the plan's own check 5 ("a session that grows by TWICE the lowered threshold ...
+yields TWO checkpoints") assumes the same fixed step. A geometric step would make the SECOND
+crossing of a growing-by-twice-the-threshold session yield none. The nearest rule that stays
+inside the brief's own text, which the review itself names, is raising the fixed threshold
+itself (not its re-arming formula) toward the brief's own cap — half of the lowest size at which
+the client may compact — but the smallest real automatic compaction on this machine is 202,575
+tokens (B1 above), so there is barely any room above the current 100,000 before the one-response-
+lag margin the review already asked for starts to erode; the review's own illustrative reading
+(200,000) would leave only a 2,575-token margin to the smallest real compaction, which the review
+flagged as risky by the same reasoning B1 used to lower the default in the first place. No rule
+change is made here; the fixed-step fires as the brief and plan require, and M5 — which "decides
+which automatic behaviours stay on by default" — is where any threshold-value change belongs.
+
+Replayed (read-only `sqlite3 mode=ro`) over the 44 real automatic Claude Code compactions across
+9 real sessions, the fixed-step rule shipped today gives 153 requests total, about 3.5 per
+growth cycle (a cycle runs from one compaction's own post-size, or session start, to the next
+compaction) — confirms the review's own count exactly. The heaviest real session alone: 41
+requests against 90 stored turns and 67 operator messages, roughly one extra continuation turn
+for every 2 operator turns; three others: 37/64 turns, 26/94, 21/48. Each extra turn re-sends
+the whole context, mostly a cache read. For comparison only (not implemented, since it would
+violate the brief as shown above): the same real cycles under the lead's geometric rule would
+have given 101 requests total (about 2.3 per cycle), the heaviest session 28 — roughly a third
+fewer, not the halving a doubling rule might suggest, because most real cycles only span two to
+four doublings of 100,000 tokens before the next real compaction.
 **Inside a turn.** Claude Code's own `PostToolUse` hook additionally checks the same threshold
 after every tool call and, when due, adds the request as `additionalContext` (Claude's documented
 mid-turn channel) rather than waiting for the turn to end; confirmed native, with a real tool
@@ -322,26 +352,42 @@ delivered through `PostToolUse` right after the tool result, both got the real A
 turn outright: `"Opus 5.5's safeguards flagged this message ... Details: [reasoning_extraction]"`
 -- no reply was ever produced to classify as compliant or not. The Stop-based delivery has no
 such finding anywhere in this record (the four real crossings below triggered no safety refusal).
-Mirroring the Codex opt-in precedent: the mechanism stays, `register.py` keeps registering
-`PostToolUse` itself (B5 found that cheap to leave registered), but the mid-turn request is never
+Mirroring the Codex opt-in precedent: the mechanism stays, but the mid-turn request is never
 emitted unless `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on` is set; Stop's own
-delivery, including inside the same session, is unaffected.
+delivery, including inside the same session, is unaffected. Milestone review of M3, round 2,
+finding R1: `recall on claude` now registers the `PostToolUse` hook itself only when that same
+variable is already on at the moment it runs ("Cost per tool call" below) -- a default
+installation, which never sets it, registers nothing for `PostToolUse` at all, so the client
+never calls the hook command for a tool call in the first place.
 
 **Cost per tool call.** The `PostToolUse` hook's own full import (`importer.import_session`)
-always loads and normalizes the client's WHOLE prompt history first, regardless of whether
+used to always load and normalize the client's WHOLE prompt history first, regardless of whether
 anything changed in the session file -- measured 0.28-0.81s per call against this machine's real
 ~8,800-line `~/.claude/history.jsonl`, on every tool call. `PostToolUse`'s own arithmetic never
 needed message classification at all, only this session's live token occupancy, so it now takes
-a dedicated, cheap path (`importer.peek_live_occupancy`): the off-switches first (plain env
-reads, no file opened at all when the checkpoint cannot fire), then a read of the session file
-alone, through the same incremental cursor the full import already uses, never the prompt
-history. Measured (in-process, same real 2.7 MB history file): about 7 ms when the checkpoint
-or the mid-turn opt-in is off (interpreter startup, a `project_root` git call, one env read, no
-SQLite at all); about 0.10-0.15s when the checkpoint is on and genuinely has to read occupancy
-and decide -- down from 0.28-0.81s, and close to the roughly 0.08s floor this script's own module
-imports already cost on every other registered event (`Stop`, `SessionStart`, ...). `recall on
-claude` keeps registering `PostToolUse` by default on this evidence; the mid-turn REQUEST itself
-stays opt-in regardless, per the finding just above.
+a dedicated, cheap path (`importer.peek_live_occupancy`): the off-switches first, then a read of
+the session file alone, through the same incremental cursor the full import already uses, never
+the prompt history.
+
+Milestone review of M3, round 2, finding R1: this module's own module imports cost real time the
+first version of this section's measurement left out (it measured only the work after those
+imports, in-process, around 7ms, and wrongly called that the per-call cost "the way the client
+runs it"). Measured again the way Claude Code actually runs the hook -- a fresh `python3`
+subprocess, same real 2.7 MB history file, six calls each -- the real wall time is: a bare
+`python3 -c pass`, about 0.03s; the hook command with the mid-turn opt-in off, about 0.09-0.11s;
+the hook command with the opt-in on and genuinely deciding, about 0.12-0.22s. The gap between a
+bare interpreter and this script even when it does nothing (about 0.06-0.08s) is this script's
+own module imports, which run unconditionally before the off-switch check and were never part of
+the earlier, in-process-only figure.
+
+Because of that real cost, `recall on claude` no longer registers `PostToolUse` unconditionally:
+`register.py`'s own `claude_events()` includes it only when
+`MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT` is already `on` at the moment `recall
+on claude` runs, so a default installation -- which never sets it -- never registers the hook at
+all, and Claude Code never calls it for a tool call: the real per-tool-call cost of a default
+installation is zero, not 0.09s and not 7ms. Turning the opt-in on and re-running `recall on
+claude` registers it, at the real ~0.09-0.22s per tool call measured above; turning it back off
+and re-running removes the stale registration again.
 
 **Off switch.** `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off` in the process's own environment
 (inherited by a hook or the plugin from the client that started it) skips every checkpoint
@@ -387,10 +433,12 @@ the whole `memory` feature's own activation, done once for M2.
   so, unless the operator now explicitly sets `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off`, the
   checkpoint genuinely starts firing on real Claude Code sessions once this merges, which it
   never actually did before (the earlier document said so, but the variable collision meant it
-  could not). The mid-turn path (`PostToolUse`) registers by default (cheap, B5 above) but its
-  own REQUEST stays off by default (the safety-refusal finding above) until the operator sets
-  `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on`; Stop's own delivery needs no such
-  switch.
+  could not). The mid-turn path (`PostToolUse`) is NOT registered by default (R1, "Cost per tool
+  call" above: its real per-tool-call cost measured 0.09-0.22s the way Claude Code actually
+  calls it, not the 7ms an earlier, in-process-only measurement claimed) and its own REQUEST
+  stays off by default regardless (the safety-refusal finding above); both turn on together, the
+  moment the operator sets `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on` and
+  (re-)runs `recall on claude`. Stop's own delivery needs no such switch.
 - **OpenCode**: stayed `unresolved-no-model-limit` on every real session here before this
   review's own B3b fix, so the checkpoint never actually fired on this client at default
   configuration either, contrary to what the earlier document said. With the fix, a real session
@@ -603,3 +651,10 @@ plugin API still accepts; a native run against the actual installed binary is.
 - OpenCode's checkpoint threshold is unresolved, and so never due, whenever the plugin's own
   best-effort read of the model's configured context limit fails or the installed client's
   provider catalogue does not carry it for the session's own model.
+- OpenCode's `context` hook waits on a `python3` subprocess (the import/slice call) before every
+  model request, measured 0.15-0.19s against the fixture store. Milestone review of M3, round 2,
+  finding N1: that wait had no bound at all, so a genuinely stuck process would have held up the
+  model request it precedes indefinitely; it is now bounded at 5s (`opencode/plugins/
+  memory.ts`'s own `RUN_TIMEOUT_MS`, matching `shared/scripts/doc-check.py`'s own
+  `MEMORY_SLICE_TIMEOUT`), after which the process is killed and the call resolves as if it had
+  failed outright (empty text, nothing injected) rather than hanging the turn.

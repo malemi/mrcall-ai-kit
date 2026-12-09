@@ -28,11 +28,11 @@ Release, after an optional first line naming the commit.
   search and after-compaction delivery are unaffected and confirmed working, including on
   0.175.0. Claude Code's mid-turn (`PostToolUse`) request is also opt-in and off by default
   (`MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on`): two real trials found the real
-  API refusing the turn outright instead of answering; the hook itself stays registered by
-  default once its own per-tool-call cost was cut from 0.3-0.8s to about 7ms when nothing is due.
-  Claude Code's and OpenCode's hooks are already active on the maintainer's machine, so this is
-  not dormant by default once installed. See [`docs/memory.md`](docs/memory.md), "The
-  checkpoint".
+  API refusing the turn outright instead of answering; `recall on claude` registers the hook
+  itself only when that same opt-in is already on, so a default installation never runs it at
+  all and pays nothing per tool call, instead of the 0.3-0.8s it cost before this fix. Claude
+  Code's and OpenCode's hooks are already active on the maintainer's machine, so this is not
+  dormant by default once installed. See [`docs/memory.md`](docs/memory.md), "The checkpoint".
 
 ## v9.9.0 — 2026-12-09
 

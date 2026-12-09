@@ -1322,17 +1322,22 @@ attempt was stopped immediately and its evidence deleted. This item
 remains unverified; a safe way to check it would need the operator's own
 real subagent infrastructure, not a disposable fixture.
 
-Rebased onto local main before this repair: main had not moved (still
-`91b11fd`, the same tip the milestone review itself measured against),
-so no rebase was needed. The full `tests/test_memory_checkpoint.py` (39
-cases) and `tests/test_memory_core.py` (94 cases) suites, every
-zero-spend native fixture script (`memory_checkpoint_claude_native.py`,
+Checked local main before this repair: it had not moved (still `91b11fd`,
+the same tip the milestone review itself measured against), so no rebase
+was needed at that point. Milestone review of M3, round 2, finding R2:
+main DID move later, to `e32e36f` (one commit, touching CHANGELOG.md,
+docs/documentation-harness.md, shared/scripts/doc-check.py and two test
+files, none overlapping this milestone's own changes), and the branch
+was rebased onto it before the round-2 repair below, with no conflicts.
+The full `tests/test_memory_checkpoint.py` (39 cases) and
+`tests/test_memory_core.py` (94 cases) suites, every zero-spend native
+fixture script (`memory_checkpoint_claude_native.py`,
 `_below_threshold_native.py`, `_codex_native.py`,
 `_opencode_native.py`/`_opencode_default_native.py`,
 `memory_opencode_native.py`), and the real native
 `memory_checkpoint_claude_posttooluse_native.py` and
 `memory_checkpoint_codex_native.py` all pass with every repair above in
-place.
+place, both before and after that rebase.
 
 ## Completed: the recall experiment
 
