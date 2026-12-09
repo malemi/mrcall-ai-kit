@@ -645,15 +645,15 @@ with the hook storing under that one session on each turn; the multi-file
 chain the reader's own code already anticipates, a `_<segment>` filename
 suffix chained by a `history_base` reference to the segment before it, was
 not produced by either resume tried here, so a native run still has not shown
-it. By the official per-thread counter each session's own `token_count`
-event reports (used for the client's own rate-limit display, distinct from
-the raw per-call `thread_token_usage` a compaction inflates by counting
-context it then discards), the addendum used 323,449 input-side tokens on
-Codex, 259,328 of them cache reads, and 8,724 output tokens, across three
-Codex sessions and two further turns resuming one of them: the killed
-session 94,786/82,304/111, the reader session 171,677/139,776/547, the
-compaction session 56,986/37,248/8,066 (the two resuming turns are counted
-inside the killed session's own total, since they ran under its thread id).
+it. Each session's last `token_count` event carries two counters. By its
+`total_token_usage` the addendum used 323,449 input-side tokens on Codex,
+259,328 of them cache reads, and 8,724 output tokens; by its
+`thread_token_usage` it used 369,390, 305,152 and 9,009. The two agree for the
+killed session (94,786/82,304/111, the two resuming turns included, since
+they ran under its thread id) and for the reader session
+(171,677/139,776/547); they differ only for the session that compacted twice
+(56,986/37,248/8,066 by the first). Which counter includes the compaction
+requests is not established.
 Its evidence is kept under
 `~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/codex-addendum/`.
 `recall on codex` has still not been run on the maintainer's own machine; that
