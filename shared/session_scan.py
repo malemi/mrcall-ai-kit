@@ -212,7 +212,11 @@ def claude_fresh_state(path, memory=False):
     state = {'path': str(path), 'inode': None, 'offset': 0, 'usage': dict.fromkeys(USAGE, 0) | {'at': None},
              'recent': {}, 'turn': None, 'queue': [], 'dequeued': 0, 'created_at': None, 'clock': None}
     if memory:
-        state.update(cwd=None, entrypoint=None, model=None, compactions=[])
+        # `line_count`: milestone review 3 (2026-12-09), finding 2 -- how many lines of this
+        # file have already been consumed across every call so far, so an unparsable-line
+        # finding's own `detail` can carry the line's TRUE, absolute position in the file (the
+        # per-call `index` below is only relative to this one call's own, offset-bounded read).
+        state.update(cwd=None, entrypoint=None, model=None, compactions=[], line_count=0)
     return state
 
 
@@ -295,8 +299,11 @@ def scan_claude_session(path, state, light=False, deadline=None, memory=False):
             # always just skipped it silently, with no concept of a "finding" at all).
             if memory and index != last_index:
                 # Not the last line read this call, so not a live file's in-progress write: a
-                # genuine corruption, never skipped silently.
-                findings.append({'kind': 'unparsable-line', 'detail': f'line {index + 1}'})
+                # genuine corruption, never skipped silently. `state['line_count']` (finding 2,
+                # above) is how many lines earlier calls already consumed, so `+ index + 1`
+                # recovers this line's own true, absolute position, never a position relative
+                # to just this one call's own read.
+                findings.append({'kind': 'unparsable-line', 'detail': f'line {state.get("line_count", 0) + index + 1}'})
             continue
         if not isinstance(item, dict):
             continue
@@ -471,6 +478,10 @@ def scan_claude_session(path, state, light=False, deadline=None, memory=False):
     if memory:
         state['_findings'] = findings
         state['_incomplete'] = incomplete
+        # Finding 2 above: how many of THIS call's own lines were actually reached (an
+        # incomplete call stopped at `index`, before processing it; a complete one reached
+        # every one of `lines`), added to whatever `line_count` already held.
+        state['line_count'] = state.get('line_count', 0) + (index if incomplete else len(lines))
     state['offset'] = consumed
     return state, ended, messages
 

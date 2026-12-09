@@ -12,17 +12,38 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'shared'))
 
-from memory import origin, importer, store, match, paths, register, slices, claude_reader, checkpoint, opencode  # noqa: E402
+from memory import origin, importer, store, match, paths, register, slices, claude_reader, checkpoint, opencode, codex_reader  # noqa: E402
 from memory.reader import session_file  # noqa: E402
 import session_scan  # noqa: E402
 
 CLI = ROOT / 'shared/scripts/session_recall.py'
+
+# Milestone review 3 (2026-12-09), finding 1: captured at IMPORT time, before any test in this
+# module has had a chance to mutate `os.environ` or run a seeding-capable path, so it reflects
+# the real kit home exactly as this process found it. `RealKitHomeNeverWrittenTests`, the LAST
+# class in this file, compares against this same snapshot again once every other test above it
+# has run (pytest's own default collection order is file-declaration order, so a class placed
+# last here runs last within this one file).
+_REAL_KIT_HOME_FOR_CANARY = register.kit_dir()
+
+
+def _snapshot_real_kit_home():
+    if not _REAL_KIT_HOME_FOR_CANARY.exists():
+        return None
+    return sorted(
+        (str(entry.relative_to(_REAL_KIT_HOME_FOR_CANARY)), entry.stat().st_size, entry.stat().st_mtime_ns)
+        for entry in _REAL_KIT_HOME_FOR_CANARY.rglob('*') if entry.is_file()
+    )
+
+
+_REAL_KIT_HOME_SNAPSHOT_BEFORE = _snapshot_real_kit_home()
 
 
 class OriginRuleTests(unittest.TestCase):
@@ -1294,6 +1315,53 @@ class SeedActivatedClientsTests(unittest.TestCase):
         recorded = register.read_activated_clients()
         self.assertEqual(recorded, {'claude': True, 'codex': False, 'opencode': False})
 
+    def test_a_first_seed_never_loses_a_concurrent_recall_on(self):
+        """Milestone review 3 (2026-12-09), N3 (the reviewer's own unreproduced race): a
+        first-ever seed and an explicit `recall on X` each read, modify and write the whole
+        record; without `_locked_activated_clients`, a seed that READ before the explicit call's
+        own write but WROTE after it would silently overwrite that write with stale data. Forced
+        here by holding `seed_activated_clients`'s own lock open across a real, concurrent
+        `record_activated_clients` call running in another thread -- which must BLOCK, not
+        interleave -- and checking the explicit write survives either order."""
+        (self.kit_home / 'recall').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        register.activated_clients_path().write_text('{}', encoding='utf-8')
+        real_read_json = register.read_json
+        seed_is_holding_the_lock = threading.Event()
+        calls = {'count': 0}
+
+        def delayed_read_json(path):
+            value = real_read_json(path)
+            if path == register.activated_clients_path():
+                calls['count'] += 1
+                if calls['count'] == 2:
+                    # Call 1 is `seed_activated_clients`'s own OUTER, pre-lock
+                    # `read_activated_clients()` check; call 2 is its READ inside the lock it
+                    # is now holding -- pausing exactly there, and nowhere earlier, forces the
+                    # concurrent `recall on claude` below to attempt its own acquire WHILE the
+                    # seed still holds it, which is the race this test exists to rule out.
+                    seed_is_holding_the_lock.set()
+                    time.sleep(0.3)
+            return value
+
+        other_thread_finished = threading.Event()
+
+        def run_explicit_on():
+            seed_is_holding_the_lock.wait(timeout=5)
+            register.record_activated_clients(['claude'], dry_run=False)
+            other_thread_finished.set()
+
+        thread = threading.Thread(target=run_explicit_on)
+        thread.start()
+        try:
+            register.read_json = delayed_read_json
+            register.seed_activated_clients()
+        finally:
+            register.read_json = real_read_json
+        thread.join(timeout=5)
+        self.assertTrue(other_thread_finished.is_set(), 'the explicit recall on must have run to completion')
+        self.assertEqual(register.read_activated_clients().get('claude'), True,
+                         'the explicit recall on must survive the concurrent first seed')
+
 
 _OPENCODE_SCHEMA = """
 CREATE TABLE session_v2(
@@ -1346,6 +1414,18 @@ class OpenCodeEmptyMessageFindingTests(unittest.TestCase):
         self.assertEqual(result.messages[0].text, 'FIXTURE-REAL-TEXT, read correctly')
         self.assertEqual(result.findings, [])
 
+    def test_a_present_but_genuinely_blank_text_field_reports_no_finding(self):
+        """Milestone review 3 (2026-12-09), finding 3: real data on the maintainer's own
+        machine -- 4 of 1061 real v2 user records, months old -- have `{"text": "", "time":
+        ...}`: the key is there, just blank, never a format change. Only the key's own absence
+        (or a non-string value) means a field moved."""
+        self._insert(0, 'user', 1000, {'text': '', 'time': 1000})
+        entry = session_file(str(self.db_path), 'opencode', 'ses_moved', working_dir='/fixture/project')
+        result = opencode.read_session(entry, None, handle=self.conn)
+        self.assertEqual(len(result.messages), 1)
+        self.assertEqual(result.messages[0].text, '')
+        self.assertEqual(result.findings, [])
+
     def test_the_health_check_counts_an_empty_message_finding_unconditionally(self):
         base = Path(self.tmp.name) / 'repo-and-store'
         repo = base / 'repo'
@@ -1361,6 +1441,61 @@ class OpenCodeEmptyMessageFindingTests(unittest.TestCase):
         finally:
             catalog.close()
         self.assertEqual(slices._recent_lost_findings(env), 1)
+
+
+class AbsoluteUnparsableLineNumberingTests(unittest.TestCase):
+    """Milestone review 3 (2026-12-09), finding 2's own first half: an unparsable line's own
+    `detail` used to carry a line number relative to the READ that found it, not to the file,
+    so the SAME physical bad line got a DIFFERENT `detail` depending on how much of the file
+    had already been read -- and two SEPARATE calls that each happen to find their own bad line
+    at the same relative position recorded the SAME `detail` string, which `store.
+    record_finding`'s own de-duplication then collapsed into one row, undercounting. Verified
+    directly against `session_scan.scan_claude_session` and `codex_reader.read_session`, across
+    two SEPARATE calls each seeing only its own new lines -- never relying on a multi-line
+    pretty-printed record's own internal structure, which would mask this across-call bug."""
+
+    def test_claude_scanner_numbers_a_second_calls_bad_line_from_the_whole_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'sess.jsonl'
+            path.write_text(
+                json.dumps({'type': 'user', 'uuid': 'u1', 'timestamp': '2026-01-01T00:00:00Z',
+                           'message': {'role': 'user', 'content': 'first'}}) + '\n'
+                + 'not json at all\n'
+                + json.dumps({'type': 'user', 'uuid': 'u2', 'timestamp': '2026-01-01T00:01:00Z',
+                             'message': {'role': 'user', 'content': 'second'}}) + '\n',
+                encoding='utf-8')
+            state = session_scan.claude_fresh_state(path, memory=True)
+            state, _ended, _messages = session_scan.scan_claude_session(path, state, memory=True)
+            first_call_detail = state['_findings'][0]['detail']
+            self.assertEqual(first_call_detail, 'line 2')
+
+            with open(path, 'a', encoding='utf-8') as handle:
+                handle.write('also not json\n')
+                handle.write(json.dumps({'type': 'user', 'uuid': 'u3', 'timestamp': '2026-01-01T00:02:00Z',
+                                        'message': {'role': 'user', 'content': 'third'}}) + '\n')
+            state, _ended, _messages = session_scan.scan_claude_session(path, state, memory=True)
+            second_call_detail = state['_findings'][0]['detail']
+            # Absolute: line 4 in the whole file (1 user, 1 bad, 1 user, 1 bad), never "line 1"
+            # again (the bug: relative to this second call's own 2 new lines, the bad one sits
+            # at the same position within its own read as the first call's did).
+            self.assertEqual(second_call_detail, 'line 4')
+            self.assertNotEqual(second_call_detail, first_call_detail)
+
+    def test_codex_reader_numbers_a_second_calls_bad_line_from_the_whole_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'rollout-fx.jsonl'
+            session_meta = json.dumps({'timestamp': '2026-01-01T00:00:00Z', 'type': 'session_meta',
+                                       'payload': {'id': 'sess-fx', 'cwd': '/fx', 'cli_version': '0.175.0'}})
+            path.write_text(session_meta + '\n' + 'not json at all\n', encoding='utf-8')
+            entry = session_file(str(path), 'codex', 'sess-fx')
+            result = codex_reader.read_session(entry, None)
+            self.assertEqual(result.findings[0]['detail'], 'line 2')
+
+            with open(path, 'a', encoding='utf-8') as handle:
+                handle.write(session_meta + '\n')
+                handle.write('also not json\n')
+            result = codex_reader.read_session(entry, result.cursor)
+            self.assertEqual(result.findings[0]['detail'], 'line 4')
 
 
 class RegisterCodexHomeTests(unittest.TestCase):
@@ -2329,8 +2464,13 @@ class FirstImportProgressTests(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
         self.claude_home = base / 'claude-home'
         (self.claude_home / 'projects/-fxprogress').mkdir(parents=True)
+        # Milestone review 3 (2026-12-09), finding 1: this class's own `import`/`hook` subprocess
+        # calls below reach `register.seed_activated_clients`, which resolves the kit home from
+        # `MRCALL_KIT_HOME` alone, never this dict's other keys -- isolated here too, or the
+        # write lands in the real kit home.
         self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
-                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'),
+                        MRCALL_KIT_HOME=str(base / 'kit'))
         self.cwd = str(self.repo)
         self.session_path = self.claude_home / 'projects/-fxprogress/sprog.jsonl'
         with open(self.session_path, 'w') as handle:
@@ -2788,8 +2928,12 @@ class LayoutVersionMigrationTests(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
         self.claude_home = base / 'claude-home'
         (self.claude_home / 'projects/-fxlayout').mkdir(parents=True)
+        # Milestone review 3 (2026-12-09), finding 1: this class's own `import` subprocess calls
+        # below reach `register.seed_activated_clients`, which resolves the kit home from
+        # `MRCALL_KIT_HOME` alone -- isolated here too, or the write lands in the real kit home.
         self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
-                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'),
+                        MRCALL_KIT_HOME=str(base / 'kit'))
         self.session_path = self.claude_home / 'projects/-fxlayout/slayout.jsonl'
         cwd = str(self.repo)
         with open(self.session_path, 'w') as handle:
@@ -3391,14 +3535,14 @@ class StartupHealthTests(unittest.TestCase):
         finally:
             catalog.close()
 
-    def test_a_few_unparsable_lines_outnumbered_by_many_messages_never_counts(self):
-        """Milestone review 1 (2026-12-09), finding 1, and milestone review 2's own re-run of
+    def test_scattered_unparsable_lines_among_many_messages_never_counts(self):
+        """Milestone review 1 (2026-12-09), finding 1, and every later round's own re-run of
         it: the real, accepted case -- a session file the readers mostly read fine (so
-        `working_dir` resolved and the scan reached `'complete'`), with a FEW bad lines heavily
-        outnumbered by many good messages (the real 24 findings behind this rule: at most 5 in
-        one file, each in a file with far more real messages than that)."""
+        `working_dir` resolved and the scan reached `'complete'`), with a FEW SCATTERED bad
+        lines (never two adjacent, the real machine's own shape) among many good messages."""
         path = str(self.base / 'fx-mostly-fine.jsonl')
-        self._seed_finding('unparsable-line', 'line 3', age_seconds=60, path=path)
+        for line in (3, 41, 88):
+            self._seed_finding('unparsable-line', f'line {line}', age_seconds=60, path=path)
         self._seed_file_state('claude', path, str(self.repo), 'sess-fine', working_dir=str(self.repo))
         conn = store.open_project_db(self.repo, self.env)
         try:
@@ -3411,34 +3555,13 @@ class StartupHealthTests(unittest.TestCase):
             conn.close()
         self.assertEqual(slices._recent_lost_findings(self.env), 0)
 
-    def test_unparsable_lines_strictly_more_than_its_own_messages_counts(self):
-        """Milestone review 2 (2026-12-09), finding 2a: a zero-message rule alone cannot see a
-        file that gave SOME messages before its own format changed mid-stream and lost
-        everything after -- the reviewer's own reproduction: 1 message stored, 607
-        `unparsable-line` findings, silence. Reproduced here at a smaller scale: 1 message, 5
-        bad lines -- strictly more, the rule's own threshold (not "at least as many": three of
-        the real machine's own flagged files tie 1-for-1 or 3-for-3, real noise this rule must
-        still leave silent, below)."""
-        path = str(self.base / 'fx-format-changed-mid-stream.jsonl')
-        for line in range(1, 6):
-            self._seed_finding('unparsable-line', f'line {line}', age_seconds=60, path=path)
-        self._seed_file_state('claude', path, str(self.repo), 'sess-mid-change', working_dir=str(self.repo))
-        conn = store.open_project_db(self.repo, self.env)
-        try:
-            store.insert_message(conn, 'claude', 'sess-mid-change', 'm1', None, 1.0, 'FXMIDCHANGE hello',
-                                 'operator', 'typed-prompt', 'op-fxmidchange0', 'open')
-            conn.commit()
-        finally:
-            conn.close()
-        self.assertEqual(slices._recent_lost_findings(self.env), 1)
-
-    def test_unparsable_lines_exactly_tied_with_its_own_messages_stays_silent(self):
+    def test_scattered_unparsable_lines_tied_with_its_own_message_count_still_stays_silent(self):
         """Real evidence on the maintainer's own machine (2026-12-09): three of the 13 flagged
-        files are tiny sessions where the bad-line count exactly TIES the message count (1-for-1
-        twice, 3-for-3 once) -- indistinguishable in scale from the other real files this rule
-        already accepts, not the reviewer's own 607-against-1 shape. A tie must stay silent."""
+        files are tiny sessions where the bad-line count ties the message count (1-for-1 twice,
+        3-for-3 once) -- an earlier, now-replaced ratio rule had to special-case this; adjacency
+        never needs to, since none of these real files ever has two ADJACENT bad lines either."""
         path = str(self.base / 'fx-tied-count.jsonl')
-        for line in range(1, 4):
+        for line in (10, 50, 90):
             self._seed_finding('unparsable-line', f'line {line}', age_seconds=60, path=path)
         self._seed_file_state('claude', path, str(self.repo), 'sess-tied', working_dir=str(self.repo))
         conn = store.open_project_db(self.repo, self.env)
@@ -3451,6 +3574,27 @@ class StartupHealthTests(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(slices._recent_lost_findings(self.env), 0)
+
+    def test_two_adjacent_unparsable_lines_count_even_outnumbered_by_many_messages(self):
+        """Milestone review 3 (2026-12-09), finding 2: a whole-file ratio cannot see a format
+        change LATE in a long session -- the messages before it always outnumber whatever came
+        after, however severe the loss. Adjacency does not have this problem: two bad lines
+        right after each other count regardless of how many good messages came first (here,
+        1000 of them -- the reviewer's own reproduction had 60 before its own 20 lost turns)."""
+        path = str(self.base / 'fx-format-changed-late.jsonl')
+        for line in (5001, 5002):
+            self._seed_finding('unparsable-line', f'line {line}', age_seconds=60, path=path)
+        self._seed_file_state('claude', path, str(self.repo), 'sess-late-change', working_dir=str(self.repo))
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            for index in range(1000):
+                store.insert_message(conn, 'claude', 'sess-late-change', f'm{index}', None, float(index),
+                                     f'FXLATE message {index}', 'operator', 'typed-prompt',
+                                     f'op-fxlate{index:04d}', 'open')
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(slices._recent_lost_findings(self.env), 1)
 
     def test_many_unparsable_lines_in_a_file_with_zero_messages_counts_once(self):
         """The real, closed gap: a file the reader could extract NOTHING from at all (the
@@ -3528,6 +3672,68 @@ class StartupHealthTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1, warnings)
         self.assertIn('could not be fully read', warnings[0])
         self.assertIn('recall status', warnings[0])
+
+    @staticmethod
+    def _claude_turn_records(index, session_id, cwd, pretty):
+        user = {'type': 'user', 'uuid': f'u{index}', 'sessionId': session_id,
+                'timestamp': f'2026-01-01T00:{index:02d}:00Z', 'cwd': cwd, 'entrypoint': 'cli',
+                'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': f'FXTURN{index} question'}}
+        assistant = {'type': 'assistant', 'uuid': f'a{index}', 'sessionId': session_id,
+                    'timestamp': f'2026-01-01T00:{index:02d}:30Z',
+                    'message': {'role': 'assistant', 'model': 'claude-fixture', 'stop_reason': 'end_turn',
+                                'content': [{'type': 'text', 'text': f'FXTURN{index} answer'}]}}
+        if not pretty:
+            return json.dumps(user) + '\n' + json.dumps(assistant) + '\n'
+        return json.dumps(user, indent=2) + '\n' + json.dumps(assistant, indent=2) + '\n'
+
+    def test_the_verdict_does_not_depend_on_whether_the_file_was_imported_one_turn_at_a_time(self):
+        """Milestone review 3 (2026-12-09), finding 2's own first half: each unparsable line
+        used to be numbered relative to the READ that found it, not to the file, so a file a
+        hook imports one turn at a time recorded far fewer distinct bad lines than the same
+        content read in one bulk import -- the reviewer's own reproduction: 31 vs 639. Fixed by
+        carrying the file's own true, absolute line number across calls
+        (`shared/session_scan.py`'s own `line_count`). Reproduced here at a smaller scale: the
+        SAME content, once imported turn by turn (as a real `Stop` hook does) and once in one
+        bulk read, must reach the SAME verdict."""
+        cwd = str(self.repo)
+        good_turns = 12
+        lost_turns = 4
+        turn_texts = (
+            [self._claude_turn_records(index, 'sess-incr', cwd, pretty=False) for index in range(good_turns)]
+            + [self._claude_turn_records(index, 'sess-incr', cwd, pretty=True)
+               for index in range(good_turns, good_turns + lost_turns)]
+        )
+        full_text = ''.join(turn_texts)
+
+        # Incremental: one `importer.import_session` call per already-written TURN, exactly as
+        # a real `Stop` hook fires once per turn against a still-growing file (never per raw
+        # line -- a call that saw only one new line would always treat it as the file's own
+        # in-progress last line and never raise a finding for it at all, regardless of this
+        # fix, which is not the shape a real hook ever reads in).
+        incremental_home = self.base / 'claude-home-incremental'
+        (incremental_home / 'projects/-fxincr').mkdir(parents=True)
+        incremental_path = incremental_home / 'projects/-fxincr/sess-incr.jsonl'
+        incremental_env = dict(self.env, CLAUDE_CONFIG_DIR=str(incremental_home))
+        written = ''
+        for turn_text in turn_texts:
+            written += turn_text
+            incremental_path.write_text(written, encoding='utf-8')
+            importer.import_session(self.repo, 'claude', 'sess-incr', env=incremental_env)
+        incremental_count = slices._recent_lost_findings(incremental_env)
+
+        # Bulk: the whole file written once, imported once.
+        bulk_home = self.base / 'claude-home-bulk'
+        (bulk_home / 'projects/-fxbulk').mkdir(parents=True)
+        bulk_path = bulk_home / 'projects/-fxbulk/sess-bulk.jsonl'
+        bulk_path.write_text(full_text.replace('sess-incr', 'sess-bulk'), encoding='utf-8')
+        bulk_env = dict(self.env, CLAUDE_CONFIG_DIR=str(bulk_home), MRCALL_KIT_MEMORY_HOME=str(self.base / 'bulk-store'))
+        importer.import_session(self.repo, 'claude', 'sess-bulk', env=bulk_env)
+        bulk_count = slices._recent_lost_findings(bulk_env)
+
+        self.assertGreater(incremental_count, 0, 'the incremental import must warn too, not just the bulk one')
+        self.assertEqual(incremental_count, bulk_count,
+                         'the same content must reach the same verdict regardless of import granularity')
 
     def test_a_flagged_files_complete_row_in_an_older_layout_project_never_migrates_or_raises(self):
         """Milestone review 2 (2026-12-09), N3 (unreproduced by the reviewer, checked and fixed
@@ -3756,6 +3962,23 @@ class StartupHealthTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertIsNone(result['text'])
         self.assertEqual(len(result['health']), 1)
+
+
+class RealKitHomeNeverWrittenTests(unittest.TestCase):
+    """Milestone review 3 (2026-12-09), finding 1's own guard: the real kit home
+    (`register.kit_dir()`, read from this process's own real environment) must come out of this
+    WHOLE module's own test run byte-for-byte, timestamp-for-timestamp identical to how it went
+    in -- independent of which individual test might someday reintroduce the leak this review
+    found. `tests/conftest.py`'s own session-scoped fixture already enforces this across every
+    file pytest collects; this one, deliberately the LAST class in this file (pytest's default
+    collection order is file-declaration order), gives the same check a named entry in this
+    file's own output too."""
+
+    def test_nothing_under_the_real_kit_home_changed_during_this_modules_own_run(self):
+        after = _snapshot_real_kit_home()
+        self.assertEqual(
+            after, _REAL_KIT_HOME_SNAPSHOT_BEFORE,
+            f"a test in this module wrote to the real kit home {_REAL_KIT_HOME_FOR_CANARY}")
 
 
 if __name__ == '__main__':

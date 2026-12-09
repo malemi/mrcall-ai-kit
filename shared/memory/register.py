@@ -19,7 +19,9 @@ claude`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
+import fcntl
 import json
 import os
 import sys
@@ -352,18 +354,42 @@ def read_activated_clients() -> dict[str, bool]:
     return {name: bool(value[name]) for name in CLIENTS if name in value}
 
 
+@contextlib.contextmanager
+def _locked_activated_clients():
+    """Milestone review 3 (2026-12-09), N3 (the reviewer's own unreproduced race): a first-ever
+    seed from a hook (`seed_activated_clients`, below) and an explicit `recall on X`/`off X`
+    (`_write_activated_clients`, right below this) each read the whole record, modify their own
+    part of it, and write the whole thing back; without serialising the two, a seed that reads
+    the file BEFORE a concurrent `recall on X` has written its own change, then writes AFTER,
+    would overwrite that change with its own, now-stale copy -- a lost update, not merely a
+    torn write (`atomic_json`'s own rename already rules out a torn write on its own). Locked
+    on a SEPARATE lock-file path, never the JSON file itself: `atomic_json` replaces that file
+    by rename on every write, so a lock held on the path, rather than the still-open file
+    descriptor behind it, could end up locking a file nothing points at any more."""
+    path = activated_clients_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.parent / (path.name + ".lock")
+    with open(lock_path, "a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def _write_activated_clients(clients: list[str], on: bool, dry_run: bool) -> None:
     if dry_run:
         return
-    path = activated_clients_path()
-    value = read_json(path) if path.exists() else {}
-    changed = False
-    for name in clients:
-        if value.get(name) is not on:
-            value[name] = on
-            changed = True
-    if changed:
-        atomic_json(path, value, dry_run)
+    with _locked_activated_clients():
+        path = activated_clients_path()
+        value = read_json(path) if path.exists() else {}
+        changed = False
+        for name in clients:
+            if value.get(name) is not on:
+                value[name] = on
+                changed = True
+        if changed:
+            atomic_json(path, value, dry_run)
 
 
 def record_activated_clients(clients: list[str], dry_run: bool) -> None:
@@ -384,21 +410,26 @@ def seed_activated_clients(dry_run: bool = False) -> None:
     Called only from a path that already writes -- a hook entry (`session_recall.py::_do_hook`),
     `recall on`/`recall off` (`main`, below, before it processes its own targets, so a client
     this call does not name gets seeded from its own current state too), and `recall import`
-    (`session_recall.py::cmd_import`) -- never from the read-only startup health check itself."""
-    missing = [name for name in CLIENTS if name not in read_activated_clients()]
+    (`session_recall.py::cmd_import`) -- never from the read-only startup health check itself.
+
+    Locked against `_write_activated_clients` (N3, `_locked_activated_clients`'s own comment)
+    so a concurrent `recall on X` never loses its own write to this one, or the reverse."""
+    activated = read_activated_clients()
+    missing = [name for name in CLIENTS if name not in activated]
     if not missing:
         return
-    path = activated_clients_path()
-    value = read_json(path) if path.exists() else {}
-    changed = False
-    for name in missing:
-        if name in value:
-            continue
-        seed = opencode_enabled() if name == "opencode" else registered_events(name) == set(events(name))
-        value[name] = seed
-        changed = True
-    if changed:
-        atomic_json(path, value, dry_run)
+    with _locked_activated_clients():
+        path = activated_clients_path()
+        value = read_json(path) if path.exists() else {}
+        changed = False
+        for name in missing:
+            if name in value:
+                continue
+            seed = opencode_enabled() if name == "opencode" else registered_events(name) == set(events(name))
+            value[name] = seed
+            changed = True
+        if changed:
+            atomic_json(path, value, dry_run)
 
 
 def state() -> dict[str, object]:

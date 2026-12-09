@@ -1890,6 +1890,82 @@ real Codex rollout import with Codex never activated (`shared/scripts/tests/test
 `tests/test_memory_core.py`). `python3 -m pytest tests -q` passes in full with every repair
 above in place: 684 passed, 28 skipped, 0 failed.
 
+### Startup health advisory, milestone review 3: four more blocking findings, repaired
+
+A third fresh review returned REVISE, confirming every round-1 and round-2 reproduction still
+holds and naming four new blocking findings, plus the N3 non-blocking observation it asked to be
+checked anyway. Repaired by `execute`:
+
+1. The test suite itself wrote the per-client activation record into the maintainer's own real
+   kit home, recording Codex as off although it is genuinely registered there, because two test
+   classes (`FirstImportProgressTests`, `LayoutVersionMigrationTests` in `tests/
+   test_memory_core.py`) built their own subprocess environment from `dict(os.environ,
+   CODEX_HOME=..., MRCALL_KIT_MEMORY_HOME=...)` without ever overriding `MRCALL_KIT_HOME`, a
+   pre-existing gap `register.py`'s own always-raw-`os.environ` reads turned into an active
+   write hazard once seeding (round 2's own fix) gained a write path. Both classes now set
+   `MRCALL_KIT_HOME` to their own temporary directory. A new session-scoped `tests/conftest.py`
+   fixture snapshots the real kit home's own file list, size and mtime once before the whole run
+   and once after, failing loudly on any difference, as an independent backstop against a future
+   test introducing the same gap; a second, explicitly named guard test inside `tests/
+   test_memory_core.py` does the same within that one file. The maintainer's real record, found
+   already written by the review, was removed by the review itself and stays removed.
+2. Two separate problems in the rule for a session file's own unparsable lines. First, each bad
+   line was numbered relative to the READ that found it, not to the file (`shared/
+   session_scan.py`, `shared/memory/codex_reader.py`), so a file a hook imports one turn at a
+   time recorded far fewer distinct bad lines than the same content read in one bulk import
+   (reproduced by the review: 31 against 639) because `store.record_finding`'s own
+   de-duplication collapsed lines that happened to share the same RELATIVE position across
+   separate reads. Both readers now carry the file's own true, absolute line count across calls
+   (`session_scan.py`'s `line_count`, `codex_reader.py`'s `raw_line_count`), confirmed directly
+   against both readers across two separate calls, and confirmed the verdict no longer depends
+   on import granularity through the real importer, turn by turn against one bulk read of the
+   same content. Second, even with the count fixed, comparing the bad-line count to the WHOLE
+   FILE's own message count cannot catch a format change LATE in a long session, since the
+   messages before it always outnumber whatever came after however severe the loss. Replaced the
+   whole-file ratio with adjacency: a file counts once, never once per bad line, when it produced
+   no message at all, or when at least two of its own bad lines sit on lines next to each other
+   in the file (`slices._has_consecutive_lines`) -- a reader failing twice right in a row is not
+   the same shape as the rare, isolated bad line real evidence ties to a one-off write race or a
+   long-closed file, and unlike a ratio this does not dilute as the session grows. Re-verified
+   read-only against the real catalog: `startup_health` still answers `[]` for both of the
+   maintainer's own real projects.
+3. OpenCode's own `empty-message` finding fired whenever a user record's computed text came out
+   empty, which also caught a record whose `text` key is genuinely present and blank -- real
+   data: 4 of the maintainer's own 1061 real v2 user records, months old, not a format change.
+   `opencode.py` now fires only when the `text` key is absent, or present but not a string;
+   re-read of all 221 real OpenCode sessions now gives zero `empty-message` findings, where it
+   gave 4 before this fix, matching the review's own real count exactly.
+4. `docs/memory.md` corrected on five points: reading a slice, `recall status`, or `doc-check
+   --startup` never seeds the activation record, only a hook entry, an explicit `recall on`/
+   `recall off`, or `recall import` do; a client whose registration was already gone before the
+   very first write-capable path ever ran is seeded `false` indistinguishably from one that was
+   simply never activated, and this is now stated as a permanent, unclosable limit -- neither the
+   kit's own `memory.on` flag nor the hooks present for the other clients are evidence either way
+   for this one; the OpenCode wording changed from the finding firing on "missing" text to firing
+   only on an absent or non-string field; the unparsable-line rule is described as the adjacency
+   rule above, replacing the ratio description the code no longer computes; and a bare `recall
+   off` is described accurately as clearing all three clients, Codex included, rather than
+   mirroring a bare `recall on`'s own smaller default.
+
+Also checked, the N3 observation the review did not reproduce: a first-ever seed from a hook and
+an explicit `recall on X`/`off X` each read, modify and write the whole activation-record file,
+so a seed that read the file before a concurrent explicit write and then wrote after it could
+silently overwrite that write with a stale copy -- a lost update. `register.py` now holds an
+exclusive lock, on a separate lock-file path (never the JSON file itself, which `atomic_json`
+replaces by rename on every write), around the whole read-modify-write cycle of both paths.
+Reproduced directly: with the lock temporarily removed, a seed deliberately paused mid-cycle
+while a concurrent explicit `recall on claude` ran to completion lost that write every time; with
+the lock restored, the explicit write survives the same forced interleaving every time.
+
+Real evidence, read-only, re-verified after every repair: `memory.slices.startup_health` against
+both of the maintainer's own real projects still answers `[]`, in roughly 10ms each
+(`startup_health` on its own, five runs); the real OpenCode store's own 221 sessions give zero
+`empty-message` findings, down from the 4 the review's own count found before this fix. `python3
+-m pytest tests -q` passes in full with every repair above in place: 690 passed, 28 skipped, 0
+failed, confirmed against a before/after file-list/size/mtime snapshot of the real kit home,
+taken outside the test run, that is byte-for-byte identical, and the activation record the
+review found and removed does not exist again.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

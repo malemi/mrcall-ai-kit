@@ -52,38 +52,50 @@ FINDING_RECENT_SECONDS = 7 * 24 * 60 * 60
 # Finding kinds that mean a record was actually lost. `unfamiliar-record-type` -- a whole record
 # type the reader does not even recognise, so whatever it carried is gone -- `unreadable` (minus
 # its own benign detail below), and `empty-message` (OpenCode's own reader, `opencode.py`: a
-# user record whose own text field has moved still becomes a stored message, empty, which this
-# kind now reports) are unconditional: every real instance of any of the three on the
-# maintainer's own machine is rare (`SELECT kind FROM findings`, 2026-12-09: zero) and
-# unambiguous. `unparsable-line` -- one malformed line inside a file the reader otherwise reads
-# fine -- is NOT unconditional on its own: milestone review 1 (2026-12-09) found every one of the
-# real 24 instances on the maintainer's own machine traced to a long-closed historical file or a
-# one-off write race in a file still being appended to, neither ongoing loss; but excluding the
-# KIND outright, as a first version of this check did, hides exactly the case this advisory
-# exists for -- the same review found a session file written with the wrong line framing (a
-# client formatting each record as pretty-printed JSON instead of one compact object per line)
-# produces ONLY `unparsable-line` findings, dozens of them, and stores no message at all; and
-# milestone review 2 (2026-12-09), finding 2a found a NARROWER version of the same thing a
-# zero-message rule alone cannot see: a file that stored ONE message before its own format
-# changed mid-stream, losing everything after (reproduced: 1 message, 607 `unparsable-line`
-# findings, silence). `_recent_lost_findings`'s own `unparsable-line` branch (through `_file_
-# message_count`) therefore counts a file once, not per bad line, when its own unparsable-line
-# count is STRICTLY MORE than the messages any project that fully scanned it actually stored for
-# it -- zero messages included, since any positive bad-line count is already more than zero.
-# Strictly more, not "at least as many", on real evidence: three of the real machine's own 13
-# flagged files are themselves tiny sessions (1-3 messages) with an equally small, exactly EQUAL
-# bad-line count (1-of-1, 1-of-1, 3-of-3) -- real noise indistinguishable in scale from the
-# other 10 real files this rule must stay silent about (round 1's own "at most 5 in one file"),
-# not the reviewer's own 607-against-1 shape. A reader getting a FEW things wrong in an
-# otherwise-busy file (the real 24, each outnumbered by far more good messages, or tied with a
-# small one) stays the accepted case; a reader getting MORE wrong than right is exactly "the
-# readers can no longer read this session file".
+# user record whose own text field is ABSENT, never merely blank, still becomes a stored
+# message, empty, which this kind now reports) are unconditional: every real instance of any of
+# the three on the maintainer's own machine is rare (`SELECT kind FROM findings`, 2026-12-09:
+# zero) and unambiguous. `unparsable-line` -- one malformed line inside a file the reader
+# otherwise reads fine -- is NOT unconditional on its own: milestone review 1 (2026-12-09) found
+# every one of the real 24 instances on the maintainer's own machine traced to a long-closed
+# historical file or a one-off write race in a file still being appended to, neither ongoing
+# loss; but excluding the KIND outright, as a first version of this check did, hides exactly the
+# case this advisory exists for -- a session file written with the wrong line framing (a client
+# formatting each record as pretty-printed JSON instead of one compact object per line) produces
+# ONLY `unparsable-line` findings, dozens of them, and stores no message at all.
+#
+# `_recent_lost_findings`'s own `unparsable-line` branch counts a file once, never once per bad
+# line, when it produced NO message at all (zero, confirmed by `_file_message_count`) OR when
+# at least two of its own bad lines are ADJACENT (`_has_consecutive_lines`'s own comment).
+# Two earlier designs were tried and replaced, each on real evidence:
+# - Milestone review 2 (2026-12-09), finding 2a: a zero-message rule alone misses a file that
+#   stored a message before its own format changed mid-stream, losing everything after
+#   (reproduced: 1 message, 607 findings, silence) -- fixed, then, with "bad-line count
+#   STRICTLY MORE than messages produced".
+# - Milestone review 3 (2026-12-09), finding 2: that whole-file RATIO fails for a format change
+#   LATE in a long session -- the messages before it always outnumber whatever came after,
+#   however severe the loss; the SAME review also found the bad-line COUNT it compared was
+#   itself wrong on the ordinary, incremental (one-turn-at-a-time, as a hook imports) path,
+#   because each unparsable line's own `detail` carried a line number relative to the read that
+#   found it, not to the file (`shared/session_scan.py`, `codex_reader.py`, both fixed to carry
+#   the file's own true, absolute line number instead, persisted across calls). Replaced the
+#   ratio with adjacency, which does not have the "long session dilutes it" problem at all:
+#   `unparsable-line` is never raised for the very last line a single read call sees (a live
+#   file's own in-progress write), so TWO adjacent bad lines mean the reader failed and then
+#   failed again right after, which an isolated glitch never does, regardless of how long the
+#   session already was. Real evidence: the maintainer's own 13 real flagged files, now with
+#   their own true absolute line numbers, never have two adjacent ones among the 1-5 each
+#   carries; the reviewer's own reproduction has nothing but adjacent ones.
+#
 # OpenCode's own reader emits no finding beyond `empty-message` above, so a change to any OTHER
 # field (an assistant's own token/model field, a compaction record, anything beyond a user
-# message's own text) still goes unseen by this check; it either keeps working (a renamed table/
-# moved field `opencode.py`'s other queries still happen to satisfy) or makes the whole `recall
-# slice startup` call itself fail, which `doc-check.py`'s existing, separate advisory ("`recall
-# slice startup` failed: ...") already reports -- a pre-existing path this check does not touch.
+# message's own text going missing entirely) still goes unseen by this check; it either keeps
+# working (a renamed table/moved field `opencode.py`'s other queries still happen to satisfy)
+# or makes the whole `recall slice startup` call itself fail, which `doc-check.py`'s existing,
+# separate advisory ("`recall slice startup` failed: ...") already reports -- a pre-existing
+# path this check does not touch. The same narrowness applies to Claude Code and Codex: a
+# change to an existing field inside an otherwise still-parseable record is silent on both,
+# since neither reader validates a record's own shape beyond parsing it as JSON.
 _LOST_RECORDING_FINDING_KINDS = ('unreadable', 'unfamiliar-record-type', 'unparsable-line', 'empty-message')
 # `importer.py`'s own 'vanished before read': the file existed at discovery but was gone by the
 # time its own read was attempted -- the ordinary shape of a client's own retention deleting an
@@ -288,16 +300,35 @@ def _file_message_count(catalog_conn, env, client, path, project_conns):
     return best
 
 
+def _has_consecutive_lines(line_numbers):
+    """Milestone review 3 (2026-12-09), finding 2's own second half: whether any two of these
+    absolute line numbers are adjacent (differ by exactly 1) -- the signal this check now uses
+    INSTEAD OF a whole-file ratio, which the same finding showed fails for a format change late
+    in a long session (the messages before it always outnumber whatever came after, however
+    severe). `unparsable-line` is never raised for the very last line a single read call sees
+    (a live file's own in-progress write, `shared/session_scan.py`'s own "not the last line"
+    gate), so one isolated bad line reaching this function at all is already evidence it was
+    NOT a write race caught mid-line; but it takes two ADJACENT ones -- the reader failing on
+    one line and then the very next one too -- to show the file did not recover, which an
+    isolated glitch never does. Real evidence this separates correctly: the maintainer's own
+    13 real flagged files, now with each bad line's own TRUE absolute position (finding 2's own
+    first half, the undercounting fix), never have two adjacent line numbers among the 1-5 each
+    carries; the reviewer's own reproduction (one format change, everything after it unparsable)
+    has nothing but adjacent ones."""
+    numbers = sorted(line_numbers)
+    return any(b - a == 1 for a, b in zip(numbers, numbers[1:]))
+
+
 def _recent_lost_findings(env=None, now=None):
     """How many session files, of a kind that means a record was actually lost
     (`_LOST_RECORDING_FINDING_KINDS`, excluding the one benign `unreadable` detail), were
     recorded inside `FINDING_RECENT_SECONDS` of `now`. `unreadable`/`unfamiliar-record-type`/
     `empty-message` count their own finding rows directly; `unparsable-line` is grouped by its
     own distinct `(client, path)` first and counts the FILE once -- never once per bad line --
-    when its own bad-line count is STRICTLY MORE than `_file_message_count` for it (its own
-    comment, and `_LOST_RECORDING_FINDING_KINDS`'s, explain why "strictly more", not "at
-    least"; a `None` count, unconfirmed, never counts). Never opens, let alone creates, the
-    catalog when it does not already exist."""
+    when it produced NO message at all (`_file_message_count` returns `0`) or when at least two
+    of its own bad lines are ADJACENT (`_has_consecutive_lines`'s own comment explains why this
+    replaced a whole-file ratio). Never opens, let alone creates, the catalog when it does not
+    already exist."""
     catalog_path = paths.catalog_db_path(env, ensure=False)
     if not catalog_path.exists():
         return 0
@@ -309,7 +340,7 @@ def _recent_lost_findings(env=None, now=None):
             'SELECT client, path, kind, detail FROM findings WHERE at IS NOT NULL AND at >= ?',
             (cutoff,)).fetchall()
         count = 0
-        unparsable_counts = {}
+        unparsable_lines = {}
         for row in rows:
             kind = row['kind']
             if kind not in _LOST_RECORDING_FINDING_KINDS:
@@ -322,10 +353,17 @@ def _recent_lost_findings(env=None, now=None):
                 count += 1
             elif kind == 'unparsable-line':
                 key = (row['client'], row['path'])
-                unparsable_counts[key] = unparsable_counts.get(key, 0) + 1
-        for (client, path), bad_count in unparsable_counts.items():
+                try:
+                    line_number = int(row['detail'].rsplit(' ', 1)[-1])
+                except (ValueError, AttributeError):
+                    continue
+                unparsable_lines.setdefault(key, []).append(line_number)
+        for (client, path), line_numbers in unparsable_lines.items():
+            if _has_consecutive_lines(line_numbers):
+                count += 1
+                continue
             message_count = _file_message_count(conn, env, client, path, project_conns)
-            if message_count is not None and bad_count > message_count:
+            if message_count == 0:
                 count += 1
         return count
     finally:

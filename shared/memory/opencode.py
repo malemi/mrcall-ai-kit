@@ -537,18 +537,20 @@ def read_session(entry, cursor, env=None, deadline=None, handle=None):
                                       current['files'], current['commands']))
                 current = {'id': mid, 'started_at': at, 'ended_at': at, 'final_answer': None, 'files': [], 'commands': []}
                 if is_new:
-                    text = data.get('text') or ''
-                    if not text:
+                    raw_text = data.get('text')
+                    text = raw_text if isinstance(raw_text, str) else ''
+                    if 'text' not in data or not isinstance(raw_text, str):
                         # Milestone review 2 (2026-12-09), finding 2b: a user record whose own
                         # `text` field has moved (a schema change renaming or relocating it,
                         # never read here) still becomes a stored message -- empty, with no
-                        # finding at all before this -- because `data.get('text')` falls back to
-                        # `''` for both "the field is genuinely blank" and "the field is gone".
-                        # Recorded as a finding either way: a real, legitimate blank user turn
-                        # (an attachment with no typed text, say) is rare enough on OpenCode that
-                        # reporting it too is the safer reading, and the health check (`slices.
-                        # _recent_lost_findings`) counts this kind unconditionally, the same as
-                        # `unfamiliar-record-type`.
+                        # finding at all before this. Milestone review 3 (2026-12-09), finding
+                        # 3: firing whenever the COMPUTED text merely came out empty also caught
+                        # a record whose `text` key is genuinely present and blank (real data: 4
+                        # of the maintainer's own 1061 real v2 user records, months old, not a
+                        # format change) -- so the key's own ABSENCE, or a value that is not a
+                        # string at all, is the actual signal something moved; a present, blank
+                        # string stays silent. The health check (`slices._recent_lost_findings`)
+                        # counts this kind unconditionally, the same as `unfamiliar-record-type`.
                         findings.append(finding(entry.path, 'empty-message', f'session {entry.session_id} message {mid}'))
                     marked = 'injected' if _is_command_expansion(text, templates) else None
                     messages.append(Message(mid, mid, at, text, marked, None))

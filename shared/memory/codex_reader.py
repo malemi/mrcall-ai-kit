@@ -360,6 +360,23 @@ def read_session(entry, cursor, deadline=None, handle=None):
     path = Path(entry.path)
     lines, fresh, base_offset, skip_lines = _new_lines(path, cursor)
     compressed = path.name.endswith('.zst')
+    # Milestone review 3 (2026-12-09), finding 2: an UNCOMPRESSED rollout read incrementally
+    # (a hook importing one turn at a time, `_new_lines`'s own `resumable` branch) gets only the
+    # TAIL in `lines`, so `number` (`enumerate(lines, 1)`, below) restarts at 1 every call --
+    # `line {number}` in an unparsable-line finding's own `detail` is then relative to that
+    # call's own tail, not the file, so the SAME physical line gets a DIFFERENT `detail` string
+    # depending on how much of the file had already been read when it was reached, and `store.
+    # record_finding`'s own de-duplication on that string then undercounts a file imported many
+    # small reads at a time (reproduced: 60 healthy turns then 20 lost ones, imported one turn
+    # at a time, recorded only 31 distinct `detail` strings for what a single bulk read of the
+    # same content recorded 639 of). A compressed rollout never has this problem: `_new_lines`'s
+    # own compressed branch always re-decompresses and hands back the WHOLE file in `lines`
+    # (`zst_line_index` is what lets a later call skip straight past lines already walked,
+    # never what lets it read only a tail), so `number` is already the absolute line within the
+    # whole file there. `base_line_count`, persisted across calls only for the uncompressed
+    # case (`raw_line_count` below), is how many lines were already consumed in EARLIER calls,
+    # added to `number` to recover the one true, absolute line number either way.
+    base_line_count = 0 if compressed or fresh else (cursor.get('raw_line_count') or 0)
 
     if fresh:
         meta = {'cwd': None, 'model': None, 'front_end': None, 'session_id': entry.session_id}
@@ -410,7 +427,8 @@ def read_session(entry, cursor, deadline=None, handle=None):
         try:
             record = json.loads(line)
         except ValueError:
-            findings.append({'path': entry.path, 'kind': 'unparsable-line', 'detail': f'line {number}', 'at': None})
+            findings.append({'path': entry.path, 'kind': 'unparsable-line',
+                             'detail': f'line {base_line_count + number}', 'at': None})
             continue
         if not isinstance(record, dict):
             continue
@@ -520,6 +538,11 @@ def read_session(entry, cursor, deadline=None, handle=None):
     new_cursor = {
         'raw_path': str(path), 'raw_offset': None if compressed else position,
         'zst_line_index': line_index if compressed else None,
+        # Finding 2 above: how many lines of this UNCOMPRESSED rollout have been consumed in
+        # total, across every call so far, so the NEXT call's own `base_line_count` can still
+        # recover the absolute line number of a bad line inside its own, tail-only `lines`.
+        # `None` for a compressed rollout, where `number` is already absolute on every call.
+        'raw_line_count': None if compressed else base_line_count + line_index,
         'session_id': meta['session_id'], 'cwd': meta['cwd'], 'model': meta['model'], 'front_end': meta['front_end'],
         'current_turn': current_turn, 'open_turn': turns_map.get(current_turn) if current_turn is not None else None,
         'last_context_tokens': last_context_tokens, 'last_context_window': last_context_window,
