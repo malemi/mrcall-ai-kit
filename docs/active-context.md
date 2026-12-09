@@ -1,5 +1,5 @@
 ---
-doc_baseline_commit: 22099bdf2a52658e4905507406e000d2a7457dd6
+doc_baseline_commit: 325adb4ee232e1c246e9f42512bf1b42868716de
 doc_baseline_date: 2026-12-09
 ---
 
@@ -14,9 +14,9 @@ Scope: Volatile snapshot of current verified state, unresolved work, and immedia
 The session record and the `recall` command ([contract](memory.md)) are active on the
 maintainer's machine for Claude Code, Codex and OpenCode (`recall status` shows the store, the
 registrations and the hook log); Codex runs the kit's hooks once the operator trusts them in the client. The
-[memory plan](execution-plans/2026-12-06-session-recall.md) has completed M1 and M2 (inputs
-frozen, baseline sealed: `python3 -m unittest tests.test_session_recall_native_v2`), not M3
-to M7. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
+[memory plan](execution-plans/2026-12-06-session-recall.md) has completed M1 to M3 (inputs
+frozen, baseline sealed: `python3 -m unittest tests.test_session_recall_native_v2`), not M4
+to M7. The checkpoint asks a Claude Code session for a hand-off at each 100,000 tokens of growth. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
 
 The supervision controller and the debugger role are installed locally. Python
 observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
@@ -68,10 +68,9 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
-- On Codex the kit's memory hooks are observed from the terminal client only, and the after-compaction
-  delivery is observed on 0.174.0, not on the installed 0.175.0. A resumed session split over several rollout files is unobserved.
-- The OpenCode memory plugin is verified with a real model in isolated homes only. In the maintainer's own
-  installation it has imported one headless session, whose model call failed on an expired provider key.
+- On Codex the kit's memory hooks are observed from the terminal client only; a resumed session split over several files is unobserved. Its checkpoint is off: no real trial produced a hand-off.
+- A checkpoint is recorded from a real Claude Code session (2026-12-09, `missing_fields_json: []`); OpenCode's own round trip with a real model is still unobserved. Its mid-turn request on Claude Code is off: the API refused both real trials. Its frequency waits for M5.
+- The OpenCode memory plugin is verified with a real model in isolated homes only; in the maintainer's installation it imported one headless session whose model call failed.
 - The memory measurement has no second arm, grader view or report; its answers are ungraded.
 - The controller repair is merged into `main` without a native trial
   conclusion; its [plan](execution-plans/2026-11-14-supervision-controller-repair.md)
@@ -108,7 +107,7 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Next
 
-- Memory plan: M3 (the checkpoint) onward in the plan's order.
+- Memory plan: M4 (closure from the record) onward in the plan's order.
 - The [supervisor token plan](execution-plans/2026-10-27-supervisor-token-reminder.md)
   keeps its reminder in every kit message to an entrusted session, the question
   for the operator excepted; its native behavioral verification remains pending.
