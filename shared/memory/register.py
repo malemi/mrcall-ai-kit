@@ -38,16 +38,37 @@ NAMED_ONLY = ("codex",)
 # no failed-turn event observed in the probes).
 # M3 adds PostToolUse to Claude only: the one client whose `additionalContext` output this
 # milestone confirmed (docs/memory.md, "Inside a turn"), for the checkpoint request mid-turn
-# where the Stop boundary alone would wait too long. Milestone review of M3, finding B5: this
-# stays registered by default because its own per-call cost was cut to about 7ms when nothing is
-# due (`importer.peek_live_occupancy`, never the full `import_session`); the mid-turn REQUEST
-# itself is a separate, opt-in switch (`checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV`, off by
-# default) after two real trials found the real API refusing the turn outright when it fired.
-# Codex is not given this event at all: its own PostToolUse output field for a mid-turn addition
-# is not yet observed native, so registering it would only cost a hook call per tool use for no
-# effect; its checkpoint request still reaches it at the Stop boundary, already registered below.
-CLAUDE_EVENTS = ("Stop", "StopFailure", "SessionEnd", "SessionStart", "PreCompact", "PostToolUse")
+# where the Stop boundary alone would wait too long. Codex is not given this event at all: its
+# own PostToolUse output field for a mid-turn addition is not yet observed native, so registering
+# it would only cost a hook call per tool use for no effect; its checkpoint request still reaches
+# it at the Stop boundary, already registered below.
+#
+# Milestone review of M3, round 2, finding R1: PostToolUse used to be registered
+# unconditionally, on the claim that its per-call cost "when nothing is due" was about 7ms. That
+# figure was measured in-process, leaving out the interpreter start and this script's own module
+# imports; measured the way Claude Code actually runs the hook (a fresh subprocess), the real
+# cost is about 0.10-0.12s even with the mid-turn request off -- and the request IS off by
+# default (`checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV`, after two real trials found the real API
+# refusing the turn outright when it fired). Registering a hook that pays that cost on every
+# tool call of every session for no effect is not justified, so `claude_events()` below now
+# names PostToolUse only when that same opt-in is already on at the moment `recall on claude`
+# runs -- a default installation registers nothing for it and pays nothing per tool call. The
+# variable
+# name below MUST stay identical to `checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV`
+# (`tests/test_memory_core.py::RegisterPostToolUseOptInTests` guards the two staying in sync).
+_CLAUDE_POSTTOOLUSE_OPT_IN_ENV = "MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT"
+_CLAUDE_BASE_EVENTS = ("Stop", "StopFailure", "SessionEnd", "SessionStart", "PreCompact")
 CODEX_EVENTS = ("Stop", "SessionEnd", "SessionStart")
+
+
+def _claude_posttooluse_opt_in() -> bool:
+    return os.environ.get(_CLAUDE_POSTTOOLUSE_OPT_IN_ENV, "").strip().lower() == "on"
+
+
+def claude_events() -> tuple[str, ...]:
+    if _claude_posttooluse_opt_in():
+        return _CLAUDE_BASE_EVENTS + ("PostToolUse",)
+    return _CLAUDE_BASE_EVENTS
 
 
 def home() -> Path:
@@ -85,7 +106,7 @@ def flag_path() -> Path:
 
 def events(runtime: str) -> tuple[str, ...]:
     if runtime == "claude":
-        return CLAUDE_EVENTS
+        return claude_events()
     if runtime == "codex":
         return CODEX_EVENTS
     raise ValueError(runtime)
@@ -211,9 +232,18 @@ def mutate_json(runtime: str, enable: bool, dry_run: bool) -> bool:
     if not isinstance(hooks, dict):
         raise RuntimeError(f"{path}: `hooks` must be a JSON object")
     changed = False
-    for event in events(runtime):
+    expected = set(events(runtime))
+    # Milestone review of M3, round 2, finding R1: Claude's own `events()` now depends on the
+    # mid-turn opt-in's CURRENT value, so a PostToolUse entry registered by an earlier `recall
+    # on claude` run -- made while the opt-in was on -- must still be found and removed here even
+    # though it is no longer in `expected`; iterating only over `expected`, as before, would
+    # leave it registered forever once the opt-in is turned back off. Scanning every event
+    # `hooks` already holds, not only `expected`, covers that removal the same way this loop
+    # already leaves a foreign (non-kit) hook on an unrelated event name untouched.
+    for event in set(hooks) | expected:
         groups = hooks.get(event)
-        if groups is None and not enable:
+        want = enable and event in expected
+        if groups is None and not want:
             continue
         if groups is None:
             groups = []
@@ -221,7 +251,7 @@ def mutate_json(runtime: str, enable: bool, dry_run: bool) -> bool:
         if not isinstance(groups, list):
             raise RuntimeError(f"{path}: `hooks.{event}` must be a JSON array")
         kept = [group for group in groups if not is_owned_group(group)]
-        if enable:
+        if want:
             kept.append({"hooks": [hook_for(event, runtime)]})
         if kept != groups:
             hooks[event] = kept

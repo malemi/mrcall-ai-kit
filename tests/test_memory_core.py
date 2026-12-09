@@ -16,7 +16,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'shared'))
 
-from memory import origin, importer, store, match, paths, register, slices, claude_reader  # noqa: E402
+from memory import origin, importer, store, match, paths, register, slices, claude_reader, checkpoint  # noqa: E402
 import session_scan  # noqa: E402
 
 CLI = ROOT / 'shared/scripts/session_recall.py'
@@ -993,7 +993,7 @@ class HookEntryTests(unittest.TestCase):
                               input=json.dumps(stdin_payload), text=True, capture_output=True, env=self.env)
 
     def test_every_registered_hook_command_is_accepted_and_exits_0(self):
-        for runtime, events in (('claude', register.CLAUDE_EVENTS), ('codex', register.CODEX_EVENTS)):
+        for runtime, events in (('claude', register.events('claude')), ('codex', register.CODEX_EVENTS)):
             for event in events:
                 command = register.command(event, runtime)
                 tokens = shlex.split(command)
@@ -2813,6 +2813,69 @@ class RebuildOnACurrentLayoutStoreTests(unittest.TestCase):
         self.assertEqual((row['state'], row['reconciled_to']), ('reconciled', 'docs/y.md'))
         self.assertNotEqual(row['origin_rule'], 'stale-rule-from-an-older-bug',
                             '--rebuild must re-derive the origin rule, not keep the stale one from before')
+
+
+class RegisterPostToolUseOptInTests(unittest.TestCase):
+    """Milestone review of M3, round 2, finding R1: `recall on claude` must register
+    `PostToolUse` only when the mid-turn opt-in is already on, so a default installation pays
+    nothing per tool call; turning the opt-in off and re-registering must remove a stale
+    `PostToolUse` entry left from an earlier run made while it was on."""
+
+    ENV_NAME = 'MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        (self.base / 'home').mkdir()
+        self._previous = {name: os.environ.get(name) for name in ('HOME', self.ENV_NAME)}
+        os.environ['HOME'] = str(self.base / 'home')
+        os.environ.pop(self.ENV_NAME, None)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        for name, value in self._previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def test_the_two_env_var_names_stay_in_sync(self):
+        self.assertEqual(register._CLAUDE_POSTTOOLUSE_OPT_IN_ENV, checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV)
+
+    def test_default_install_never_registers_posttooluse(self):
+        self.assertNotIn('PostToolUse', register.events('claude'))
+        changed = register.mutate_json('claude', enable=True, dry_run=False)
+        self.assertTrue(changed)
+        self.assertNotIn('PostToolUse', register.registered_events('claude'))
+
+    def test_opted_in_install_registers_posttooluse(self):
+        os.environ[self.ENV_NAME] = 'on'
+        self.assertIn('PostToolUse', register.events('claude'))
+        register.mutate_json('claude', enable=True, dry_run=False)
+        self.assertIn('PostToolUse', register.registered_events('claude'))
+
+    def test_turning_the_opt_in_back_off_removes_a_stale_posttooluse_entry(self):
+        os.environ[self.ENV_NAME] = 'on'
+        register.mutate_json('claude', enable=True, dry_run=False)
+        self.assertIn('PostToolUse', register.registered_events('claude'))
+
+        os.environ.pop(self.ENV_NAME, None)
+        changed = register.mutate_json('claude', enable=True, dry_run=False)
+        self.assertTrue(changed, 'removing the stale PostToolUse entry must count as a change')
+        self.assertNotIn('PostToolUse', register.registered_events('claude'))
+        # Every other event stays registered; only the stale one was removed.
+        self.assertEqual(register.registered_events('claude'), set(register.events('claude')))
+
+    def test_a_foreign_hook_on_posttooluse_survives_either_way(self):
+        path = register.settings_path('claude')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'hooks': {'PostToolUse': [
+            {'hooks': [{'type': 'command', 'command': 'echo not-ours'}]}]}}))
+        register.mutate_json('claude', enable=True, dry_run=False)
+        value = json.loads(path.read_text())
+        self.assertEqual(value['hooks']['PostToolUse'],
+                         [{'hooks': [{'type': 'command', 'command': 'echo not-ours'}]}])
 
 
 class LayoutMigrationV2ToV3Tests(unittest.TestCase):
