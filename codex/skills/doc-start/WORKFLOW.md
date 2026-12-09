@@ -31,8 +31,9 @@ affected knowledge after repository/worktree/instruction changes or context loss
    client. Report it like the other facts and name `recall` for anything it
    does not cover — a full search, another session, another project. A
    missing member means no store or a disabled feature, not that nothing was
-   said; a `memory` advisory means the call failed or was slow, never a gate
-   failure.
+   said; a `memory` advisory means the call failed or was slow, or is the
+   feature's own health check naming `recall status` for something worth one
+   more command — never a gate failure.
 3. The lead reads the complete `AGENTS.md`, `docs/README.md`, and
    `docs/active-context.md` unless those exact documents are already in context.
    List the top-level `docs/` names to map the knowledge base. Read relevant

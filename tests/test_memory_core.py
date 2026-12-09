@@ -1183,6 +1183,53 @@ class ActivationTimeTests(unittest.TestCase):
         self.assertFalse((self.base / 'kit' / 'memory.on').exists())
 
 
+class ActivatedClientsRecordTests(unittest.TestCase):
+    """Milestone review 1 (2026-12-09), findings 2/3: `register.record_activated_clients`/
+    `clear_activated_clients`/`read_activated_clients`, the per-client record `recall on CLIENT`/
+    `recall off CLIENT` now writes, read back directly rather than through `slices.py`'s own
+    consumer of it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        (self.base / 'kit').mkdir()
+        self._previous_kit_home = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = str(self.base / 'kit')
+        self.addCleanup(self._restore_kit_home)
+
+    def _restore_kit_home(self):
+        if self._previous_kit_home is None:
+            os.environ.pop('MRCALL_KIT_HOME', None)
+        else:
+            os.environ['MRCALL_KIT_HOME'] = self._previous_kit_home
+
+    def test_absent_file_answers_no_entries_at_all(self):
+        self.assertEqual(register.read_activated_clients(), {})
+
+    def test_recording_one_client_leaves_the_others_unanswered(self):
+        register.record_activated_clients(['claude'], dry_run=False)
+        self.assertEqual(register.read_activated_clients(), {'claude': True})
+
+    def test_clearing_a_client_records_it_as_explicitly_off_not_absent(self):
+        register.record_activated_clients(['claude', 'opencode'], dry_run=False)
+        register.clear_activated_clients(['opencode'], dry_run=False)
+        recorded = register.read_activated_clients()
+        self.assertEqual(recorded, {'claude': True, 'opencode': False})
+        self.assertIn('opencode', recorded, 'an explicit off must stay a recorded entry, never revert to absent')
+
+    def test_dry_run_writes_nothing(self):
+        register.record_activated_clients(['claude'], dry_run=True)
+        self.assertFalse(register.activated_clients_path().exists())
+
+    def test_recording_the_same_client_twice_is_idempotent(self):
+        register.record_activated_clients(['codex'], dry_run=False)
+        mtime_first = register.activated_clients_path().stat().st_mtime_ns
+        register.record_activated_clients(['codex'], dry_run=False)
+        mtime_second = register.activated_clients_path().stat().st_mtime_ns
+        self.assertEqual(mtime_first, mtime_second, 'recording an already-True client must not rewrite the file')
+
+
 class RegisterCodexHomeTests(unittest.TestCase):
     """Milestone review of the M2 Codex addendum (2026-12-09): `register.settings_path("codex")`
     read `$HOME/.codex/hooks.json` unconditionally, so `recall status` reported Codex
@@ -3136,16 +3183,51 @@ class StartupHealthTests(unittest.TestCase):
         self.assertIn('recall status', warnings[0])
         self.assertIn('1 hook failure', warnings[0])
 
+    def test_an_unreadable_hook_log_raises_not_a_silent_zero(self):
+        """Milestone review 1 (2026-12-09), finding 4: only `FileNotFoundError` may answer `0`;
+        any other read failure (here, mode 000 -- unreadable even by its own owner) must
+        propagate, never be swallowed as if nothing had failed."""
+        self.write_hook_log(['placeholder'])
+        log_path = self.store_root / 'hook.log'
+        log_path.chmod(0o000)
+        self.addCleanup(log_path.chmod, 0o600)
+        with self.assertRaises(OSError):
+            slices.recent_hook_failures(self.env)
+
+    def test_an_unreadable_hook_log_becomes_one_advisory_line(self):
+        self.write_hook_log(['placeholder'])
+        log_path = self.store_root / 'hook.log'
+        log_path.chmod(0o000)
+        self.addCleanup(log_path.chmod, 0o600)
+        warnings = slices.startup_health(self.repo, self.env)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn('recall status', warnings[0])
+
+    def test_a_failing_condition_never_discards_a_warning_another_condition_already_found(self):
+        """Non-blocking note of milestone review 1 (2026-12-09): a shared catch-all used to drop
+        every already-collected warning the moment any ONE condition raised. Here the hook-log
+        check is broken (unreadable) while a real finding is also present; both must be
+        reported, not just the one that happened to raise."""
+        self.write_hook_log(['placeholder'])
+        log_path = self.store_root / 'hook.log'
+        log_path.chmod(0o000)
+        self.addCleanup(log_path.chmod, 0o600)
+        self._seed_finding('unfamiliar-record-type', 'type made-up-fixture-kind', age_seconds=60)
+        warnings = slices.startup_health(self.repo, self.env)
+        self.assertEqual(len(warnings), 2, warnings)
+        self.assertTrue(any('could not be fully read' in w for w in warnings), warnings)
+        self.assertTrue(any('recall status' in w for w in warnings), warnings)
+
     # --- findings ----------------------------------------------------------------------------
 
     def test_no_catalog_is_silent_and_creates_nothing(self):
         self.assertEqual(slices._recent_lost_findings(self.env), 0)
         self.assertFalse(Path(paths.catalog_db_path(self.env, ensure=False)).exists())
 
-    def _seed_finding(self, kind, detail, age_seconds, path='/fx/session.jsonl'):
+    def _seed_finding(self, kind, detail, age_seconds, path='/fx/session.jsonl', client='claude'):
         catalog = store.open_catalog_db(self.env)
         try:
-            store.record_finding(catalog, 'claude', path, kind, detail, time.time() - age_seconds)
+            store.record_finding(catalog, client, path, kind, detail, time.time() - age_seconds)
             catalog.commit()
         finally:
             catalog.close()
@@ -3167,46 +3249,126 @@ class StartupHealthTests(unittest.TestCase):
         self._seed_finding('unreadable', 'Permission denied', age_seconds=60)
         self.assertEqual(slices._recent_lost_findings(self.env), 1)
 
-    def test_a_recent_unparsable_line_never_counts(self):
-        """Real evidence on the maintainer's own machine (`FINDING_RECENT_SECONDS`'s own
-        comment): every `unparsable-line` found there traced to a historical file nobody will
-        reopen or a one-off write race in a still-growing one, never a sign of ongoing, systemic
-        loss -- so this kind is excluded outright, recent or not, unlike the two above."""
-        self._seed_finding('unparsable-line', 'line 3', age_seconds=60)
+    def _seed_file_state(self, client, path, project_root, session_id, status='complete', working_dir=None):
+        catalog = store.open_catalog_db(self.env)
+        try:
+            store.put_file_state(catalog, client, path, project_root, 'session', session_id,
+                                 1, 1, None, status, time.time(), working_dir)
+            catalog.commit()
+        finally:
+            catalog.close()
+
+    def test_an_unparsable_line_in_a_file_that_still_produced_messages_never_counts(self):
+        """Milestone review 1 (2026-12-09), finding 1: the real, accepted case -- a session file
+        the readers mostly read fine (so `working_dir` resolved and the scan reached
+        `'complete'`), with one bad line among many good ones."""
+        path = str(self.base / 'fx-mostly-fine.jsonl')
+        self._seed_finding('unparsable-line', 'line 3', age_seconds=60, path=path)
+        self._seed_file_state('claude', path, str(self.repo), 'sess-fine', working_dir=str(self.repo))
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            store.insert_message(conn, 'claude', 'sess-fine', 'm1', None, 1.0, 'FXFINE hello',
+                                 'operator', 'typed-prompt', 'op-fxfine000', 'open')
+            conn.commit()
+        finally:
+            conn.close()
         self.assertEqual(slices._recent_lost_findings(self.env), 0)
 
-    def test_a_backfill_that_rediscovers_an_old_problem_still_counts_once(self):
-        """The one accepted residual cost of windowing on `at` rather than the session's own
-        time (documented in `FINDING_RECENT_SECONDS`'s own comment): a `recall import --rebuild`
-        stamps a genuinely old, already-known problem with a fresh `at`, and this check cannot
-        tell that apart from a new one -- accepted because the two kinds left after excluding
-        `unparsable-line` are rare enough on the maintainer's own real machine (zero of either,
-        2026-12-09) that the cost of one `recall status` after an occasional rebuild is worth
-        staying this simple."""
-        self._seed_finding('unfamiliar-record-type', 'type made-up-fixture-kind', age_seconds=60,
-                           path='/fx/an-old-historical-session.jsonl')
+    def test_many_unparsable_lines_in_a_file_with_zero_messages_counts_once(self):
+        """The real, closed gap: a file the reader could extract NOTHING from at all (the
+        pretty-printed-JSON case the review reproduced, and reproduced again below through the
+        real importer) counts once, however many bad lines it has, never once per line. Real
+        evidence: a wholly garbled file never resolves `working_dir` and is scanned as
+        `'unrelated'` BY CONSTRUCTION (the belonging test itself depends on content the
+        corruption destroyed) -- that exact shape, not a `'complete'` one, is what this check
+        must still catch."""
+        path = str(self.base / 'fx-all-garbled.jsonl')
+        for line in (3, 5, 9, 12):
+            self._seed_finding('unparsable-line', f'line {line}', age_seconds=60, path=path)
+        self._seed_file_state('claude', path, str(self.repo), 'sess-garbled', status='unrelated', working_dir=None)
         self.assertEqual(slices._recent_lost_findings(self.env), 1)
+
+    def test_unparsable_line_with_no_resolvable_file_state_stays_silent(self):
+        """No `files` row at all to resolve a project/session from (an import killed between the
+        finding and the file-state write): stay silent rather than guess."""
+        self._seed_finding('unparsable-line', 'line 1', age_seconds=60, path='/fx/orphan.jsonl')
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+
+    def test_unparsable_line_where_every_known_scan_was_unrelated_stays_silent(self):
+        """Real evidence on the maintainer's own machine (2026-12-09, `_file_produced_no_
+        messages`'s own comment): a session whose own working directory the reader DID resolve,
+        to a DIFFERENT project, was scanned as `'unrelated'` here, with no `'complete'` row for
+        its real home project yet -- concluding "no messages anywhere" from the unrelated row
+        alone would have been a false positive, not a corrupt file."""
+        path = str(self.base / 'fx-belongs-elsewhere.jsonl')
+        elsewhere = str(self.base / 'some-other-project')
+        self._seed_finding('unparsable-line', 'line 1', age_seconds=60, path=path)
+        self._seed_file_state('claude', path, str(self.repo), 'sess-elsewhere',
+                              status='unrelated', working_dir=elsewhere)
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+
+    def test_unparsable_line_where_the_only_scan_is_still_partial_stays_silent(self):
+        """A budget-bounded read that has not reached the end of the file yet might still find a
+        good message further in; only a `'complete'` scan confirms the file truly yielded
+        nothing."""
+        path = str(self.base / 'fx-still-partial.jsonl')
+        self._seed_finding('unparsable-line', 'line 1', age_seconds=60, path=path)
+        self._seed_file_state('claude', path, str(self.repo), 'sess-partial',
+                              status='partial', working_dir=str(self.repo))
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+
+    def test_unparsable_line_real_pretty_printed_claude_session_produces_the_advisory(self):
+        """End to end through the real reader/importer (the exact mechanism `recall import`
+        itself calls): a Claude session file written with one JSON object per MULTIPLE lines,
+        pretty-printed, instead of one compact object per line -- the real framing change the
+        review reproduced. It stores no message and the advisory names it."""
+        claude_home = self.base / 'claude-home-pp'
+        (claude_home / 'projects/-fxpp').mkdir(parents=True)
+        cwd = str(self.repo)
+        records = [
+            {'type': 'user', 'uuid': 'u1', 'sessionId': 'sess-pp', 'timestamp': '2026-01-01T00:00:00Z',
+             'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'message': {'role': 'user', 'content': 'FXPRETTYPRINTED hello'}},
+            {'type': 'assistant', 'uuid': 'a1', 'sessionId': 'sess-pp', 'timestamp': '2026-01-01T00:01:00Z',
+             'message': {'role': 'assistant', 'model': 'claude-fixture', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': 'hi'}]}},
+        ]
+        text = '\n'.join(json.dumps(record, indent=2) for record in records) + '\n'
+        session_path = claude_home / 'projects/-fxpp/sess-pp.jsonl'
+        session_path.write_text(text, encoding='utf-8')
+        env = dict(self.env, CLAUDE_CONFIG_DIR=str(claude_home))
+        importer.import_project(self.repo, env=env, clients=['claude'])
+        conn = store.open_project_db(self.repo, env)
+        try:
+            no_messages = conn.execute(
+                "SELECT count(*) FROM messages WHERE client='claude' AND session_id='sess-pp'").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(no_messages, 0, 'the pretty-printed fixture must store no message at all')
+        self.assertGreater(slices._recent_lost_findings(env), 0)
+        warnings = slices.startup_health(self.repo, env)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn('could not be fully read', warnings[0])
+        self.assertIn('recall status', warnings[0])
 
     # --- registration loss --------------------------------------------------------------------
 
-    def test_silent_with_no_activation_flag_at_all(self):
+    def test_silent_with_no_activation_at_all(self):
         self.mark_installed('claude', 'opencode')
         self.assertEqual(slices._registration_losses(self.repo, self.env), [])
 
-    def test_claude_never_registered_at_all_is_silent(self):
-        """An empty registration is also the ordinary state of a client nobody has activated by
-        name yet; it must never read as a loss on its own."""
+    def test_claude_never_activated_at_all_is_silent(self):
+        """Never named by `recall on`/`recall off`, and never seen in this project's own store:
+        the ordinary state of a client nobody has touched yet must never read as a loss."""
         self.mark_installed('claude')
-        register.write_flag(dry_run=False)
         self.assertEqual(slices._registration_losses(self.repo, self.env), [])
 
     def test_claude_partially_registered_then_wiped_warns(self):
         self.mark_installed('claude')
-        register.write_flag(dry_run=False)
-        register.mutate_json('claude', enable=True, dry_run=False)
+        self.assertEqual(register.main(['on', 'claude']), 0)
         # Simulate a client update dropping one of the kit's own event groups by hand, leaving a
         # non-empty but now-incomplete registration -- the one shape `recall on` itself never
-        # produces, and so the one unambiguous signal this check relies on.
+        # produces.
         settings_path = register.settings_path('claude')
         value = json.loads(settings_path.read_text(encoding='utf-8'))
         value['hooks'].pop('PreCompact', None)
@@ -3218,38 +3380,99 @@ class StartupHealthTests(unittest.TestCase):
         self.assertIn('claude hook registration is missing', warnings[0])
         self.assertIn('recall status', warnings[0])
 
-    def test_codex_never_named_activated_is_silent_even_with_the_flag_set(self):
+    def test_claude_total_loss_settings_rewritten_without_hooks_warns(self):
+        """Milestone review 1 (2026-12-09), finding 2: the most likely loss is TOTAL, not
+        partial -- `settings.json` rewritten with no `hooks` key at all."""
+        self.mark_installed('claude')
+        self.assertEqual(register.main(['on', 'claude']), 0)
+        settings_path = register.settings_path('claude')
+        value = json.loads(settings_path.read_text(encoding='utf-8'))
+        value.pop('hooks', None)
+        settings_path.write_text(json.dumps(value), encoding='utf-8')
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [('claude', 'hook')])
+
+    def test_claude_total_loss_settings_file_deleted_warns(self):
+        self.mark_installed('claude')
+        self.assertEqual(register.main(['on', 'claude']), 0)
+        register.settings_path('claude').unlink()
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [('claude', 'hook')])
+
+    def test_codex_never_named_activated_is_silent(self):
         self.mark_installed('codex')
-        register.write_flag(dry_run=False)  # set by activating some OTHER client
         self.assertEqual(slices._registration_losses(self.repo, self.env), [])
 
     def test_codex_partially_registered_then_wiped_warns(self):
         self.mark_installed('codex')
-        register.write_flag(dry_run=False)
-        register.mutate_json('codex', enable=True, dry_run=False)
+        self.assertEqual(register.main(['on', 'codex']), 0)
         hooks_path = register.settings_path('codex')
         value = json.loads(hooks_path.read_text(encoding='utf-8'))
         value['hooks'].pop('SessionStart', None)
         hooks_path.write_text(json.dumps(value), encoding='utf-8')
         self.assertEqual(slices._registration_losses(self.repo, self.env), [('codex', 'hook')])
 
+    def test_codex_hooks_file_deleted_after_activation_warns(self):
+        """Milestone review 1 (2026-12-09), finding 2: Codex's own `hooks.json` deleted
+        entirely, even though the activation was explicit and the sessions behind it were real."""
+        self.mark_installed('codex')
+        self.assertEqual(register.main(['on', 'codex']), 0)
+        register.settings_path('codex').unlink()
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [('codex', 'hook')])
+
     def test_opencode_never_seen_in_this_project_is_silent(self):
         self.mark_installed('opencode')
-        register.write_flag(dry_run=False)
         self.assertEqual(slices._registration_losses(self.repo, self.env), [])
 
     def test_opencode_seen_before_then_disabled_warns(self):
         self.mark_installed('opencode')
-        register.write_flag(dry_run=False)
         conn = store.open_project_db(self.repo, self.env)
         try:
             store.upsert_session(conn, 'opencode', 'sess-fx', None, None, None, 1.0, 1.0)
             conn.commit()
         finally:
             conn.close()
-        # `register.state()['opencode']['enabled']` is False here (no plugin symlink was ever
-        # created), the one boolean OpenCode has in place of claude/codex's partial-event signal.
+        # Legacy fallback (no per-client record for opencode here): `register.state()['opencode']
+        # ['enabled']` is False (no plugin symlink), and this project's own store shows real
+        # prior activity -- `_client_activated`'s own legacy read.
         self.assertEqual(slices._registration_losses(self.repo, self.env), [('opencode', 'plugin')])
+
+    def test_recall_off_opencode_with_claude_and_codex_still_on_stays_silent_forever(self):
+        """Milestone review 1 (2026-12-09), finding 3: deliberately turning OpenCode off, with
+        Claude and Codex explicitly left on, must never warn -- not on the next startup, and not
+        on one after that either (the exact bug: the global activation flag alone cannot tell
+        "still on" from "deliberately turned off", `register.write_flag`'s own single
+        timestamp)."""
+        self.mark_installed('claude', 'codex', 'opencode')
+        self.assertEqual(register.main(['on', 'claude']), 0)
+        self.assertEqual(register.main(['on', 'codex']), 0)
+        self.assertEqual(register.main(['on', 'opencode']), 0)
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            store.upsert_session(conn, 'opencode', 'sess-fx', None, None, None, 1.0, 1.0)
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(register.main(['off', 'opencode']), 0)
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [],
+                         'turning opencode off deliberately must never be read as a loss')
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [],
+                         'a second startup afterward must stay silent too, not just the first')
+
+    def test_legacy_install_with_no_per_client_record_still_catches_a_total_loss(self):
+        """An installation activated before this record existed: the legacy fallback
+        (`_client_activated`'s own per-client branch) still catches a REAL total loss, using
+        this project's own store as the one piece of evidence a pre-existing install has."""
+        self.mark_installed('claude')
+        register.write_flag(dry_run=False)  # the OLD, whole-kit flag alone -- no per-client entry
+        self.assertEqual(register.read_activated_clients(), {})
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            store.upsert_session(conn, 'claude', 'sess-legacy', None, None, None, 1.0, 1.0)
+            conn.commit()
+        finally:
+            conn.close()
+        # claude's own hooks were never registered in this fixture at all (never ran `recall on`
+        # through the real entry point here) -- the total-loss shape finding 2 is about.
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [('claude', 'hook')])
 
     # --- the whole thing together ---------------------------------------------------------
 

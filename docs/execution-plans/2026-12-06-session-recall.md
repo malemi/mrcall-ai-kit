@@ -1768,19 +1768,18 @@ read` detail) and `unfamiliar-record-type`, the one a client's own format
 change would actually produce.
 
 Real evidence, read-only, against the maintainer's own stores (2026-12-09):
-`python3 shared/scripts/doc-check.py --repo /home/mal/hb/mrcall-ai-kit
---startup --json` and the same for `/home/mal/hb` both carry no
-`advisories.memory` key at all; `memory.slices.startup_health` called
-directly against both projects' real stores, with `MRCALL_KIT_HOME` set to
-the real installed kit so `register.state()` reads the real client
-configuration, answers `[]` for both, in under 3ms each. Timing the full
-`recall slice startup --json` call and `doc-check.py --startup --json`
-before (a copy of `main`'s own `shared/scripts/session_recall.py` and
-`shared/memory/slices.py`, with every other sibling file unchanged) and
-after this change, five runs each against the real `mrcall-ai-kit` store:
-both land at 0.8-1.1s, the budget-bounded prompt-history import this call
-already paid before this change; the health check itself added nothing
-measurable. The 22 new `StartupHealthTests` cases in `tests/test_memory_
+`doc-check.py --startup --json` run against this repository and against the
+containing meta-repository both carry no `advisories.memory` key at all;
+`memory.slices.startup_health` called directly against both projects' real
+stores, with `MRCALL_KIT_HOME` set to the real installed kit so
+`register.state()` reads the real client configuration, answers `[]` for
+both, in under 3ms each. Timing the full `recall slice startup --json` call
+and `doc-check.py --startup --json` before (a copy of `main`'s own
+`shared/scripts/session_recall.py` and `shared/memory/slices.py`, with every
+other sibling file unchanged) and after this change, five runs each against
+this repository's own real store: both land at 0.8-1.1s, the budget-bounded
+prompt-history import this call already paid before this change; the health
+check itself added nothing measurable. The 22 new `StartupHealthTests` cases in `tests/test_memory_
 core.py` cover each condition and silence directly; a new end-to-end test in
 `shared/scripts/tests/test_doc_check.py`, through the real `recall` entry
 point (not the fake stand-in the rest of that test class uses) with a
@@ -1789,6 +1788,55 @@ failure lands inside the 24-hour window and stay absent for one 48 hours
 old. `python3 -m pytest tests -q` passes in full with every change above in
 place: 654 passed, 28 skipped (the real-spend/native scripts this suite
 already skips without their own separate opt-in), 0 failed.
+
+### Startup health advisory, milestone review 1: six blocking findings, repaired
+
+A fresh review returned REVISE, by sandbox runs of this change's own real CLI against copied
+real stores (its own report kept beside this plan's evidence directory). Repaired by `execute`:
+
+1. Excluding `unparsable-line` outright hid the exact case this advisory exists for -- a sandbox
+   session file written as pretty-printed JSON stored no message and stayed silent. The kind now
+   counts once per distinct file, never per bad line, when `_file_produced_no_messages` confirms
+   that file's own session has no message in any project that fully (`status='complete'`)
+   scanned it; a `files` row that never resolved a working directory at all -- the wholly garbled
+   case, by construction, since the belonging test the status itself depends on reads that same
+   destroyed content -- counts without needing a complete scan anywhere. OpenCode's own reader
+   emits no finding at all, documented as a gap this check does not close.
+2. and 3. Registration loss was detected only when partial, and a deliberate `recall off
+   opencode` warned forever: both traced to the kit's own activation flag recording one time for
+   the whole kit, never which client was turned on. `register.py` gained a small, additive
+   per-client record (`record_activated_clients`/`clear_activated_clients`/
+   `read_activated_clients`, written only by `recall on CLIENT`/`recall off CLIENT`) kept
+   deliberately small and local to avoid a concurrent stream also touching `register.py`/
+   `importer.py`. A client already in that record is trusted completely, on or off; one absent
+   from it (every installation active before this record existed, for exactly that client) falls
+   back to "currently fully registered, or this project's own store already shows real prior
+   activity" -- closing for good the moment that client is next named by `recall on`/`recall off`.
+4. An unreadable `hook.log` (mode 000) counted as zero failures in both the advisory and `recall
+   status`. `recent_hook_failures` now answers `0` only for a genuinely missing file
+   (`FileNotFoundError`); any other read error propagates, becoming one advisory sentence and,
+   in `recall status`, a `recent_failures` string naming the error rather than a false `0`.
+5. `shared/commands/doc-start.md` and its Codex copy still said a `memory` advisory means the
+   call failed or was slow; both now also name the health check.
+6. `docs/memory.md`'s own description was rewritten to match the repaired code exactly (total or
+   partial loss, the legacy fallback, and the NOTHING-at-all findings rule above), and the two
+   absolute home paths in this plan's own evidence paragraph above were replaced with generic
+   wording -- the only ones this plan had ever carried.
+
+Caching: the real catalog's own 24 `unparsable-line` findings span 13 distinct files across six
+of the maintainer's own projects; checking each uncached cost ~190ms (measured, real stores,
+read-only). `_recent_lost_findings` now opens each project's store at most once per call
+(`project_conns`, closed by its own caller), measured at ~40-60ms for the same real data --
+still the largest single share of this health check's own cost, kept because it is small next to
+the budget-bounded import `recall slice startup` already pays beside it. Real silence, re-
+verified read-only after every repair: `memory.slices.startup_health` against both of the
+maintainer's own real projects answers `[]` in under 0.1s each; `doc-check.py --startup --json`
+against both, through the real but not-yet-upgraded installed `recall`, still carries no
+`advisories.memory` key, confirming the repaired code stays backward compatible with what the
+maintainer's machine runs today. A fresh set of real-CLI tests, through `recall on`/`recall off`
+and the real importer, covers each of the six findings directly (`shared/scripts/tests/
+test_doc_check.py`, `tests/test_memory_core.py`). `python3 -m pytest tests -q` passes in full
+with every repair above in place: 671 passed, 28 skipped, 0 failed.
 
 ## Completed: the recall experiment
 

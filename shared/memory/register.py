@@ -329,6 +329,48 @@ def remove_flag(dry_run: bool) -> None:
     flag_path().unlink(missing_ok=True)
 
 
+def activated_clients_path() -> Path:
+    return kit_dir() / "memory-activated-clients.json"
+
+
+def read_activated_clients() -> dict[str, bool]:
+    """Milestone review 1 (2026-12-09), findings 2/3: `recall on CLIENT`/`recall off CLIENT`
+    record THAT client here, so a later reader can tell "the kit's activation says this client
+    is on" from "the kit's activation says this client is off" without guessing from the
+    client's own current registration (which is exactly the fact in question). Keys are only
+    ever added by `record_activated_clients`/`clear_activated_clients` below; a client this file
+    has no entry for predates the record, or has never been named by an explicit `recall on`/
+    `recall off` since -- the caller's own legacy fallback applies to exactly that client, never
+    to one this file already answers for."""
+    try:
+        value = read_json(activated_clients_path())
+    except RuntimeError:
+        return {}
+    return {name: bool(value[name]) for name in CLIENTS if name in value}
+
+
+def _write_activated_clients(clients: list[str], on: bool, dry_run: bool) -> None:
+    if dry_run:
+        return
+    path = activated_clients_path()
+    value = read_json(path) if path.exists() else {}
+    changed = False
+    for name in clients:
+        if value.get(name) is not on:
+            value[name] = on
+            changed = True
+    if changed:
+        atomic_json(path, value, dry_run)
+
+
+def record_activated_clients(clients: list[str], dry_run: bool) -> None:
+    _write_activated_clients(clients, True, dry_run)
+
+
+def clear_activated_clients(clients: list[str], dry_run: bool) -> None:
+    _write_activated_clients(clients, False, dry_run)
+
+
 def state() -> dict[str, object]:
     """Per client: what is registered, installed and left for the operator.
 
@@ -395,8 +437,11 @@ def main(argv: list[str]) -> int:
                 mutate_json(runtime, enable, args.dry_run)
         if enable:
             write_flag(args.dry_run)
-        elif not any_registered():
-            remove_flag(args.dry_run)
+            record_activated_clients(targets, args.dry_run)
+        else:
+            clear_activated_clients(targets, args.dry_run)
+            if not any_registered():
+                remove_flag(args.dry_run)
         verb = "would enable" if args.dry_run and enable else "would disable" if args.dry_run else "enabled" if enable else "disabled"
         print(f"memory for {', '.join(targets)}: {verb}")
         for name in held:

@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -1624,6 +1625,146 @@ class DocCheckMemoryStartupTests(DocCheckTests):
         self.assertIn("recall status", loud_facts["advisories"]["memory"][0])
         self.assertNotIn("memory", loud_facts,
                          "this repo has no store of its own; only the health advisory applies")
+
+    def _real_env(self, store_root: Path) -> dict:
+        fake_home = self.kit_home / "fake-home"
+        fake_home.mkdir(exist_ok=True)
+        fake_codex_home = self.kit_home / "fake-codex-home"
+        fake_codex_home.mkdir(exist_ok=True)
+        env = dict(os.environ, MRCALL_KIT_HOME=str(self.kit_home), MRCALL_KIT_MEMORY_HOME=str(store_root),
+                  HOME=str(fake_home), CODEX_HOME=str(fake_codex_home))
+        return env
+
+    def _mark_opencode_installed(self) -> None:
+        adapter = self.kit_home / "memory-opencode" / "memory.ts"
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_text("// fixture adapter\n", encoding="utf-8")
+
+    def test_total_registration_loss_warns_through_the_real_cli(self) -> None:
+        """Milestone review 1 (2026-12-09), finding 2: a client's own settings file rewritten
+        with no `hooks` key at all, through the real `recall on`/`recall off` entry point and
+        the real `doc-check.py --startup --json`, start to finish."""
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        env = self._real_env(store_root)
+        on = subprocess.run([sys.executable, str(self.recall), "on", "claude"],
+                            text=True, capture_output=True, env=env)
+        self.assertEqual(on.returncode, 0, on.stdout + on.stderr)
+        settings_path = Path(env["HOME"]) / ".claude" / "settings.json"
+        self.assertTrue(settings_path.exists())
+        value = json.loads(settings_path.read_text(encoding="utf-8"))
+        value.pop("hooks", None)
+        settings_path.write_text(json.dumps(value), encoding="utf-8")
+        result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        facts = json.loads(result.stdout)
+        self.assertIn("memory", facts["advisories"])
+        self.assertIn("claude hook registration is missing", facts["advisories"]["memory"][0])
+        self.assertIn("recall status", facts["advisories"]["memory"][0])
+
+    def test_codex_hooks_file_deleted_warns_through_the_real_cli(self) -> None:
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        env = self._real_env(store_root)
+        on = subprocess.run([sys.executable, str(self.recall), "on", "codex"],
+                            text=True, capture_output=True, env=env)
+        self.assertEqual(on.returncode, 0, on.stdout + on.stderr)
+        hooks_path = Path(env["CODEX_HOME"]) / "hooks.json"
+        self.assertTrue(hooks_path.exists())
+        hooks_path.unlink()
+        result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        facts = json.loads(result.stdout)
+        self.assertIn("memory", facts["advisories"])
+        self.assertIn("codex hook registration is missing", facts["advisories"]["memory"][0])
+
+    def test_deliberate_opencode_off_with_claude_and_codex_on_stays_silent_through_the_real_cli(self) -> None:
+        """Milestone review 1 (2026-12-09), finding 3: `recall off opencode`, with Claude and
+        Codex explicitly left on, must stay silent -- on the very next startup, and the one
+        after that too, through the real `recall on`/`recall off` entry point."""
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        self._mark_opencode_installed()
+        store_root = self.kit_home / "store"
+        env = self._real_env(store_root)
+        for client in ("claude", "codex", "opencode"):
+            r = subprocess.run([sys.executable, str(self.recall), "on", client],
+                               text=True, capture_output=True, env=env)
+            self.assertEqual(r.returncode, 0, (client, r.stdout, r.stderr))
+        off = subprocess.run([sys.executable, str(self.recall), "off", "opencode"],
+                             text=True, capture_output=True, env=env)
+        self.assertEqual(off.returncode, 0, off.stdout + off.stderr)
+        for attempt in range(2):
+            result = subprocess.run(
+                ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+                text=True, capture_output=True, env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            facts = json.loads(result.stdout)
+            self.assertNotIn("memory", facts.get("advisories", {}), f"attempt {attempt}: {facts}")
+
+    def test_unreadable_hook_log_becomes_an_advisory_through_the_real_cli(self) -> None:
+        """Milestone review 1 (2026-12-09), finding 4: a `hook.log` nobody, not even its own
+        owner, can read must become an advisory, never a silent `0`."""
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        store_root.mkdir()
+        hook_log = store_root / "hook.log"
+        hook_log.write_text("placeholder\n", encoding="utf-8")
+        hook_log.chmod(0o000)
+        self.addCleanup(hook_log.chmod, 0o600)
+        env = self._real_env(store_root)
+        result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        facts = json.loads(result.stdout)
+        self.assertIn("memory", facts["advisories"])
+        self.assertIn("recall status", facts["advisories"]["memory"][0])
+
+    def test_pretty_printed_claude_session_warns_through_the_real_cli(self) -> None:
+        """Milestone review 1 (2026-12-09), finding 1: a Claude session file framed as
+        pretty-printed JSON instead of one compact object per line, imported through the real
+        `recall import` and read back through the real `doc-check.py --startup --json`."""
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        claude_home = self.kit_home / "claude-home-pp"
+        (claude_home / "projects" / "-fxpp").mkdir(parents=True)
+        cwd = str(self.root)
+        records = [
+            {"type": "user", "uuid": "u1", "sessionId": "sess-pp", "timestamp": "2026-01-01T00:00:00Z",
+             "cwd": cwd, "entrypoint": "cli", "origin": {"kind": "human"}, "promptSource": "typed",
+             "message": {"role": "user", "content": "FXPRETTYPRINTED hello"}},
+            {"type": "assistant", "uuid": "a1", "sessionId": "sess-pp", "timestamp": "2026-01-01T00:01:00Z",
+             "message": {"role": "assistant", "model": "claude-fixture", "stop_reason": "end_turn",
+                         "content": [{"type": "text", "text": "hi"}]}},
+        ]
+        text = "\n".join(json.dumps(record, indent=2) for record in records) + "\n"
+        (claude_home / "projects" / "-fxpp" / "sess-pp.jsonl").write_text(text, encoding="utf-8")
+        env = self._real_env(store_root)
+        env["CLAUDE_CONFIG_DIR"] = str(claude_home)
+        imported = subprocess.run([sys.executable, str(self.recall), "--project", str(self.root), "import"],
+                                  text=True, capture_output=True, env=env)
+        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
+        result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        facts = json.loads(result.stdout)
+        self.assertIn("memory", facts["advisories"])
+        self.assertIn("could not be fully read", facts["advisories"]["memory"][0])
 
 
 if __name__ == "__main__":

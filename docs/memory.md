@@ -194,16 +194,27 @@ the rest. Without the feature, a doc-harness installation behaves exactly as if 
 installed.
 
 The same `recall slice startup` call also carries a **health** check (`memory.slices.
-startup_health`), independent of whether this repository has a store of its own: a recent `hook.log`
-failure (any line inside the last 24 hours), a client whose hook or plugin registration is gone
-even though the kit's own activation flag is set, and a session file the readers could not fully
-read (a whole file `recall status` already lists as a finding, or an unfamiliar record type —
-never a single malformed line on its own, which real evidence ties to a historical file nobody
-will reopen or a one-off write race in one still being written to, not to ongoing loss; never the
-one benign `unreadable` detail, `vanished before read`, which is a client's own retention deleting
-a file between its discovery and its read). Each condition becomes one plain sentence naming
-`recall status` as the next step, moved into `doc-check.py`'s own `advisories.memory` list — never
-left inside the `memory` member — and silent, adding nothing at all, when none applies. An error
+startup_health`), independent of whether this repository has a store of its own:
+
+- A recent `hook.log` failure (any line inside the last 24 hours; only a missing log counts as
+  none, a log nobody can read becomes its own warning rather than a false "no failures").
+- A client the kit's own activation recorded as on (`recall on CLIENT`/`recall off CLIENT`, each
+  writing or clearing that one client's own entry from here on) whose current registration no
+  longer fully matches — total or partial, Claude/Codex/OpenCode alike. An installation
+  activated before this per-client record existed falls back, for exactly the client it has no
+  entry for, to "currently fully registered, or this project's own store already shows real
+  prior activity from it" — the legacy read closes for good the moment that client is next named
+  by `recall on`/`recall off`.
+- A session file the readers got NOTHING at all out of: a whole file `recall status` already
+  lists as a finding (minus its own benign `vanished before read` detail, a client's own
+  retention deleting a file between its discovery and its read), an unfamiliar record type, or
+  every one of its lines unparsable — never a single malformed line among others the readers
+  still read fine, which real evidence ties to a one-off write race or a long-closed file, not to
+  ongoing loss.
+
+Each condition becomes one plain sentence naming `recall status` as the next step, moved into
+`doc-check.py`'s own `advisories.memory` list — never left inside the `memory` member — and
+silent, adding nothing at all, when none applies. An error
 computing health becomes one more such sentence rather than a raised exception. `doc-start`
 reproduces this advisory unchanged, the same as every other one.
 

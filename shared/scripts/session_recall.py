@@ -503,12 +503,18 @@ def cmd_status(args, importer, mpaths, mstore):
             hook_log_lines = hook_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             hook_log_lines = []
+        # The same recency window the startup health advisory uses
+        # (`memory.slices.HOOK_FAILURE_RECENT_SECONDS`): how many of the lines above are still
+        # inside it, alongside the existing total and sample rather than in place of them.
+        # Milestone review 1 (2026-12-09), finding 4: `recent_hook_failures` itself now lets
+        # anything other than a missing file propagate (never a false `0`); caught here so an
+        # unreadable log reports as unknown, not healthy.
+        try:
+            recent_failures = slices.recent_hook_failures()
+        except OSError as exc:
+            recent_failures = f"unknown: {exc}"
         hook_log = {"failure_count": len(hook_log_lines), "recent": hook_log_lines[-5:],
-                    # The same recency window the startup health advisory uses
-                    # (`memory.slices.HOOK_FAILURE_RECENT_SECONDS`): how many of the lines above
-                    # are still inside it, alongside the existing total and sample rather than in
-                    # place of them.
-                    "recent_failures": slices.recent_hook_failures()}
+                    "recent_failures": recent_failures}
         # M3 (a plan deliverable): the threshold the resolver would use right now for each
         # client, the count of valid checkpoints recorded, and any request still unanswered.
         checkpoint_counts = {}

@@ -48,21 +48,29 @@ HOOK_FAILURE_RECENT_SECONDS = 24 * 60 * 60
 # "was this file touched recently" answered "yes" for files from October).
 FINDING_RECENT_SECONDS = 7 * 24 * 60 * 60
 
-# Finding kinds that mean a record was actually lost -- a whole record type the reader could not
-# understand at all, so whatever it carried is gone from the store, or a whole file it could not
-# read in any way (`claude_reader.py`, `codex_reader.py`, `codex_reader.py`'s own
-# `unfamiliar-record-type`/`unreadable`). `unfamiliar-record-type` is the one a client's own
-# format change shows up as; the two together are rare on the maintainer's own machine (`SELECT
-# kind FROM findings`, 2026-12-09: zero of either). `unparsable-line` -- a single malformed
-# line inside an otherwise-fine file -- is deliberately NOT one of these: every real instance
-# inspected on the maintainer's own machine (24, all `unparsable-line`) traced to either a long-
-# closed historical file nobody will reopen, or a one-off write race in a session file that was
-# still being appended to at the time (one line glued to the next with no newline between them --
-# a single bad line, not a structural change), neither the kind of ongoing, systemic loss this
-# advisory exists to surface; a reader finding ONE bad line among thousands already consumed is
-# not evidence the format itself changed. `unreadable`'s own benign detail
-# (`_BENIGN_UNREADABLE_DETAIL`) is excluded on top of this.
-_LOST_RECORDING_FINDING_KINDS = ('unreadable', 'unfamiliar-record-type')
+# Finding kinds that mean a record was actually lost. `unfamiliar-record-type` -- a whole record
+# type the reader does not even recognise, so whatever it carried is gone -- and `unreadable`
+# (minus its own benign detail below) are unconditional: every real instance of either on the
+# maintainer's own machine is rare (`SELECT kind FROM findings`, 2026-12-09: zero of either) and
+# unambiguous. `unparsable-line` -- one malformed line inside a file the reader otherwise reads
+# fine -- is NOT unconditional on its own: milestone review 1 (2026-12-09) found every one of the
+# real 24 instances on the maintainer's own machine traced to a long-closed historical file or a
+# one-off write race in a file still being appended to, neither ongoing loss; but excluding the
+# KIND outright, as a first version of this check did, hides exactly the case this advisory
+# exists for -- the same review found a session file written with the wrong line framing (a
+# client formatting each record as pretty-printed JSON instead of one compact object per line)
+# produces ONLY `unparsable-line` findings, dozens of them, and stores no message at all.
+# `_recent_lost_findings`'s own `unparsable-line` branch counts a file once, not per bad line,
+# and only when `_file_produced_no_messages` confirms its own session has NO message recorded in
+# any project that fully scanned it: a reader getting a few things wrong in an otherwise-readable
+# file is the accepted case above, but a reader getting NOTHING out of a file at all is exactly
+# "the readers can no longer read this session file". OpenCode's own reader (`opencode.py`)
+# emits no finding of any kind at all, so neither this nor any other line here ever sees an
+# OpenCode format change; a change there either keeps working (a renamed table/moved field
+# `opencode.py`'s own queries still happen to satisfy) or makes the whole `recall slice startup`
+# call itself fail, which `doc-check.py`'s existing, separate advisory ("`recall slice startup`
+# failed: ...") already reports -- a pre-existing path this check does not touch or duplicate.
+_LOST_RECORDING_FINDING_KINDS = ('unreadable', 'unfamiliar-record-type', 'unparsable-line')
 # `importer.py`'s own 'vanished before read': the file existed at discovery but was gone by the
 # time its own read was attempted -- the ordinary shape of a client's own retention deleting an
 # old session between the two (Claude Code's default 30-day cleanup; docs/memory.md, "Old
@@ -152,10 +160,17 @@ def recent_hook_failures(env=None, now=None):
     change carries none and is skipped here -- never counted as recent, but still read back whole
     by `recall status` (`cmd_status`'s own `hook_log['recent']`), so it stays just as readable as
     before, only without a recency opinion attached. Reading alone: `hook.log` is never created by
-    this call, matching every other slice ("the startup text never creates one")."""
+    this call, matching every other slice ("the startup text never creates one").
+
+    Milestone review 1 (2026-12-09), finding 4: a missing log genuinely means zero failures (the
+    common case: the feature has never failed yet), so `FileNotFoundError` alone answers `0`.
+    Any OTHER `OSError` (the file exists but cannot be read -- permissions, a directory in its
+    place) means the real count is simply unknown, never zero, and is left to propagate: this
+    function's own caller decides what that is worth (`startup_health`'s existing catch-all
+    turns it into one advisory sentence; `cmd_status` reports it rather than a false `0`)."""
     try:
         lines = (paths.store_root(env) / 'hook.log').read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError:
+    except FileNotFoundError:
         return 0
     cutoff = (now if now is not None else time.time()) - HOOK_FAILURE_RECENT_SECONDS
     count = 0
@@ -170,37 +185,139 @@ def recent_hook_failures(env=None, now=None):
     return count
 
 
+def _file_produced_no_messages(catalog_conn, env, client, path, project_conns):
+    """Milestone review 1 (2026-12-09), finding 1: whether `path` gave `client`'s own reader
+    NOTHING at all, ever -- not even which session or project it belongs to -- across every
+    `files` row the catalog holds for it (one physical session file can be scanned under more
+    than one `project_root`). `_belongs`, the thing that decides a scanned file's own `status`,
+    is itself computed from content the reader parsed OUT OF the file (its own `cwd`); a file so
+    corrupted that NOTHING parses can therefore never reach `status='complete'` for its real
+    project either -- exactly the shape the pretty-printed-JSON case takes, confirmed by running
+    it: every row for a wholly garbled file carries `working_dir IS NULL` and `status=
+    'unrelated'`, structurally, not because it truly belongs elsewhere. A row that DID resolve
+    `working_dir` (non-null) proves the reader read SOMETHING real out of the file, so
+    `'unrelated'` there means genuinely "not this project", never corruption -- real evidence,
+    2026-12-09: a long Codex rollout whose own `cwd` the reader correctly read as the containing
+    meta-repository was `'unrelated'` for a child repository it also happens to sit under, with
+    no row at all yet for its real home project; concluding "no messages anywhere" from that
+    alone would have been a false positive. So:
+
+    - No row with a resolved `working_dir` at all -> the reader learned nothing, ever -> `True`.
+    - At least one resolved `working_dir` -> only a `status='complete'` row (a project that
+      scanned the WHOLE file and judged it its own) counts as confirming evidence; `True` only
+      when every such row's own project store holds zero messages for this session, `False`
+      the moment one holds any, and `False` when none is `'complete'` yet (nothing confirmed).
+    - No `files` row at all (an import killed between recording the finding and writing this
+      file's own state, or an `entry.unreadable` short-circuit that skips `_import_entry` --
+      neither reached for `unparsable-line`/`unfamiliar-record-type` ordinarily) -> `False`.
+
+    Opens only a store that already exists -- and only once per `project_root` for the whole
+    call this participates in: `project_conns`, owned and closed by the caller
+    (`_recent_lost_findings`), caches the connection across every distinct file this check runs
+    on, since a machine with a handful of projects and a dozen flagged files would otherwise
+    reopen the same few project stores repeatedly (measured against the maintainer's own real
+    catalog, 2026-12-09, 13 distinct flagged files across 6 projects: ~190ms opening a fresh
+    connection every time, ~40-60ms cached -- still the largest single share of this whole health
+    check's own cost, but small next to the budget-bounded prompt-history import `recall slice
+    startup` already pays beside it, and not a further reduction this task pursued)."""
+    rows = catalog_conn.execute(
+        "SELECT project_root, session_id, status, working_dir FROM files WHERE client=? AND path=? "
+        "AND session_id IS NOT NULL", (client, path)).fetchall()
+    if not rows:
+        return False
+    if not any(row['working_dir'] for row in rows):
+        return True
+    complete_rows = [row for row in rows if row['status'] == 'complete']
+    if not complete_rows:
+        return False
+    for row in complete_rows:
+        root = row['project_root']
+        if root not in project_conns:
+            db_path = paths.project_db_path(root, env, ensure=False)
+            project_conns[root] = store.open_project_db(root, env) if db_path.exists() else None
+        conn = project_conns[root]
+        if conn is None:
+            continue
+        if conn.execute('SELECT 1 FROM messages WHERE client=? AND session_id=? LIMIT 1',
+                        (client, row['session_id'])).fetchone():
+            return False
+    return True
+
+
 def _recent_lost_findings(env=None, now=None):
-    """How many rows of the machine-wide `findings` catalog, of a kind that means a record was
-    actually lost (`_LOST_RECORDING_FINDING_KINDS`, excluding the one benign `unreadable`
-    detail), were recorded inside `FINDING_RECENT_SECONDS` of `now`. Never opens, let alone
-    creates, the catalog when it does not already exist."""
+    """How many session files, of a kind that means a record was actually lost
+    (`_LOST_RECORDING_FINDING_KINDS`, excluding the one benign `unreadable` detail), were
+    recorded inside `FINDING_RECENT_SECONDS` of `now`. `unreadable`/`unfamiliar-record-type`
+    count their own finding rows directly; `unparsable-line` is grouped by its own distinct
+    `(client, path)` first and counts the FILE once, only when `_file_produced_no_messages` says
+    so (its own comment, and `_LOST_RECORDING_FINDING_KINDS`'s, explain why). Never opens, let
+    alone creates, the catalog when it does not already exist."""
     catalog_path = paths.catalog_db_path(env, ensure=False)
     if not catalog_path.exists():
         return 0
     cutoff = (now if now is not None else time.time()) - FINDING_RECENT_SECONDS
     conn = store.open_catalog_db(env)
+    project_conns = {}  # project_root -> open connection or None; see _file_produced_no_messages
     try:
         rows = conn.execute(
-            'SELECT kind, detail FROM findings WHERE at IS NOT NULL AND at >= ?', (cutoff,)).fetchall()
+            'SELECT client, path, kind, detail FROM findings WHERE at IS NOT NULL AND at >= ?',
+            (cutoff,)).fetchall()
+        count = 0
+        unparsable_paths_seen = set()
+        for row in rows:
+            kind = row['kind']
+            if kind not in _LOST_RECORDING_FINDING_KINDS:
+                continue
+            if kind == 'unreadable':
+                if row['detail'] == _BENIGN_UNREADABLE_DETAIL:
+                    continue
+                count += 1
+            elif kind == 'unfamiliar-record-type':
+                count += 1
+            elif kind == 'unparsable-line':
+                key = (row['client'], row['path'])
+                if key in unparsable_paths_seen:
+                    continue
+                unparsable_paths_seen.add(key)
+                if _file_produced_no_messages(conn, env, row['client'], row['path'], project_conns):
+                    count += 1
+        return count
     finally:
+        for project_conn in project_conns.values():
+            if project_conn is not None:
+                project_conn.close()
         conn.close()
-    count = 0
-    for row in rows:
-        if row['kind'] not in _LOST_RECORDING_FINDING_KINDS:
-            continue
-        if row['kind'] == 'unreadable' and row['detail'] == _BENIGN_UNREADABLE_DETAIL:
-            continue
-        count += 1
-    return count
+
+
+def _client_activated(root, env, client, activation, recorded):
+    """Milestone review 1 (2026-12-09), findings 2/3: "the kit's activation says CLIENT is on"
+    for one client, never the whole-kit flag alone (`register.write_flag`'s own single
+    timestamp cannot tell "claude is on" from "claude was never touched" from "opencode was
+    deliberately turned off while the others stayed on"). `recorded` is `register.
+    read_activated_clients()`'s own per-client record, written only by an explicit `recall on
+    CLIENT`/`recall off CLIENT` from here on; a client it already answers for is trusted
+    completely, on or off, and no fallback below ever runs for it.
+
+    A client ABSENT from `recorded` predates that record (every installation active before this
+    existed, until its next `recall on`/`recall off`): the legacy read is "currently fully
+    registered" (nothing to detect, by construction) OR real evidence this project's own store
+    already recorded a session for it (`_project_has_seen`, the exact test the first version of
+    this check used for OpenCode alone, generalised here to every client as the one-time legacy
+    fallback). A loss that happened entirely before this code ever ran is undetectable in
+    principle -- no record of "it used to be on" existed yet -- so this cannot warn falsely about
+    one; it also never goes blind going FORWARD, because the very next `recall on`/`recall off`
+    naming this client writes its own authoritative entry, closing the gap for good."""
+    if client in recorded:
+        return recorded[client]
+    info = activation.get(client) or {}
+    return bool(info.get('enabled')) or _project_has_seen(root, env, client)
 
 
 def _project_has_seen(root, env, client):
     """Whether this project's own store already holds any session row for `client` at all --
-    real, if modest, evidence that the client's own plugin or hook once did something here,
-    used only where `register.state()` itself has no partial state to fall back on (OpenCode's
-    own registration is a plain boolean: on, or not). Reads the store if one already exists;
-    never opens, let alone creates, one that does not (same rule as every other function here)."""
+    real, if modest, evidence that the client's own plugin or hook once did something here.
+    Reads the store if one already exists; never opens, let alone creates, one that does not
+    (same rule as every other function here)."""
     db_path = paths.project_db_path(root, env, ensure=False)
     if not db_path.exists():
         return False
@@ -212,35 +329,19 @@ def _project_has_seen(root, env, client):
 
 
 def _registration_losses(root, env=None):
-    """Clients for which `register.state()` -- the one place that reads every client's own
-    configuration -- shows real evidence of a registration that is now gone, even though the
-    kit's own activation flag is set (the feature was turned on, at least once, for some
-    client). What counts as "real evidence" differs because an EMPTY registration is ambiguous
-    on its own -- it is also the ordinary, expected state of a client nobody has activated by
-    name yet (`recall on CLIENT` can target exactly one client, leaving the other two exactly as
-    untouched as before any activation at all; Codex in particular is never touched by a BARE
-    `recall on` either, `register.NAMED_ONLY`) -- so an empty registration alone is never treated
-    as a loss for any of the three clients:
-
-    - claude/codex: only a NON-empty registration that no longer matches what is currently
-      expected is unambiguous -- `recall on` always writes every expected event's group
-      together, so a partial one can only mean some of what was there is now gone.
-    - opencode: its own registration is a plain boolean with no partial state to read at all, so
-      the fallback is this project's own store (`_project_has_seen`): real evidence the plugin
-      once recorded something here, now paired with a registration that is not there.
-
-    Returns `[(client, "hook"|"plugin"), ...]`."""
+    """Clients the kit's own activation (`_client_activated`, per client) says are on whose
+    current registration (`register.state()`) is not fully present. Returns
+    `[(client, "hook"|"plugin"), ...]`."""
     activation = register.state()
-    if not activation.get('activation_flag'):
-        return []
+    recorded = register.read_activated_clients()
     losses = []
-    for client in ('claude', 'codex'):
+    for client in ('claude', 'codex', 'opencode'):
         info = activation.get(client) or {}
-        if info.get('installed') and not info.get('enabled') and info.get('registered_events'):
-            losses.append((client, 'hook'))
-    opencode = activation.get('opencode') or {}
-    if opencode.get('installed') and not opencode.get('enabled') and _project_has_seen(root, env, 'opencode'):
-        losses.append(('opencode', 'plugin'))
+        if not info.get('installed'):
+            continue
+        enabled = bool(info.get('enabled'))
+        if not enabled and _client_activated(root, env, client, activation, recorded):
+            losses.append((client, 'plugin' if client == 'opencode' else 'hook'))
     return losses
 
 
@@ -248,28 +349,37 @@ def startup_health(root, env=None):
     """The startup orientation's own health advisory: zero or more plain English sentences, each
     naming `recall status` as the next step, for a condition the code can see right now. The
     hook-log and findings checks are machine-wide and need no store for THIS repository; the
-    registration check mostly is too, except OpenCode's own fallback, which reads this project's
-    store when one already exists (never creates one). Never raises: an error computing health
-    becomes the one sentence that says so, exactly like every other condition here."""
+    registration check mostly is too, except a client's own legacy fallback (`_client_
+    activated`), which reads this project's store when one already exists (never creates one).
+    Never raises: an error computing one condition becomes one sentence naming it, and never
+    discards a warning a DIFFERENT condition already found (milestone review 1's own non-
+    blocking note, 2026-12-09: a shared catch-all around the whole function used to drop every
+    already-collected warning the moment any one condition raised)."""
+    warnings = []
     try:
-        warnings = []
         failures = recent_hook_failures(env)
         if failures:
             warnings.append(
                 f"memory: {failures} hook failure(s) were logged in the last 24 hours; "
                 "run `recall status` to see them.")
+    except Exception:
+        warnings.append("memory: the hook-failure check itself failed; run `recall status` to check by hand.")
+    try:
         lost = _recent_lost_findings(env)
         if lost:
             warnings.append(
                 f"memory: {lost} session file record(s) could not be fully read in the last 7 "
                 "days; run `recall status` to see which.")
+    except Exception:
+        warnings.append("memory: the session-file check itself failed; run `recall status` to check by hand.")
+    try:
         for client, registration_kind in _registration_losses(root, env):
             warnings.append(
                 f"memory: the {client} {registration_kind} registration is missing even though "
                 "the kit was activated; run `recall status` to see what changed.")
-        return warnings
     except Exception:
-        return ["memory: the startup health check itself failed; run `recall status` to check by hand."]
+        warnings.append("memory: the registration check itself failed; run `recall status` to check by hand.")
+    return warnings
 
 
 def startup_slice(root, env=None):
