@@ -435,7 +435,10 @@ def _checkpoint_audit(conn):
 def _resolved_thresholds(conn):
     """M3, `recall status`: the threshold `checkpoint.py` resolves right now for each client this
     project has a session for, with the most recently observed window where one exists (Codex),
-    so the reported number matches what the next hook call would actually use."""
+    so the reported number matches what the next hook call would actually use. `codex.enabled`
+    reports the opt-in separately (`checkpoint.codex_checkpoint_enabled`): the resolved threshold
+    for Codex is shown either way, since `recall status` should never hide a real number, but a
+    request there never fires unless that flag is also true."""
     import memory.checkpoint as checkpoint
     result = {}
     for client in ("claude", "codex", "opencode"):
@@ -444,6 +447,8 @@ def _resolved_thresholds(conn):
             "ORDER BY last_at DESC LIMIT 1", (client,)).fetchone()
         window = row["last_context_window"] if row else None
         result[client] = checkpoint.resolve_threshold(client, model_context_window=window)
+        if client == "codex":
+            result[client]["enabled"] = checkpoint.codex_checkpoint_enabled()
     return result
 
 
@@ -644,6 +649,12 @@ def _emit_checkpoint_request_if_due(client, event, session_id, root, payload):
     if event == "Stop" and payload.get("stop_hook_active"):
         return
     if event not in ("Stop", "PostToolUse"):
+        return
+    # Lead decision, 2026-12-09 (docs/memory.md, "Real-model compliance"): Codex's own checkpoint
+    # request is opt-in, off by default, because five real trials recorded zero compliance --
+    # asking anyway would cost the operator a real extra turn for nothing. `checkpoint.decide_
+    # from_store` is never even called for Codex here unless the opt-in is set.
+    if client == "codex" and not checkpoint.codex_checkpoint_enabled():
         return
     decision = checkpoint.decide_from_store(root, client, session_id)
     if not decision["due"]:

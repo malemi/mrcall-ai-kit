@@ -55,8 +55,12 @@ def main():
     (codex_home / 'config.toml').write_text('approval_policy = "never"\n')
 
     memory_home = work / 'memory-store'
+    # Codex's own checkpoint request is opt-in, off by default, since the lead decided it after
+    # five real trials recorded zero compliance (docs/memory.md, "Real-model compliance"); this
+    # script IS one of those five, so it still sets the opt-in deliberately.
     env = dict(os.environ, CODEX_HOME=str(codex_home), MRCALL_KIT_MEMORY_HOME=str(memory_home),
-               MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='500')
+               MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='500',
+               MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT='on')
     env.pop('MRCALL_KIT_SESSION_MEMORY', None)  # this dev shell's own off-switch default
 
     argv = [codex_bin, 'exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only',

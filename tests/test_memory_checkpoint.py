@@ -147,6 +147,20 @@ class MemoryOffTests(unittest.TestCase):
         self.assertFalse(checkpoint.memory_off({}))
 
 
+class CodexCheckpointOptInTests(unittest.TestCase):
+    """Lead decision, 2026-12-09: Codex's own checkpoint request is opt-in, off by default,
+    after five real trials recorded zero compliance (docs/memory.md, "Real-model compliance")."""
+
+    def test_disabled_unless_explicitly_on(self):
+        self.assertFalse(checkpoint.codex_checkpoint_enabled({}))
+        self.assertFalse(checkpoint.codex_checkpoint_enabled({checkpoint.CODEX_CHECKPOINT_OPT_IN_ENV: 'off'}))
+        self.assertFalse(checkpoint.codex_checkpoint_enabled({checkpoint.CODEX_CHECKPOINT_OPT_IN_ENV: ''}))
+
+    def test_enabled_only_by_the_one_opt_in_value(self):
+        self.assertTrue(checkpoint.codex_checkpoint_enabled({checkpoint.CODEX_CHECKPOINT_OPT_IN_ENV: 'on'}))
+        self.assertTrue(checkpoint.codex_checkpoint_enabled({checkpoint.CODEX_CHECKPOINT_OPT_IN_ENV: 'ON'}))
+
+
 class DecideNoProcessTests(unittest.TestCase):
     """`decide` itself starts no process and opens no socket: a plain SQLite file read plus
     arithmetic, driven by invented counters shaped as each client's own reader would hand them
@@ -335,6 +349,68 @@ class ImporterExtractsCheckpointTests(unittest.TestCase):
         ])
         stats = importer.import_project(self.repo, env=self.env, clients=['claude'])
         self.assertEqual(stats['claude']['checkpoints_added'], 0)
+
+
+class CodexCheckpointGateIntegrationTests(unittest.TestCase):
+    """`_emit_checkpoint_request_if_due` itself, end to end: a Codex crossing that would fire
+    for every other client prints nothing and records nothing unless the opt-in is set."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store'),
+                    'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        conn = store.open_project_db(self.root, self.env)
+        store.upsert_session(conn, 'codex', 'sess-gate', '/tmp/x', 'exec', 'fixture-model', 1.0, 2.0,
+                             last_context_tokens=5000, last_context_window=200000)
+        conn.commit()
+        conn.close()
+        sys.path.insert(0, str(ROOT / 'shared/scripts'))
+        global session_recall
+        import session_recall  # noqa: E402
+
+    def _call(self, env, capsys):
+        old_environ = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(env)
+        try:
+            session_recall._emit_checkpoint_request_if_due(
+                'codex', 'Stop', 'sess-gate', self.root, {})
+        finally:
+            os.environ.clear()
+            os.environ.update(old_environ)
+
+    def test_no_opt_in_prints_and_records_nothing(self):
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._call(self.env, None)
+        self.assertEqual(buf.getvalue(), '')
+        conn = store.open_project_db(self.root, self.env)
+        try:
+            self.assertEqual(
+                conn.execute("SELECT count(*) AS n FROM checkpoint_requests WHERE client='codex'").fetchone()['n'], 0)
+        finally:
+            conn.close()
+
+    def test_opt_in_fires_normally(self):
+        import io
+        import contextlib
+        env = dict(self.env, MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT='on')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._call(env, None)
+        self.assertIn('decision', buf.getvalue())
+        self.assertIn('checkpoint-request', buf.getvalue())
+        conn = store.open_project_db(self.root, self.env)
+        try:
+            self.assertEqual(
+                conn.execute("SELECT count(*) AS n FROM checkpoint_requests WHERE client='codex'").fetchone()['n'], 1)
+        finally:
+            conn.close()
 
 
 if __name__ == '__main__':

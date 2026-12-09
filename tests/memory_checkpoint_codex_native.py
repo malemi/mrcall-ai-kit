@@ -135,7 +135,12 @@ def main():
 
     memory_home = work / 'memory-store'
     env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex_home), XDG_CONFIG_HOME=str(home / '.config'),
-               MRCALL_KIT_MEMORY_HOME=str(memory_home), MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='1000')
+               MRCALL_KIT_MEMORY_HOME=str(memory_home), MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='1000',
+               # Codex's own checkpoint request is opt-in, off by default, since the lead decided
+               # it after five real trials recorded zero compliance (docs/memory.md, "Real-model
+               # compliance"); this test still exercises the mechanics deliberately, with the
+               # opt-in set, exactly as `recall`'s own documented escape hatch intends.
+               MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT='on')
     env.pop('MRCALL_KIT_SESSION_MEMORY', None)
     for key in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENROUTER_API_KEY'):
         env.pop(key, None)

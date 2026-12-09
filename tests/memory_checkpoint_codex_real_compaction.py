@@ -76,7 +76,12 @@ def main():
     (codex_home / 'config.toml').write_text('approval_policy = "never"\ntool_output_token_limit = 2000000\n')
 
     memory_home = work / 'memory-store'
-    env = dict(os.environ, CODEX_HOME=str(codex_home), MRCALL_KIT_MEMORY_HOME=str(memory_home))
+    # Codex's own checkpoint request is opt-in, off by default, since the lead decided it after
+    # five real trials recorded zero compliance (docs/memory.md, "Real-model compliance"); this
+    # script is the one that reached a real compaction and is the fifth of those five, so it
+    # still sets the opt-in deliberately, at the real default threshold (no override below).
+    env = dict(os.environ, CODEX_HOME=str(codex_home), MRCALL_KIT_MEMORY_HOME=str(memory_home),
+               MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT='on')
     env.pop('MRCALL_KIT_SESSION_MEMORY', None)
     env.pop('MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS', None)
 

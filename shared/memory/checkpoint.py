@@ -131,10 +131,29 @@ OPENCODE_DEFAULT_BUFFER = 0.10
 OVERRIDE_ENV = 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS'
 OFF_ENV = 'MRCALL_KIT_SESSION_MEMORY'
 
+# Lead decision, 2026-12-09, before the M3 milestone review: five real trials (four single-
+# exchange wordings plus one real default-configuration compaction session) all reached a
+# genuine second real exchange on Codex and all five answered with no delimited block --
+# docs/memory.md, "Real-model compliance". Asking anyway would cost the operator one real extra
+# turn per crossing and record nothing. The code path stays, deliberately: the arithmetic, the
+# request text and the extraction are exactly what a future Codex version, or a different
+# delivery point, would need, and `recall status` can still show the resolved threshold for
+# Codex even while this keeps it from ever firing. Off by default; this one env var is the only
+# way to turn it on, and turning it on does not change the compliance finding above.
+CODEX_CHECKPOINT_OPT_IN_ENV = 'MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT'
+
 
 def memory_off(env=None):
     env = os.environ if env is None else env
     return env.get(OFF_ENV, '').strip().lower() == 'off'
+
+
+def codex_checkpoint_enabled(env=None):
+    """Codex's own checkpoint request is opt-in, never on by default (see
+    `CODEX_CHECKPOINT_OPT_IN_ENV`'s own comment for why); every other client's is on whenever
+    the feature as a whole is not turned off by `memory_off`."""
+    env = os.environ if env is None else env
+    return env.get(CODEX_CHECKPOINT_OPT_IN_ENV, '').strip().lower() == 'on'
 
 
 def _claude_configured_window(env):
