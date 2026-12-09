@@ -8,6 +8,8 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+## v9.10.0 — 2026-12-09
+
 - The Codex reader gives a message that carries no id, as rollouts of older
   clients do, a stable derived id; before, the first such message stopped the
   project's import.
