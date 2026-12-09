@@ -71,7 +71,7 @@ class ResolveThresholdTests(unittest.TestCase):
         env = {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '50'}  # below CLAUDE_WINDOW_MIN
         resolved = checkpoint.resolve_threshold('claude', env=env)
         self.assertEqual(resolved['window'], checkpoint.CLAUDE_DEFAULT_WINDOW)
-        self.assertEqual(resolved['source'], 'default-native-900k')
+        self.assertEqual(resolved['source'], 'default-native-200k')
 
     def test_claude_settings_json_window(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,12 +139,20 @@ class ResolveThresholdTests(unittest.TestCase):
             checkpoint.resolve_threshold('unknown-client', env={})
 
 
-class MemoryOffTests(unittest.TestCase):
+class CheckpointOffTests(unittest.TestCase):
     def test_off_flag(self):
-        self.assertTrue(checkpoint.memory_off({checkpoint.OFF_ENV: 'off'}))
-        self.assertTrue(checkpoint.memory_off({checkpoint.OFF_ENV: 'OFF'}))
-        self.assertFalse(checkpoint.memory_off({checkpoint.OFF_ENV: 'on'}))
-        self.assertFalse(checkpoint.memory_off({}))
+        self.assertTrue(checkpoint.checkpoint_off({checkpoint.CHECKPOINT_OFF_ENV: 'off'}))
+        self.assertTrue(checkpoint.checkpoint_off({checkpoint.CHECKPOINT_OFF_ENV: 'OFF'}))
+        self.assertFalse(checkpoint.checkpoint_off({checkpoint.CHECKPOINT_OFF_ENV: 'on'}))
+        self.assertFalse(checkpoint.checkpoint_off({}))
+
+    def test_distinct_from_the_routers_own_off_switch(self):
+        """Milestone review of M3, finding B3a: the router's `MRCALL_KIT_SESSION_MEMORY=off`
+        (its own, unrelated shared-memory-file opt-out, set in the operator's real
+        ~/.claude/settings.json) must never silently disable the checkpoint, and setting the
+        checkpoint's own switch must never touch the router's."""
+        self.assertFalse(checkpoint.checkpoint_off({'MRCALL_KIT_SESSION_MEMORY': 'off'}))
+        self.assertNotEqual(checkpoint.CHECKPOINT_OFF_ENV, 'MRCALL_KIT_SESSION_MEMORY')
 
 
 class CodexCheckpointOptInTests(unittest.TestCase):
@@ -159,6 +167,24 @@ class CodexCheckpointOptInTests(unittest.TestCase):
     def test_enabled_only_by_the_one_opt_in_value(self):
         self.assertTrue(checkpoint.codex_checkpoint_enabled({checkpoint.CODEX_CHECKPOINT_OPT_IN_ENV: 'on'}))
         self.assertTrue(checkpoint.codex_checkpoint_enabled({checkpoint.CODEX_CHECKPOINT_OPT_IN_ENV: 'ON'}))
+
+
+class ClaudePostToolUseOptInTests(unittest.TestCase):
+    """Lead decision, 2026-12-09, milestone review of M3: mid-turn delivery through
+    `PostToolUse` is opt-in, off by default, after two real trials reproduced the real Claude
+    API refusing the turn outright (`[reasoning_extraction]`) when the checkpoint request was
+    injected right after a tool result. Stop's own delivery is unaffected by this switch."""
+
+    def test_disabled_unless_explicitly_on(self):
+        self.assertFalse(checkpoint.claude_posttooluse_checkpoint_enabled({}))
+        self.assertFalse(checkpoint.claude_posttooluse_checkpoint_enabled(
+            {checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV: 'off'}))
+
+    def test_enabled_only_by_the_one_opt_in_value(self):
+        self.assertTrue(checkpoint.claude_posttooluse_checkpoint_enabled(
+            {checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV: 'on'}))
+        self.assertTrue(checkpoint.claude_posttooluse_checkpoint_enabled(
+            {checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV: 'ON'}))
 
 
 class DecideNoProcessTests(unittest.TestCase):
@@ -411,6 +437,79 @@ class CodexCheckpointGateIntegrationTests(unittest.TestCase):
                 conn.execute("SELECT count(*) AS n FROM checkpoint_requests WHERE client='codex'").fetchone()['n'], 1)
         finally:
             conn.close()
+
+
+class ClaudePostToolUseGateIntegrationTests(unittest.TestCase):
+    """`_emit_checkpoint_request_if_due` itself, end to end: a Claude `PostToolUse` crossing
+    prints nothing and records nothing unless the mid-turn opt-in is set (two real trials
+    reproduced the real API refusing the turn outright -- `CLAUDE_POSTTOOLUSE_OPT_IN_ENV`'s own
+    comment); `Stop`'s own delivery for the SAME session is unaffected either way."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store'),
+                    'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        conn = store.open_project_db(self.root, self.env)
+        store.upsert_session(conn, 'claude', 'sess-ptu-gate', '/tmp/x', 'interactive', 'fixture-model', 1.0, 2.0,
+                             last_context_tokens=5000, last_context_window=200000)
+        conn.commit()
+        conn.close()
+        sys.path.insert(0, str(ROOT / 'shared/scripts'))
+        global session_recall
+        import session_recall  # noqa: E402
+
+    def _call(self, env, event):
+        old_environ = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(env)
+        try:
+            session_recall._emit_checkpoint_request_if_due(
+                'claude', event, 'sess-ptu-gate', self.root, {})
+        finally:
+            os.environ.clear()
+            os.environ.update(old_environ)
+
+    def test_no_opt_in_prints_and_records_nothing_for_posttooluse(self):
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._call(self.env, 'PostToolUse')
+        self.assertEqual(buf.getvalue(), '')
+        conn = store.open_project_db(self.root, self.env)
+        try:
+            self.assertEqual(
+                conn.execute("SELECT count(*) AS n FROM checkpoint_requests WHERE client='claude'").fetchone()['n'], 0)
+        finally:
+            conn.close()
+
+    def test_opt_in_fires_normally_for_posttooluse(self):
+        import io
+        import contextlib
+        env = dict(self.env, MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT='on')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._call(env, 'PostToolUse')
+        self.assertIn('additionalContext', buf.getvalue())
+        self.assertIn('checkpoint-request', buf.getvalue())
+        conn = store.open_project_db(self.root, self.env)
+        try:
+            self.assertEqual(
+                conn.execute("SELECT count(*) AS n FROM checkpoint_requests WHERE client='claude'").fetchone()['n'], 1)
+        finally:
+            conn.close()
+
+    def test_stop_is_unaffected_by_the_posttooluse_switch(self):
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._call(self.env, 'Stop')
+        self.assertIn('decision', buf.getvalue())
+        self.assertIn('checkpoint-request', buf.getvalue())
 
 
 if __name__ == '__main__':

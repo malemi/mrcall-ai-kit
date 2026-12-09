@@ -136,6 +136,7 @@ def main():
     env = dict(os.environ, HOME=str(home), CLAUDE_CONFIG_DIR=str(claude_config),
                MRCALL_KIT_MEMORY_HOME=str(memory_home),
                MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='1000',
+               MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT='on',
                ANTHROPIC_API_KEY='fake-loopback-only',
                ANTHROPIC_BASE_URL=f'http://127.0.0.1:{server.server_port}',
                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', CLAUDE_CODE_DISABLE_1M_CONTEXT='1')

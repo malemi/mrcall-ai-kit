@@ -2815,5 +2815,115 @@ class RebuildOnACurrentLayoutStoreTests(unittest.TestCase):
                             '--rebuild must re-derive the origin rule, not keep the stale one from before')
 
 
+class LayoutMigrationV2ToV3Tests(unittest.TestCase):
+    """Milestone review of M3, finding B2: a store at layout version 2 (the shape every real
+    project store on this machine was still at when M3 bumped `LAYOUT_VERSION` to 3) must open
+    under the new code with no `LayoutMismatch` and no data loss, with no `--rebuild` required.
+    Builds a genuine v2-shaped store by hand (main's own pre-M3 `PROJECT_SCHEMA`), never reusing
+    the current module's schema, so this test actually exercises the migration path rather than
+    starting from the already-current shape."""
+
+    V2_SCHEMA = """
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS sessions(
+        client TEXT NOT NULL, session_id TEXT NOT NULL, working_dir TEXT, front_end TEXT, model TEXT,
+        first_at REAL, last_at REAL, PRIMARY KEY(client, session_id));
+    CREATE TABLE IF NOT EXISTS turns(
+        client TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+        started_at REAL, ended_at REAL, final_answer TEXT, files_json TEXT, commands_json TEXT,
+        PRIMARY KEY(client, session_id, turn_id));
+    CREATE TABLE IF NOT EXISTS messages(
+        client TEXT NOT NULL, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, turn_id TEXT,
+        at REAL, text TEXT NOT NULL, origin TEXT NOT NULL, origin_rule TEXT NOT NULL,
+        reference TEXT, state TEXT, reconciled_to TEXT, incomplete INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(client, session_id, msg_id));
+    CREATE UNIQUE INDEX IF NOT EXISTS messages_reference_idx ON messages(reference) WHERE reference IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS compactions(
+        client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, trigger_kind TEXT,
+        pre_tokens INTEGER, post_tokens INTEGER, model TEXT, window_size INTEGER);
+    CREATE UNIQUE INDEX IF NOT EXISTS compactions_idx ON compactions(client, session_id, at);
+    CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+        text, locator UNINDEXED, client UNINDEXED, session_id UNINDEXED, at UNINDEXED,
+        origin UNINDEXED, is_operator UNINDEXED, reference UNINDEXED);
+    CREATE TABLE IF NOT EXISTS checkpoints(
+        client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT);
+    CREATE TABLE IF NOT EXISTS after_compaction_deliveries(
+        client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, bytes INTEGER, compaction_at REAL);
+    CREATE TABLE IF NOT EXISTS incomplete_imports(
+        client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, PRIMARY KEY(client, session_id));
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store')}
+
+    def _build_v2_store(self):
+        path = paths.project_db_path(self.root, self.env)
+        conn = store._busy_connect(path)
+        conn.executescript(self.V2_SCHEMA)
+        conn.execute('INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at) '
+                    "VALUES('claude', 's1', '/tmp/x', 'interactive', 'm', 1.0, 2.0)")
+        conn.execute("INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule) "
+                    "VALUES('claude', 's1', 'm1', 't1', 1.0, 'hello', 'operator', 'typed')")
+        conn.execute("INSERT INTO turns(client, session_id, turn_id, started_at, ended_at, final_answer, "
+                    "files_json, commands_json) VALUES('claude', 's1', 't1', 1.0, 2.0, 'answer', '[]', '[]')")
+        conn.execute("INSERT INTO compactions(client, session_id, at, trigger_kind, pre_tokens, post_tokens) "
+                    "VALUES('claude', 's1', 3.0, 'auto', 500000, 100000)")
+        conn.execute("INSERT INTO checkpoints(client, session_id, at, text, state) "
+                    "VALUES('claude', 's1', 4.0, 'old-shape checkpoint text', 'received')")
+        conn.execute("INSERT INTO after_compaction_deliveries(client, session_id, at, bytes, compaction_at) "
+                    "VALUES('claude', 's1', 5.0, 123, 3.0)")
+        conn.execute('PRAGMA user_version=2')
+        conn.commit()
+        conn.close()
+
+    def test_v2_store_opens_without_rebuild_and_keeps_every_row(self):
+        self._build_v2_store()
+        before = store._busy_connect(paths.project_db_path(self.root, self.env))
+        counts_before = {t: before.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0]
+                         for t in ('sessions', 'turns', 'messages', 'compactions', 'checkpoints',
+                                   'after_compaction_deliveries')}
+        before.close()
+
+        conn = store.open_project_db(self.root, self.env)  # must NOT raise LayoutMismatch
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], store.LAYOUT_VERSION)
+        counts_after = {t: conn.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in counts_before}
+        self.assertEqual(counts_before, counts_after, 'the migration must not drop or duplicate any row')
+
+        checkpoint_row = conn.execute("SELECT turn_id, context_tokens FROM checkpoints WHERE session_id='s1'").fetchone()
+        self.assertTrue(checkpoint_row['turn_id'], 'a migrated checkpoint must get a non-empty synthetic turn_id')
+        self.assertIsNone(checkpoint_row['context_tokens'])
+        self.assertEqual(
+            conn.execute("SELECT COUNT(*) FROM checkpoint_requests").fetchone()[0], 0,
+            'checkpoint_requests did not exist at v2; it must exist, empty, after migration')
+        session_row = conn.execute("SELECT last_context_tokens, last_context_window FROM sessions WHERE session_id='s1'").fetchone()
+        self.assertIsNone(session_row['last_context_tokens'])
+        self.assertIsNone(session_row['last_context_window'])
+        conn.close()
+
+    def test_a_second_v2_checkpoint_row_gets_a_distinct_synthetic_turn_id(self):
+        self._build_v2_store()
+        conn = store._busy_connect(paths.project_db_path(self.root, self.env))
+        conn.execute("INSERT INTO checkpoints(client, session_id, at, text, state) "
+                    "VALUES('claude', 's1', 6.0, 'a second old-shape checkpoint', 'received')")
+        conn.commit()
+        conn.close()
+
+        conn = store.open_project_db(self.root, self.env)
+        turn_ids = [row['turn_id'] for row in conn.execute("SELECT turn_id FROM checkpoints WHERE session_id='s1'")]
+        conn.close()
+        self.assertEqual(len(turn_ids), 2)
+        self.assertEqual(len(set(turn_ids)), 2, 'two migrated checkpoints must not collide on the same turn_id')
+
+    def test_explicit_rebuild_on_a_v2_store_still_works(self):
+        self._build_v2_store()
+        conn = store.open_project_db(self.root, self.env, rebuild=True)
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], store.LAYOUT_VERSION)
+        conn.close()
+
+
 if __name__ == '__main__':
     unittest.main()

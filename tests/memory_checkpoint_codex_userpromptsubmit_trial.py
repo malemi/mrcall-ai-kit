@@ -116,7 +116,7 @@ def main():
         # time, so this trial's own result turns on Codex's compliance, not on which hook event
         # happens to inherit which parent variable.
         "env = dict(os.environ, MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='500')\n"
-        "if root and not checkpoint.memory_off(env):\n"
+        "if root and not checkpoint.checkpoint_off(env):\n"
         "    decision = checkpoint.decide_from_store(root, 'codex', payload.get('session_id'), env=env)\n"
         "    if decision['due']:\n"
         "        checkpoint.record_request(root, 'codex', payload.get('session_id'), decision['current_tokens'], decision)\n"

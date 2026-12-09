@@ -43,7 +43,7 @@ def main():
     memory_home = work / 'memory-store'
     env = dict(os.environ, MRCALL_KIT_MEMORY_HOME=str(memory_home),
                MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='500')
-    env.pop('MRCALL_KIT_SESSION_MEMORY', None)  # this dev shell's own off-switch default
+    env.pop('MRCALL_KIT_SESSION_MEMORY', None)  # the router's own off-switch, unrelated to the checkpoint (B3a); harmless to clear
 
     # `--settings` only ADDS to the settings Claude would load otherwise ("load additional
     # settings from"), so without `--setting-sources` excluding "user" here, this real HOME's

@@ -2,11 +2,13 @@
 binary, in an isolated home with a local fixture provider (no real model, no real spend) --
 exactly the scaffolding tests/memory_opencode_native.py already uses for M2's own checks.
 
-Verifies: the `context` hook calls `recall slice checkpoint-request` with the model's own
-context limit discovered through `ctx.client.config.providers()`; with the threshold lowered by
-`MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS`, the request text reaches the model as a system
-part and the model's own reply, carrying the delimited hand-off, is recorded as a checkpoint; a
-second request is never sent while the first stays unanswered, only once genuine growth resumes.
+Verifies, with the threshold lowered by `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` (the model
+limit resolver is proven separately, WITHOUT this override, by
+`memory_checkpoint_opencode_default_native.py`, milestone review of M3 finding B3b): the
+`context` hook calls `recall slice checkpoint-request`, the request text reaches the model as a
+system part, and the model's own reply, carrying the delimited hand-off, is recorded as a
+checkpoint; a second request is never sent while the first stays unanswered, only once genuine
+growth resumes.
 
 No text from a real session: every string here is invented for this test.
 
@@ -136,10 +138,13 @@ def main():
                MRCALL_KIT_MEMORY_HOME=str(work / 'state' / 'mrcall-ai-kit' / 'memory'),
                OPENCODE_DISABLE_MODELS_FETCH='true', OPENCODE_SERVER_PASSWORD='fixture', MRCALL_MEMORY_DEBUG=str(debug_log),
                MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='1000', PWD=str(proj))
-    # This development shell runs with the checkpoint feature off by its own maintainer default
-    # (`MRCALL_KIT_SESSION_MEMORY=off`, so the feature under active development never fires on
-    # the very session developing it); the isolated server this test launches must not inherit
-    # that, or every check below would silently see the off-switch instead of the real decision.
+    # `MRCALL_KIT_SESSION_MEMORY=off` in this real development shell is the opt-in model
+    # router's OWN, unrelated off-switch (the operator's real ~/.claude/settings.json sets it
+    # for the router's reasons, not the checkpoint's -- milestone review of M3, finding B3a).
+    # `dict(os.environ, ...)` above inherits it from this shell regardless; popped here purely
+    # so the isolated server never carries this real-home setting at all, even though
+    # `checkpoint.checkpoint_off` (post-B3a) reads its own dedicated
+    # `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT` and would not have been affected either way.
     env.pop('MRCALL_KIT_SESSION_MEMORY', None)
     for key in list(env):
         if key.endswith('_API_KEY') or key.endswith('_TOKEN'):

@@ -61,7 +61,7 @@ def main():
     env = dict(os.environ, CODEX_HOME=str(codex_home), MRCALL_KIT_MEMORY_HOME=str(memory_home),
                MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='500',
                MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT='on')
-    env.pop('MRCALL_KIT_SESSION_MEMORY', None)  # this dev shell's own off-switch default
+    env.pop('MRCALL_KIT_SESSION_MEMORY', None)  # the router's own off-switch, unrelated to the checkpoint (B3a); harmless to clear
 
     argv = [codex_bin, 'exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only',
             '--dangerously-bypass-hook-trust', '-c', 'model_reasoning_effort="high"',
