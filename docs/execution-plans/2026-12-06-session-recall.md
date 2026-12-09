@@ -608,6 +608,40 @@ when a resumed session continues in a new rollout file, which no native run
 has shown: a hook stores under the session its payload names, and an import
 of the whole project under the one the file names.
 
+The addendum ran on 2026-12-09, once the account's weekly allowance was
+available again, against the installed Codex 0.174.0, the version the table
+above already records; a background self-update to 0.175.0 landed partway
+through the run, after checks 1, 2 and 7 had already completed on 0.174.0. In
+an isolated `CODEX_HOME` carrying the kit's own hooks and a disposable
+repository with the harness profile, all three held: a kill after a task and a
+correction returned both messages through `recall --operator`, with origin
+`operator`, client, session and time, and no hook-log failure recorded through
+any session of the run; a fresh Codex session cited another client's
+correction by its reference and quoted it, and a fresh session in another
+client cited a Codex-recorded correction the same way, each client once as
+source and once as reader; and a session driven past a compaction point
+lowered to 1500 tokens recovered an earlier constraint and its token from the
+`SessionStart`/`compact` delivery, with the store holding exactly the messages
+typed and none added by the compaction's own replay of the prompt it
+compacted away. The run exposed one defect the earlier rounds had not reached:
+`cmd_session` and `cmd_open` still printed the raw epoch float the D6 fix left
+behind in `cmd_search` alone; both now call the same `_readable_time()`, each
+with its own regression test. The resumed-session question is only partly
+settled: resuming the same session, once while its rollout was still plain and
+once after compressing it by hand the way the client does after seven days,
+kept the same file and session id both times, with the hook storing under
+that one session on each turn; the multi-file chain the reader's own code
+already anticipates, a `_<segment>` filename suffix chained by a
+`history_base` reference to the segment before it, was not produced by either
+resume tried here, so a native run still has not shown it. The addendum used
+about 0.37 million input-side tokens on Codex, 305,000 of them cache reads,
+and about 9,000 output tokens, over three Codex sessions and two further turns
+resuming one of them; its evidence, including the two new TUI readers this
+adds to the earlier count of sessions, is kept under
+`~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/codex-addendum/`.
+`recall on codex` has still not been run on the maintainer's own machine; that
+step waits for this addendum's own review.
+
 The native sessions of this milestone used about 7.4 million input-side tokens
 by the clients' own counters, 6.1 million in Claude Code and 1.3 million in
 Codex, against 6 million expected.
