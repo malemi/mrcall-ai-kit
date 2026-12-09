@@ -207,8 +207,9 @@ CLAUDE_POSTTOOLUSE_OPT_IN_ENV = 'MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CH
 # session file's `entrypoint` field reads `"sdk-cli"`, and the captured `stdout.log` holds the
 # hand-off block, never the fixture's first-turn ack). `recall status`'s own distinction is the
 # session record's own front end (`store.session_front_end`, `importer.session_meta`'s third
-# element): Claude Code writes the literal `'interactive'` default for its terminal and the
-# client's own `entrypoint` string otherwise, confirmed `'sdk-cli'` for `--print`/`-p`; no
+# element): the client's own `entrypoint` string, `'cli'` for its terminal client and
+# `'sdk-cli'` for `--print`/`-p`, both read from real session files; only an `sdk` value marks a
+# session non-interactive; no
 # Claude Code hook-input field (the `Stop`/`PostToolUse` payload itself) carries that
 # distinction directly, so this reads the session record the hook's own import already
 # refreshed, never the payload. Off by default: a headless run gets no checkpoint request
@@ -229,8 +230,8 @@ def claude_session_is_headless(root, session_id, env=None):
     client's own `entrypoint` field, stored as `sessions.front_end` by the import this hook
     always runs before reaching this gate (`Stop`'s full `import_session`, `PostToolUse`'s own
     `peek_live_occupancy` -- both call `session_meta`). `False` (fail open, the behaviour every
-    session had before this gate existed) when the store holds no row yet or the field is the
-    client's own literal `'interactive'` default."""
+    session had before this gate existed) when the store holds no row yet or the field is
+    anything but an `sdk-` value: the terminal client records `cli`, a `claude -p` run `sdk-cli`."""
     db_path = paths.project_db_path(root, env, ensure=False)
     if not db_path.exists():
         return False
@@ -239,7 +240,7 @@ def claude_session_is_headless(root, session_id, env=None):
         front_end = store.session_front_end(conn, 'claude', session_id)
     finally:
         conn.close()
-    return bool(front_end) and front_end != 'interactive'
+    return isinstance(front_end, str) and front_end.startswith('sdk')
 
 
 def claude_posttooluse_checkpoint_enabled(env=None):

@@ -311,7 +311,7 @@ offers it.
    previous one; after a week of ordinary use on the maintainer's machine the
    list is reported.
 
-The deliverable departs from the letter of the design above in seven places,
+The deliverable departs from the letter of the design above in eight places,
 each decided during the build and stated here with its reason.
 
 - The new arithmetic and request text live in `shared/memory/checkpoint.py`,
@@ -364,6 +364,10 @@ each decided during the build and stated here with its reason.
   configured, is 200,000 tokens (threshold 100,000), derived read-only from
   the automatic Claude Code compactions this machine's own stores hold (63,
   across 12 sessions, as of 2026-12-09; the smallest is 202,575).
+- A non-interactive Claude Code session (`claude -p`, whose session record
+  carries an `sdk` entrypoint) gets no request unless
+  `MRCALL_KIT_SESSION_MEMORY_CLAUDE_HEADLESS_CHECKPOINT=on`: there the
+  hand-off would replace the answer the calling script reads.
 - The off switch reads its own dedicated variable,
   `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT`, never `MRCALL_KIT_SESSION_MEMORY`:
   that other name already belongs to the opt-in model router's own,
@@ -393,12 +397,13 @@ suites pass with both fixes in place.
 Verified, natively, with no real model and no real spend (the same loopback-
 fixture technique `tests/completion_stop_native.py` and `tests/
 auto_av_command_native.py` already use for Codex and Claude Code, extended
-here with a controllable `usage`/token-size field): checks 1, 2, 6 and 7 on
+here with a controllable `usage`/token-size field): check 2 on
 all three clients — a real `claude --print`, `codex exec` and `opencode
 serve` process each cross a lowered threshold, block or inject exactly
-once, and record one valid checkpoint that answers the request, a below-
-threshold run adds no checkpoint and no turn, and the off switch (either
-flag) suppresses it; check 7, the 39-case deterministic suite
+once, and record one valid checkpoint that answers the request; check 1 on
+Claude Code, where a below-threshold run adds no checkpoint and no turn;
+check 6 on OpenCode, where the off switch suppresses the request, and in the
+deterministic suite for the other two; check 7, the 47-case deterministic suite
 (`tests/test_memory_checkpoint.py`), including the re-arming rule, a
 compaction's own baseline reset, and a patched-out `subprocess`/`socket` to
 confirm the decision touches neither; `recall status --audit` read and
@@ -558,7 +563,7 @@ request of a turn. That is six to seven times the 0.15 million assumed above,
 so the rows that count native sessions are low by that factor. They stay as the
 record of what was expected.
 
-M3's zero-spend native checks — nine loopback-fixture scripts across the
+M3's zero-spend native checks — eight loopback-fixture scripts across the
 three clients — spend nothing real.
 
 M3's real spend, read from the real sessions' own `usage` records (input

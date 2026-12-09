@@ -379,8 +379,8 @@ def session_live_occupancy(conn, client, session_id):
 
 def session_front_end(conn, client, session_id):
     """The front end `importer.py` last observed for this session (`session_meta`'s own third
-    element): Claude Code's literal `'interactive'` default or the client's own `entrypoint`
-    string (`'sdk-cli'` for a headless `claude --print`/`claude -p` run, confirmed native --
+    element): the client's own `entrypoint` string (`'cli'` for Claude Code's terminal
+    client, `'sdk-cli'` for a headless `claude --print`/`claude -p` run, confirmed native --
     checkpoint.py's own `claude_session_is_headless` reads this for the headless opt-in gate).
     `None` when the session has no row yet."""
     row = conn.execute('SELECT front_end FROM sessions WHERE client=? AND session_id=?',

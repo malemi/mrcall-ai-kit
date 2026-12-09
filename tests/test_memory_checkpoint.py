@@ -207,7 +207,7 @@ class ClaudeHeadlessOptInTests(unittest.TestCase):
 class ClaudeSessionIsHeadlessTests(unittest.TestCase):
     """`claude_session_is_headless` reads `sessions.front_end`, never the hook payload: the
     client's own `entrypoint` field (`'sdk-cli'` for `claude --print`, confirmed native) marks a
-    session non-interactive; the literal `'interactive'` default, or no row at all, does not."""
+    session non-interactive; the terminal client's `'cli'`, or no row at all, does not."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -221,7 +221,7 @@ class ClaudeSessionIsHeadlessTests(unittest.TestCase):
 
     def test_interactive_front_end_is_not_headless(self):
         conn = store.open_project_db(self.root, self.env)
-        store.upsert_session(conn, 'claude', 'sess-tui', '/tmp/x', 'interactive', 'fixture-model', 1.0, 2.0)
+        store.upsert_session(conn, 'claude', 'sess-tui', '/tmp/x', 'cli', 'fixture-model', 1.0, 2.0)
         conn.commit()
         conn.close()
         self.assertFalse(checkpoint.claude_session_is_headless(self.root, 'sess-tui', env=self.env))
@@ -500,7 +500,7 @@ class ClaudePostToolUseGateIntegrationTests(unittest.TestCase):
         self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store'),
                     'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
         conn = store.open_project_db(self.root, self.env)
-        store.upsert_session(conn, 'claude', 'sess-ptu-gate', '/tmp/x', 'interactive', 'fixture-model', 1.0, 2.0,
+        store.upsert_session(conn, 'claude', 'sess-ptu-gate', '/tmp/x', 'cli', 'fixture-model', 1.0, 2.0,
                              last_context_tokens=5000, last_context_window=200000)
         conn.commit()
         conn.close()
@@ -562,7 +562,7 @@ class ClaudePostToolUseGateIntegrationTests(unittest.TestCase):
 class ClaudeHeadlessGateIntegrationTests(unittest.TestCase):
     """`_emit_checkpoint_request_if_due` itself, end to end: a Stop crossing that would fire for
     an interactive session prints nothing and records nothing for a session whose own record
-    marks it non-interactive (`front_end` other than `'interactive'`), unless the headless
+    marks it non-interactive (an `sdk` front end), unless the headless
     opt-in is set; an interactive session is unaffected either way."""
 
     def setUp(self):
@@ -575,7 +575,7 @@ class ClaudeHeadlessGateIntegrationTests(unittest.TestCase):
         conn = store.open_project_db(self.root, self.env)
         store.upsert_session(conn, 'claude', 'sess-headless-gate', '/tmp/x', 'sdk-cli', 'fixture-model',
                              1.0, 2.0, last_context_tokens=5000, last_context_window=200000)
-        store.upsert_session(conn, 'claude', 'sess-tui-gate', '/tmp/x', 'interactive', 'fixture-model',
+        store.upsert_session(conn, 'claude', 'sess-tui-gate', '/tmp/x', 'cli', 'fixture-model',
                              1.0, 2.0, last_context_tokens=5000, last_context_window=200000)
         conn.commit()
         conn.close()
