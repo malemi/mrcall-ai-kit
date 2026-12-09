@@ -28,6 +28,27 @@ Release, after an optional first line naming the commit.
   codex_reader.py` already uses, so a worker first looked for after its
   rollout was compressed is still found and still contributes its usage to the
   task's spend.
+- OpenCode scope guard and verification-warnings now load on OpenCode 2.0.32:
+  both plugins export the default `{id, setup}` definition the engine
+  requires, instead of the named export it refused
+  ([known issue](docs/known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)).
+  A native probe found that OpenCode 2 gives a `setup` plugin a point before a
+  file mutation through `ctx.tool.hook("execute.before", handler)`, and that
+  throwing from it blocks the mutation; the ported scope guard uses it, and
+  the same probe found the real `write`/`edit` tools name their target `path`,
+  not `filePath` as the bridge previously assumed. `status` for both features
+  now says plainly that it reports what the kit registered, not what the
+  client loaded, since no check outside the client can tell the two apart.
+  `tests/opencode_plugins_native.py` is a new native trial that loads all
+  three standalone OpenCode plugins in the installed client and fails on a
+  `failed to load plugin` log line, and drives a real denied write through the
+  ported scope guard. Verification-warnings loads too but still delivers no
+  visible notification there: the OpenCode 1 toast channel it used
+  (`client.tui.showToast`) does not exist in the API a `setup` plugin gets.
+  The migrate-from-cc skill and `/migrate-check` now check the installed
+  OpenCode version before reporting Claude Code hooks as handled: on OpenCode
+  2, the third-party `opencode-claude-hooks` plugin is refused the same way
+  and hooks are reported as not portable instead.
 
 ## v9.8.0 — 2026-12-08
 

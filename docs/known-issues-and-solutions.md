@@ -132,31 +132,61 @@ is not checked; see [`harness-backlog.md`](harness-backlog.md).
 ## OpenCode 2 refuses a plugin that has no default definition
 
 **Symptom** (verified 2026-12-08, opencode 2.0.32): the kit's scope guard and
-its verification-warnings plugin never run. The client starts and answers as
-usual. Only its log says why, each time it loads the plugin: `failed to load
+its verification-warnings plugin never ran. The client started and answered as
+usual. Only its log said why, each time it loaded the plugin: `failed to load
 plugin`, with the cause `Plugin must export a default definition with an id and
-an effect or setup function`. `scope-guard status` still prints `enabled` and
-`verification-warnings status` still prints `registered`: each reads the link
+an effect or setup function`. `scope-guard status` still printed `enabled` and
+`verification-warnings status` still printed `registered`: each read the link
 it placed, not what the client loaded.
 
 **Root cause**: OpenCode 2 loads a plugin only when the file's default export
 is an object with an `id` and an `effect` or `setup` function.
-`opencode/plugins/scope-guard.ts` and
-`opencode/plugins/verification-warnings.ts` export a named function instead.
-`opencode/plugins/memory.ts` exports the default definition and loads.
+`opencode/plugins/scope-guard.ts` and `opencode/plugins/verification-warnings.ts`
+exported a named function instead. `opencode/plugins/memory.ts` already
+exported the default definition and already loaded.
 
 **Verification**: one `opencode run --standalone --print-logs` in a temporary
 home whose only provider was a local stand-in endpoint; no model ran. Its
 plugin directory held copies of the two files and the memory plugin, linked as
-the installer links it. The log carries the refusal for the two and none for
+the installer links it. The log carried the refusal for the two and none for
 the memory plugin. The third-party `opencode-claude-hooks` 0.1.0, named in that
 home's configuration, was refused the same way. The maintainer's own client log
-holds the same refusals of the scope guard and of `opencode-claude-hooks` from
+held the same refusals of the scope guard and of `opencode-claude-hooks` from
 2026-10-23, on the same version.
 
-**Not covered**: neither kit plugin is ported, and the migration skill and
-`/migrate-check` still treat `opencode-claude-hooks` as what carries Claude
-Code hooks into OpenCode; see [`harness-backlog.md`](harness-backlog.md).
+**Fix** (2026-12-09): both files now export the default `{id, setup}` shape and
+load (`tests/opencode_plugins_native.py`, a native trial in an isolated home: no
+`failed to load plugin` line for either, and the engine's own log carries a
+`loading plugin` line for each). A further native probe, built to answer
+whether OpenCode 2 gives a plugin a point before a file mutation at all
+(the open question this entry used to leave in `harness-backlog.md`), found
+that it does: a `setup`-based plugin's `ctx.tool.hook("execute.before",
+handler)` runs before the engine's own tool execution, and throwing from the
+handler blocks the mutation — confirmed by driving a real `write` tool call
+through the engine and observing the target file stay absent. The ported
+scope guard uses that point; `tests/opencode_plugins_native.py` also drives a
+real denied write against a scoped document and a real allowed write against
+an unscoped one through the installed 2.0.32 binary. The same probe found that
+the real `write` and `edit` tools name the target file's argument `path`, not
+`filePath` as the ported bridge previously assumed for both (the engine's own
+validation error for a call missing it: `Invalid arguments for tool "write":
+- path: Missing key`); the port corrects this.
+
+**Not covered**: `ctx.tui` — the channel the OpenCode 1 version of
+verification-warnings.ts used to show a toast — does not exist in this API
+(absent from the context object the engine builds for a `setup` plugin, and
+neither `showToast` nor `toast` appears anywhere in the installed 2.0.32
+binary), so after the port the plugin loads and evaluates the same advisory on
+every tool call but still delivers no visible notification on OpenCode 2; see
+[`verification-warnings.md`](verification-warnings.md). Whether either ported
+plugin loads or runs correctly on OpenCode 1 is unverified: a native probe
+against the installed 1.17.18 binary did not reach plugin loading before
+`opencode run` hung, for a cause unrelated to either file. The third-party
+`opencode-claude-hooks` is still refused the same way on OpenCode 2 and this
+kit does not patch a third-party package; the migration skill and
+`/migrate-check` now say so instead of claiming it handles Claude Code hooks
+there (`opencode/skills/migrate-from-cc/SKILL.md`,
+`opencode/commands/migrate-check.md`).
 
 ## The OpenCode 2 background service cannot start while a leftover one holds its port
 

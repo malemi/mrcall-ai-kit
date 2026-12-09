@@ -47,22 +47,6 @@ The measured client/configuration limits are in
 requires an independently supported runtime interception point with an actual
 denial and compliant retry; no such control is claimed by v9.
 
-## OPEN — two of the kit's OpenCode plugins do not load in OpenCode 2
-
-**Logged**: 2026-12-08. OpenCode 2.0.32 refuses `opencode/plugins/scope-guard.ts`
-and `opencode/plugins/verification-warnings.ts`, and each feature's `status`
-still reports it on
-([known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)).
-The suite calls the verification-warnings plugin's function directly and checks
-where the scope guard's file is installed; no test loads either in the client.
-Closing it: establish whether OpenCode 2 gives a plugin a point before a file
-mutation, which the scope guard needs and no probe has shown; port both plugins
-to the default definition; make each `status` tell a registered plugin from a
-loaded one; load every kit plugin in the installed client in a native trial, as
-`tests/memory_opencode_native.py` does for the memory plugin; and decide what
-the migration skill does with Claude Code hooks while `opencode-claude-hooks`
-is refused too.
-
 ## Oversized docs — reviewed
 
 One line per document the gate's oversized advisory has named, with the verdict
