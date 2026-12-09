@@ -1,6 +1,6 @@
 ---
-doc_baseline_commit: 69604d1e6568f080e496f9276b460242195f8005
-doc_baseline_date: 2026-12-08
+doc_baseline_commit: 22099bdf2a52658e4905507406e000d2a7457dd6
+doc_baseline_date: 2026-12-09
 ---
 
 # Active Context
@@ -12,8 +12,8 @@ Scope: Volatile snapshot of current verified state, unresolved work, and immedia
 ## State now
 
 The session record and the `recall` command ([contract](memory.md)) are active on the
-maintainer's machine for Claude Code and OpenCode (`recall status` shows the store, the
-registrations and the hook log); Codex is installed, not activated. The
+maintainer's machine for Claude Code, Codex and OpenCode (`recall status` shows the store, the
+registrations and the hook log); Codex runs the kit's hooks once the operator trusts them in the client. The
 [memory plan](execution-plans/2026-12-06-session-recall.md) has completed M1 and M2 (inputs
 frozen, baseline sealed: `python3 -m unittest tests.test_session_recall_native_v2`), not M3
 to M7. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
@@ -68,8 +68,8 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
-- The kit's Codex memory hooks were last observed natively before their command was corrected. M2's
-  checks 1, 2 and 7 on Codex wait for the account's allowance (reset 2026-12-11) and an addendum review before `recall on codex`.
+- On Codex the kit's memory hooks are observed from the terminal client only, and the after-compaction
+  delivery is observed on 0.174.0, not on the installed 0.175.0. A resumed session split over several rollout files is unobserved.
 - The OpenCode memory plugin is verified with a real model in isolated homes only. In the maintainer's own
   installation it has imported one headless session, whose model call failed on an expired provider key.
 - The memory measurement has no second arm, grader view or report; its answers are ungraded.
@@ -97,8 +97,8 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
   depends on coexistence settings; do not infer support from the version alone.
 - OpenCode's measured explicit-directory paths do not establish substantial
   development, interactive behavior, or its `orchestrator` role.
-- Scope-guard capabilities beyond the documented real-client paths are unverified. OpenCode 2.0.32
-  refuses the scope-guard and verification-warnings plugins while their `status` reports them on.
+- Scope-guard capabilities beyond the documented real-client paths are unverified. On the installed
+  OpenCode 2.5.0 the verification-warnings plugin loads and shows no notification; both ported plugins are unverified on OpenCode 1.
 - A routed session can skip its instructed session-memory file. A model can
   also misuse an installed model-invocable `nr`; both boundaries still rely on
   instructions rather than deterministic interception.
@@ -108,7 +108,7 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Next
 
-- Memory plan: M2's Codex addendum, then M3 (the checkpoint) onward in the plan's order.
+- Memory plan: M3 (the checkpoint) onward in the plan's order.
 - The [supervisor token plan](execution-plans/2026-10-27-supervisor-token-reminder.md)
   keeps its reminder in every kit message to an entrusted session, the question
   for the operator excepted; its native behavioral verification remains pending.
