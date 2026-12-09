@@ -1838,6 +1838,58 @@ and the real importer, covers each of the six findings directly (`shared/scripts
 test_doc_check.py`, `tests/test_memory_core.py`). `python3 -m pytest tests -q` passes in full
 with every repair above in place: 671 passed, 28 skipped, 0 failed.
 
+### Startup health advisory, milestone review 2: two more blocking findings, repaired
+
+A second fresh review returned REVISE, confirming all six round-1 findings fixed and naming two
+new ones, plus an unreproduced observation (its own report kept beside this plan's evidence
+directory). Repaired by `execute`:
+
+1. The legacy fallback for an installation with no per-client activation record read "this
+   project's store holds a session from this client" as evidence of activation; every import
+   fills the store from every client's own session files regardless of whether that client's
+   hooks were ever registered (the default `recall on` deliberately leaves Codex out), so an
+   operator who used Codex without ever running `recall on codex` got warned on every startup
+   that the kit was activated. Per the coordinator's own decision, the health check stays
+   strictly read-only: a client with no entry in the record is now never reported, on any
+   evidence. `register.py` gained `seed_activated_clients`, called only from a path that already
+   writes -- a hook entry, `recall on`/`recall off` (before it processes its own targets, so
+   every OTHER client gets a decided entry too), and `recall import` -- filling in, once, any
+   client still missing an entry from that client's own CURRENT registration, never the store.
+2. `unparsable-line` still only caught a file with ZERO stored messages, missing a file that
+   gave ONE message before its own format changed mid-stream and lost everything after
+   (reproduced: 1 message, 607 findings, silence). The rule is now "strictly more bad lines than
+   messages produced", not "zero messages" -- zero already satisfies "more than", so the
+   original case stays caught; a first attempt at "at least as many" instead of "strictly more"
+   produced a new real false positive (three of the maintainer's own 13 flagged files are tiny
+   sessions where the count ties, 1-for-1 twice and 3-for-3 once), found and corrected before
+   reporting real silence. OpenCode's own reader, which emitted no finding at all, now also
+   reports one: a user message whose own `text` field is missing (a moved or renamed field)
+   stores empty and is counted unconditionally. The code comment and `docs/memory.md` are
+   corrected to state these exact rules and their own remaining limits (OpenCode fields beyond a
+   user message's own text, and any Claude Code/Codex field change inside an otherwise-parseable
+   record, both stay silent), with no claim that store contents show prior activity and no
+   history wording about the per-client record.
+
+Also checked, unreproduced by the review: the findings check now opens OTHER projects' own
+stores to resolve a flagged file's message count, through `store.open_project_db`, which
+auto-migrates a real version-2 layout (a write) and raises `LayoutMismatch` for an older one --
+neither belongs in a read-only lookup a startup check of ONE project performs on a DIFFERENT
+one. Reproduced with a real version-2 store (the same fixture `LayoutMigrationV2ToV3Tests`
+uses) standing in for the other project, confirmed it raised; fixed with
+`_open_other_project_readonly`, a plain SQLite `mode=ro` connection that cannot write under any
+circumstance and simply declines a layout it does not already match, never migrating or
+raising. The other project's own `user_version` is asserted unchanged before and after.
+
+Real evidence, read-only, re-verified after every repair: `memory.slices.startup_health` against
+both of the maintainer's own real projects answers `[]`, now in under 10ms each (the lighter,
+non-migrating connection costs less than the heavier one it replaced). Timing the full `recall
+slice startup --json` call, five runs against the real `mrcall-ai-kit` store: 0.80-0.89s,
+unchanged from before this round's repairs. New real-CLI tests cover both findings and the
+cross-project fix directly, including through a real hook entry, real `recall import`, and a
+real Codex rollout import with Codex never activated (`shared/scripts/tests/test_doc_check.py`,
+`tests/test_memory_core.py`). `python3 -m pytest tests -q` passes in full with every repair
+above in place: 684 passed, 28 skipped, 0 failed.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

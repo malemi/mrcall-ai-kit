@@ -560,6 +560,14 @@ def _store_creation_allowed(root, mpaths):
 
 
 def cmd_import(args, importer, mpaths, mstore):
+    # Milestone review 2 (2026-12-09), finding 1: `recall import` is one of the write-capable
+    # paths that seeds the per-client activation record for whichever client this installation
+    # has not yet decided (`register.seed_activated_clients`'s own docstring); never lets a
+    # seeding problem stop the import itself.
+    try:
+        register.seed_activated_clients()
+    except Exception:
+        pass
     root = _resolve_project(args, mpaths)
     if args.client:
         # `recall import --client CLIENT --session ID [--budget SECONDS]` (design contract
@@ -750,6 +758,16 @@ def _do_hook(client, event, payload, importer, mpaths, slices):
         except Exception as exc:
             _hook_log(mpaths, client, event, exc)
         return
+    # Milestone review 2 (2026-12-09), finding 1: a hook entry (every event below this point
+    # already pays for a full session import) is one of the write-capable paths that seeds the
+    # per-client activation record for whichever client this installation has not yet decided
+    # (`register.seed_activated_clients`'s own docstring). Kept out of the cheaper `PostToolUse`
+    # branch above, which `B5` measured deliberately minimal; never lets a seeding problem stop
+    # the hook itself.
+    try:
+        register.seed_activated_clients()
+    except Exception as exc:
+        _hook_log(mpaths, client, event, exc)
     try:
         # Imports this hook's own session only (design contract 5a; gap G): a whole-catalog scan,
         # even budgeted, measured over one second end to end on this machine's real stores.

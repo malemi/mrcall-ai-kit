@@ -334,14 +334,17 @@ def activated_clients_path() -> Path:
 
 
 def read_activated_clients() -> dict[str, bool]:
-    """Milestone review 1 (2026-12-09), findings 2/3: `recall on CLIENT`/`recall off CLIENT`
-    record THAT client here, so a later reader can tell "the kit's activation says this client
-    is on" from "the kit's activation says this client is off" without guessing from the
-    client's own current registration (which is exactly the fact in question). Keys are only
-    ever added by `record_activated_clients`/`clear_activated_clients` below; a client this file
-    has no entry for predates the record, or has never been named by an explicit `recall on`/
-    `recall off` since -- the caller's own legacy fallback applies to exactly that client, never
-    to one this file already answers for."""
+    """`recall on CLIENT`/`recall off CLIENT` record THAT client here, and
+    `seed_activated_clients` below fills in any client still absent the first time a
+    write-capable path runs, so a reader can tell "on" from "off" from "not decided yet" for
+    each client without ever reading a client's own current registration or this project's
+    store as evidence of its activation (milestone review 2, 2026-12-09, finding 1: every
+    import fills a project's store from every client's own session files regardless of whether
+    that client's hooks were ever registered, so a store holding a session is not evidence a
+    hook was ever on). A client absent here has not yet been reached by a hook entry, `recall
+    on`/`recall off`, or `recall import` since this record began existing on this machine; the
+    startup health check (`slices._registration_losses`) reports nothing at all for it until
+    one of those runs."""
     try:
         value = read_json(activated_clients_path())
     except RuntimeError:
@@ -369,6 +372,33 @@ def record_activated_clients(clients: list[str], dry_run: bool) -> None:
 
 def clear_activated_clients(clients: list[str], dry_run: bool) -> None:
     _write_activated_clients(clients, False, dry_run)
+
+
+def seed_activated_clients(dry_run: bool = False) -> None:
+    """Milestone review 2 (2026-12-09), finding 1's own repair: fills in, for each client ABSENT
+    from the per-client record, that one client's CURRENT registration (fully registered ->
+    `True`, otherwise -> `False`) -- never a project's store, which is not evidence of
+    activation at all. A client already present keeps its own recorded value untouched; this
+    never overwrites an explicit `recall on`/`recall off` or a previous seed.
+
+    Called only from a path that already writes -- a hook entry (`session_recall.py::_do_hook`),
+    `recall on`/`recall off` (`main`, below, before it processes its own targets, so a client
+    this call does not name gets seeded from its own current state too), and `recall import`
+    (`session_recall.py::cmd_import`) -- never from the read-only startup health check itself."""
+    missing = [name for name in CLIENTS if name not in read_activated_clients()]
+    if not missing:
+        return
+    path = activated_clients_path()
+    value = read_json(path) if path.exists() else {}
+    changed = False
+    for name in missing:
+        if name in value:
+            continue
+        seed = opencode_enabled() if name == "opencode" else registered_events(name) == set(events(name))
+        value[name] = seed
+        changed = True
+    if changed:
+        atomic_json(path, value, dry_run)
 
 
 def state() -> dict[str, object]:
@@ -428,6 +458,7 @@ def main(argv: list[str]) -> int:
     held = [name for name in NAMED_ONLY if enable and not args.clients]
     targets = args.clients or [name for name in CLIENTS if name not in held]
     try:
+        seed_activated_clients(args.dry_run)
         for runtime in targets:
             if enable and not installed(runtime):
                 raise RuntimeError(f"memory for {runtime} is not installed")

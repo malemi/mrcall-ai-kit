@@ -1766,6 +1766,121 @@ class DocCheckMemoryStartupTests(DocCheckTests):
         self.assertIn("memory", facts["advisories"])
         self.assertIn("could not be fully read", facts["advisories"]["memory"][0])
 
+    def _activated_clients_path(self) -> Path:
+        return self.kit_home / "memory-activated-clients.json"
+
+    def test_a_hook_entry_seeds_the_activation_record_through_the_real_cli(self) -> None:
+        """Milestone review 2 (2026-12-09), finding 1's own repair: a hook entry is one of the
+        write-capable paths that seeds the per-client record once, through the real `recall
+        hook` entry point."""
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        env = self._real_env(store_root)
+        claude_home = self.kit_home / "claude-home-hook"
+        (claude_home / "projects" / "-fxhook").mkdir(parents=True)
+        session_path = claude_home / "projects" / "-fxhook" / "sess-hook.jsonl"
+        session_path.write_text(json.dumps({
+            "type": "user", "uuid": "u1", "sessionId": "sess-hook", "timestamp": "2026-01-01T00:00:00Z",
+            "cwd": str(self.root), "entrypoint": "cli", "origin": {"kind": "human"}, "promptSource": "typed",
+            "message": {"role": "user", "content": "FXHOOKSEED hello"},
+        }) + "\n", encoding="utf-8")
+        env["CLAUDE_CONFIG_DIR"] = str(claude_home)
+        self.assertFalse(self._activated_clients_path().exists())
+        result = subprocess.run(
+            [sys.executable, str(self.recall), "hook", "Stop", "--client", "claude"],
+            cwd=str(self.root),
+            input=json.dumps({"session_id": "sess-hook", "cwd": str(self.root), "transcript_path": str(session_path)}),
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        recorded = json.loads(self._activated_clients_path().read_text(encoding="utf-8"))
+        self.assertEqual(recorded, {"claude": False, "codex": False, "opencode": False}, recorded)
+
+    def test_recall_import_seeds_the_activation_record_through_the_real_cli(self) -> None:
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        env = self._real_env(store_root)
+        self.assertFalse(self._activated_clients_path().exists())
+        result = subprocess.run(
+            [sys.executable, str(self.recall), "--project", str(self.root), "import"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self._activated_clients_path().exists())
+
+    def test_a_never_activated_codex_with_imported_sessions_stays_silent_through_the_real_cli(self) -> None:
+        """Milestone review 2 (2026-12-09), finding 1, reproduced exactly through the real CLI:
+        Codex sessions get imported (every import reads every client's own files regardless of
+        activation) without Codex's own hooks ever having been registered; the advisory must
+        stay silent, not say "the kit was activated"."""
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        env = self._real_env(store_root)
+        on = subprocess.run([sys.executable, str(self.recall), "on", "claude"],
+                            text=True, capture_output=True, env=env)
+        self.assertEqual(on.returncode, 0, on.stdout + on.stderr)
+        codex_home = Path(env["CODEX_HOME"])
+        session_dir = codex_home / "sessions" / "2026" / "01" / "01"
+        session_dir.mkdir(parents=True)
+        rollout = session_dir / "rollout-2026-01-01T00-00-00-01abc.jsonl"
+        rollout.write_text(json.dumps({
+            "timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
+            "payload": {"id": "01abc", "cwd": str(self.root), "cli_version": "0.175.0"},
+        }) + "\n", encoding="utf-8")
+        imported = subprocess.run([sys.executable, str(self.recall), "--project", str(self.root), "import"],
+                                  text=True, capture_output=True, env=env)
+        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
+        recorded = json.loads(self._activated_clients_path().read_text(encoding="utf-8"))
+        self.assertEqual(recorded.get("codex"), False, recorded)
+        result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        facts = json.loads(result.stdout)
+        self.assertNotIn("memory", facts.get("advisories", {}), facts.get("advisories"))
+
+    def test_a_claude_session_that_changes_format_mid_stream_warns_through_the_real_cli(self) -> None:
+        """Milestone review 2 (2026-12-09), finding 2a, through the real CLI: a session file
+        whose first record is read fine, then switches to pretty-printed JSON for everything
+        after -- the reviewer's own reproduction shape (1 message stored, many later turns
+        lost)."""
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        env = self._real_env(store_root)
+        claude_home = self.kit_home / "claude-home-midchange"
+        (claude_home / "projects" / "-fxmid").mkdir(parents=True)
+        cwd = str(self.root)
+        first = json.dumps({
+            "type": "user", "uuid": "u1", "sessionId": "sess-mid", "timestamp": "2026-01-01T00:00:00Z",
+            "cwd": cwd, "entrypoint": "cli", "origin": {"kind": "human"}, "promptSource": "typed",
+            "message": {"role": "user", "content": "FXMIDSTREAM hello"},
+        })
+        later_records = [
+            {"type": "assistant", "uuid": f"a{i}", "sessionId": "sess-mid", "timestamp": "2026-01-01T00:01:00Z",
+             "message": {"role": "assistant", "model": "claude-fixture", "stop_reason": "end_turn",
+                         "content": [{"type": "text", "text": f"reply {i}"}]}}
+            for i in range(5)
+        ]
+        text = first + "\n" + "\n".join(json.dumps(record, indent=2) for record in later_records) + "\n"
+        (claude_home / "projects" / "-fxmid" / "sess-mid.jsonl").write_text(text, encoding="utf-8")
+        env["CLAUDE_CONFIG_DIR"] = str(claude_home)
+        imported = subprocess.run([sys.executable, str(self.recall), "--project", str(self.root), "import"],
+                                  text=True, capture_output=True, env=env)
+        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
+        result = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        facts = json.loads(result.stdout)
+        self.assertIn("memory", facts["advisories"])
+        self.assertIn("could not be fully read", facts["advisories"]["memory"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -196,26 +196,40 @@ installed.
 The same `recall slice startup` call also carries a **health** check (`memory.slices.
 startup_health`), independent of whether this repository has a store of its own:
 
-- A recent `hook.log` failure (any line inside the last 24 hours; only a missing log counts as
-  none, a log nobody can read becomes its own warning rather than a false "no failures").
-- A client the kit's own activation recorded as on (`recall on CLIENT`/`recall off CLIENT`, each
-  writing or clearing that one client's own entry from here on) whose current registration no
-  longer fully matches — total or partial, Claude/Codex/OpenCode alike. An installation
-  activated before this per-client record existed falls back, for exactly the client it has no
-  entry for, to "currently fully registered, or this project's own store already shows real
-  prior activity from it" — the legacy read closes for good the moment that client is next named
-  by `recall on`/`recall off`.
-- A session file the readers got NOTHING at all out of: a whole file `recall status` already
-  lists as a finding (minus its own benign `vanished before read` detail, a client's own
-  retention deleting a file between its discovery and its read), an unfamiliar record type, or
-  every one of its lines unparsable — never a single malformed line among others the readers
-  still read fine, which real evidence ties to a one-off write race or a long-closed file, not to
-  ongoing loss.
+- A recent `hook.log` failure (any line inside the last 24 hours; a missing log counts as none,
+  a log nobody can read becomes its own warning instead of a false "no failures").
+- A client whose own entry in the kit's per-client activation record (`recall on CLIENT`/`recall
+  off CLIENT` write it; `recall on`/`recall off` with no client name write or clear every client
+  a bare `recall on` would otherwise touch) says `true` while its current registration is not
+  fully present — total or partial, Claude/Codex/OpenCode alike. A client with NO entry yet is
+  never reported, however this project's own store looks: a project's store is filled from every
+  client's own session files on every import regardless of whether that client's hooks were
+  ever registered, so it is never read as evidence of activation. The first write-capable path
+  to run after installing this check — a hook entry, `recall on`/`recall off`, or `recall
+  import` — fills in, once, any client still missing an entry, from that client's own CURRENT
+  registration (`recall on`/`off` fill in every OTHER client too, not only the one named).
+  Before that first run, this condition reports nothing for any client it has not yet decided.
+- A session file the readers lost most or all of: an unfamiliar record type or a whole file
+  `recall status` already lists as a finding (minus its own benign `vanished before read`
+  detail, a client's own retention deleting a file between its discovery and its read) count
+  unconditionally; a file with some unparsable lines counts only when that count is STRICTLY
+  MORE than the messages it did yield (zero included) — a single malformed line among many good
+  ones stays the accepted case, real evidence ties it to a one-off write race or a long-closed
+  file, never ongoing loss. OpenCode's own reader emits no finding at all except one: a user
+  message whose own `text` field is missing (a schema change moving or renaming it) is stored
+  empty, and this OpenCode finding is counted unconditionally too. A change to any OTHER
+  OpenCode field (an assistant's own token or model field, a compaction record) stays invisible
+  to this condition; it either keeps working or makes the whole `recall slice startup` call
+  fail outright, which the existing, separate "`recall slice startup` failed" advisory already
+  reports. The same narrowness applies to Claude Code and Codex: a
+  change to an existing field inside an otherwise still-parseable record is silent too, on both
+  clients, since neither reader validates a record's own shape beyond parsing it as JSON.
 
 Each condition becomes one plain sentence naming `recall status` as the next step, moved into
 `doc-check.py`'s own `advisories.memory` list — never left inside the `memory` member — and
-silent, adding nothing at all, when none applies. An error
-computing health becomes one more such sentence rather than a raised exception. `doc-start`
+silent, adding nothing at all, when none applies. An error computing one condition becomes one
+more such sentence, never a raised exception, and never discards a warning a different
+condition already found. `doc-start`
 reproduces this advisory unchanged, the same as every other one.
 
 **After a compaction.** The session is given its own operator messages back, verbatim, with its
@@ -694,3 +708,14 @@ installed binary is.
   Codex keeps no readable record of that trust (the same limit `recall status`'s own `todo` line
   already names), so a Codex hook or plugin registration going missing is the one condition the
   health check can still see there -- an untrusted-but-registered Codex hook reads as healthy.
+- The per-client activation record (`memory-activated-clients.json` in the kit home) answers
+  nothing for a client it has no entry for -- not a false warning, but not a detected loss
+  either -- until a hook entry, `recall on`/`recall off`, or `recall import` next runs and fills
+  it in from that client's own current registration. On any installation this check is new to,
+  that first run has not happened yet for a client that session has not touched; in ordinary
+  use it happens within the first hook call or read.
+- A session-file finding beyond `unparsable-line`, `unfamiliar-record-type`, `unreadable`, and
+  OpenCode's own missing-`text` case is invisible to this check entirely: a Claude Code or Codex
+  record that still parses as JSON but has a field renamed or moved inside it, and any OpenCode
+  record change other than a user message's own `text` field going missing, are silent. This
+  gap predates this health check; nothing here closes it.

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'shared'))
 
-from memory import origin, importer, store, match, paths, register, slices, claude_reader, checkpoint  # noqa: E402
+from memory import origin, importer, store, match, paths, register, slices, claude_reader, checkpoint, opencode  # noqa: E402
+from memory.reader import session_file  # noqa: E402
 import session_scan  # noqa: E402
 
 CLI = ROOT / 'shared/scripts/session_recall.py'
@@ -1228,6 +1230,137 @@ class ActivatedClientsRecordTests(unittest.TestCase):
         register.record_activated_clients(['codex'], dry_run=False)
         mtime_second = register.activated_clients_path().stat().st_mtime_ns
         self.assertEqual(mtime_first, mtime_second, 'recording an already-True client must not rewrite the file')
+
+
+class SeedActivatedClientsTests(unittest.TestCase):
+    """Milestone review 2 (2026-12-09), finding 1's own repair: `register.seed_activated_clients`
+    fills in, for each client ABSENT from the per-client record, that client's own CURRENT
+    registration -- never a project's store, which is not evidence of activation."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.kit_home = self.base / 'kit'
+        self.kit_home.mkdir()
+        self.fake_home = self.base / 'fake-home'
+        self.fake_home.mkdir()
+        self.fake_codex_home = self.base / 'fake-codex-home'
+        self.fake_codex_home.mkdir()
+        self._previous_env = {name: os.environ.get(name) for name in ('HOME', 'MRCALL_KIT_HOME', 'CODEX_HOME')}
+        os.environ['HOME'] = str(self.fake_home)
+        os.environ['MRCALL_KIT_HOME'] = str(self.kit_home)
+        os.environ['CODEX_HOME'] = str(self.fake_codex_home)
+        self.addCleanup(self._restore_env)
+
+    def _restore_env(self):
+        for name, value in self._previous_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def test_an_unregistered_client_seeds_false(self):
+        (self.kit_home / 'recall').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        register.seed_activated_clients()
+        self.assertEqual(register.read_activated_clients(), {'claude': False, 'codex': False, 'opencode': False})
+
+    def test_a_currently_registered_client_seeds_true(self):
+        (self.kit_home / 'recall').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        self.assertEqual(register.main(['on', 'claude']), 0)
+        register.clear_activated_clients(['claude'], dry_run=False)
+        # `clear_activated_clients` only ever writes `False` explicitly (round 1's own design:
+        # an explicit off is recorded, never erased) -- remove the whole record to reach the
+        # genuinely-absent state seeding is meant to fill, with claude's own hooks still real.
+        register.activated_clients_path().unlink()
+        register.seed_activated_clients()
+        self.assertEqual(register.read_activated_clients().get('claude'), True)
+
+    def test_an_already_present_entry_is_never_overwritten_by_a_seed(self):
+        register.clear_activated_clients(['opencode'], dry_run=False)  # explicit False, opencode present
+        register.seed_activated_clients()
+        self.assertEqual(register.read_activated_clients().get('opencode'), False)
+
+    def test_dry_run_seeds_nothing(self):
+        register.seed_activated_clients(dry_run=True)
+        self.assertFalse(register.activated_clients_path().exists())
+
+    def test_recall_on_one_client_seeds_the_others_too(self):
+        """`main()` calls `seed_activated_clients` before processing its own targets, so a bare
+        `recall on claude` leaves codex and opencode with a real, decided entry too -- never
+        absent -- from their own current (both unregistered) state."""
+        (self.kit_home / 'recall').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        self.assertEqual(register.main(['on', 'claude']), 0)
+        recorded = register.read_activated_clients()
+        self.assertEqual(recorded, {'claude': True, 'codex': False, 'opencode': False})
+
+
+_OPENCODE_SCHEMA = """
+CREATE TABLE session_v2(
+    id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT, title TEXT,
+    version TEXT, agent TEXT, model TEXT, time_created INTEGER, time_updated INTEGER,
+    time_viewed INTEGER);
+CREATE TABLE session_message(
+    id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+"""
+
+
+class OpenCodeEmptyMessageFindingTests(unittest.TestCase):
+    """Milestone review 2 (2026-12-09), finding 2b: OpenCode's own reader stored an empty
+    message with no finding at all when a user record's own `text` field moved; `read_session`
+    now reports an `empty-message` finding for exactly that shape."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / 'opencode.db'
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.row_factory = sqlite3.Row
+        self.addCleanup(self.conn.close)
+        self.conn.executescript(_OPENCODE_SCHEMA)
+        self.conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                          ('ses_moved', 'proj', None, '/fixture/project', 'title', '2.5.0', 'build',
+                           json.dumps({'id': 'fixture-model', 'providerID': 'fixture'}), 1000, 2000, 5000))
+
+    def _insert(self, seq, mtype, at, data):
+        self.conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                          (f'msg_{seq}', 'ses_moved', mtype, seq, at, json.dumps(data)))
+        self.conn.commit()
+
+    def test_a_moved_text_field_is_reported_as_a_finding(self):
+        # The real shape a field rename/relocation takes: no 'text' key at all, where the
+        # reader has always expected one directly on the record.
+        self._insert(0, 'user', 1000, {'content': 'FIXTURE-MOVED-FIELD, not text'})
+        entry = session_file(str(self.db_path), 'opencode', 'ses_moved', working_dir='/fixture/project')
+        result = opencode.read_session(entry, None, handle=self.conn)
+        self.assertEqual(len(result.messages), 1)
+        self.assertEqual(result.messages[0].text, '')
+        self.assertEqual(len(result.findings), 1, result.findings)
+        self.assertEqual(result.findings[0].kind, 'empty-message')
+
+    def test_a_genuinely_typed_message_reports_no_finding(self):
+        self._insert(0, 'user', 1000, {'text': 'FIXTURE-REAL-TEXT, read correctly'})
+        entry = session_file(str(self.db_path), 'opencode', 'ses_moved', working_dir='/fixture/project')
+        result = opencode.read_session(entry, None, handle=self.conn)
+        self.assertEqual(len(result.messages), 1)
+        self.assertEqual(result.messages[0].text, 'FIXTURE-REAL-TEXT, read correctly')
+        self.assertEqual(result.findings, [])
+
+    def test_the_health_check_counts_an_empty_message_finding_unconditionally(self):
+        base = Path(self.tmp.name) / 'repo-and-store'
+        repo = base / 'repo'
+        repo.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        env = dict(os.environ, MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        catalog = store.open_catalog_db(env)
+        try:
+            store.record_finding(catalog, 'opencode', str(self.db_path), 'empty-message',
+                                 'session ses_moved message msg_0', time.time())
+            catalog.commit()
+        finally:
+            catalog.close()
+        self.assertEqual(slices._recent_lost_findings(env), 1)
 
 
 class RegisterCodexHomeTests(unittest.TestCase):
@@ -3258,17 +3391,62 @@ class StartupHealthTests(unittest.TestCase):
         finally:
             catalog.close()
 
-    def test_an_unparsable_line_in_a_file_that_still_produced_messages_never_counts(self):
-        """Milestone review 1 (2026-12-09), finding 1: the real, accepted case -- a session file
-        the readers mostly read fine (so `working_dir` resolved and the scan reached
-        `'complete'`), with one bad line among many good ones."""
+    def test_a_few_unparsable_lines_outnumbered_by_many_messages_never_counts(self):
+        """Milestone review 1 (2026-12-09), finding 1, and milestone review 2's own re-run of
+        it: the real, accepted case -- a session file the readers mostly read fine (so
+        `working_dir` resolved and the scan reached `'complete'`), with a FEW bad lines heavily
+        outnumbered by many good messages (the real 24 findings behind this rule: at most 5 in
+        one file, each in a file with far more real messages than that)."""
         path = str(self.base / 'fx-mostly-fine.jsonl')
         self._seed_finding('unparsable-line', 'line 3', age_seconds=60, path=path)
         self._seed_file_state('claude', path, str(self.repo), 'sess-fine', working_dir=str(self.repo))
         conn = store.open_project_db(self.repo, self.env)
         try:
-            store.insert_message(conn, 'claude', 'sess-fine', 'm1', None, 1.0, 'FXFINE hello',
-                                 'operator', 'typed-prompt', 'op-fxfine000', 'open')
+            for index in range(10):
+                store.insert_message(conn, 'claude', 'sess-fine', f'm{index}', None, float(index),
+                                     f'FXFINE message {index}', 'operator', 'typed-prompt',
+                                     f'op-fxfine{index:03d}', 'open')
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+
+    def test_unparsable_lines_strictly_more_than_its_own_messages_counts(self):
+        """Milestone review 2 (2026-12-09), finding 2a: a zero-message rule alone cannot see a
+        file that gave SOME messages before its own format changed mid-stream and lost
+        everything after -- the reviewer's own reproduction: 1 message stored, 607
+        `unparsable-line` findings, silence. Reproduced here at a smaller scale: 1 message, 5
+        bad lines -- strictly more, the rule's own threshold (not "at least as many": three of
+        the real machine's own flagged files tie 1-for-1 or 3-for-3, real noise this rule must
+        still leave silent, below)."""
+        path = str(self.base / 'fx-format-changed-mid-stream.jsonl')
+        for line in range(1, 6):
+            self._seed_finding('unparsable-line', f'line {line}', age_seconds=60, path=path)
+        self._seed_file_state('claude', path, str(self.repo), 'sess-mid-change', working_dir=str(self.repo))
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            store.insert_message(conn, 'claude', 'sess-mid-change', 'm1', None, 1.0, 'FXMIDCHANGE hello',
+                                 'operator', 'typed-prompt', 'op-fxmidchange0', 'open')
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(slices._recent_lost_findings(self.env), 1)
+
+    def test_unparsable_lines_exactly_tied_with_its_own_messages_stays_silent(self):
+        """Real evidence on the maintainer's own machine (2026-12-09): three of the 13 flagged
+        files are tiny sessions where the bad-line count exactly TIES the message count (1-for-1
+        twice, 3-for-3 once) -- indistinguishable in scale from the other real files this rule
+        already accepts, not the reviewer's own 607-against-1 shape. A tie must stay silent."""
+        path = str(self.base / 'fx-tied-count.jsonl')
+        for line in range(1, 4):
+            self._seed_finding('unparsable-line', f'line {line}', age_seconds=60, path=path)
+        self._seed_file_state('claude', path, str(self.repo), 'sess-tied', working_dir=str(self.repo))
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            for index in range(3):
+                store.insert_message(conn, 'claude', 'sess-tied', f'm{index}', None, float(index),
+                                     f'FXTIED message {index}', 'operator', 'typed-prompt',
+                                     f'op-fxtied{index:03d}', 'open')
             conn.commit()
         finally:
             conn.close()
@@ -3351,6 +3529,28 @@ class StartupHealthTests(unittest.TestCase):
         self.assertIn('could not be fully read', warnings[0])
         self.assertIn('recall status', warnings[0])
 
+    def test_a_flagged_files_complete_row_in_an_older_layout_project_never_migrates_or_raises(self):
+        """Milestone review 2 (2026-12-09), N3 (unreproduced by the reviewer, checked and fixed
+        here): a startup read of THIS repository must never open, migrate or fail on a
+        DIFFERENT project's own store, just because the catalog's `files` table says it also
+        scanned a flagged file as `'complete'` there. Built with a real version-2 store
+        (`_build_v2_store`, the same fixture `LayoutMigrationV2ToV3Tests` uses) standing in for
+        that other project."""
+        other_root = str(self.base / 'other-project')
+        _build_v2_store(other_root, self.env)
+        other_db_path = paths.project_db_path(other_root, self.env, ensure=False)
+        version_before = sqlite3.connect(str(other_db_path)).execute('PRAGMA user_version').fetchone()[0]
+        self.assertEqual(version_before, 2)
+        path = str(self.base / 'fx-flagged-in-another-project.jsonl')
+        self._seed_finding('unparsable-line', 'line 1', age_seconds=60, path=path)
+        self._seed_file_state('claude', path, other_root, 'sess-other-project',
+                              status='complete', working_dir=other_root)
+        # Must not raise `store.LayoutMismatch`, and must not count this file (nothing confirmed
+        # from a layout this read-only lookup declines rather than migrates).
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+        version_after = sqlite3.connect(str(other_db_path)).execute('PRAGMA user_version').fetchone()[0]
+        self.assertEqual(version_after, 2, "the other project's own store must never be migrated by this check")
+
     # --- registration loss --------------------------------------------------------------------
 
     def test_silent_with_no_activation_at_all(self):
@@ -3422,7 +3622,12 @@ class StartupHealthTests(unittest.TestCase):
         self.mark_installed('opencode')
         self.assertEqual(slices._registration_losses(self.repo, self.env), [])
 
-    def test_opencode_seen_before_then_disabled_warns(self):
+    def test_opencode_with_store_rows_but_no_record_entry_stays_silent(self):
+        """Milestone review 2 (2026-12-09), finding 1's own repair: a client ABSENT from the
+        per-client record is never reported, however this project's own store looks -- a store
+        holding a session is not evidence a hook was ever registered (every import fills it
+        from every client regardless). This is the exact shape the first version of this check
+        got wrong, inverted: no warning here is now the correct answer, not a missed one."""
         self.mark_installed('opencode')
         conn = store.open_project_db(self.repo, self.env)
         try:
@@ -3430,10 +3635,8 @@ class StartupHealthTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        # Legacy fallback (no per-client record for opencode here): `register.state()['opencode']
-        # ['enabled']` is False (no plugin symlink), and this project's own store shows real
-        # prior activity -- `_client_activated`'s own legacy read.
-        self.assertEqual(slices._registration_losses(self.repo, self.env), [('opencode', 'plugin')])
+        self.assertEqual(register.read_activated_clients(), {})
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [])
 
     def test_recall_off_opencode_with_claude_and_codex_still_on_stays_silent_forever(self):
         """Milestone review 1 (2026-12-09), finding 3: deliberately turning OpenCode off, with
@@ -3457,10 +3660,33 @@ class StartupHealthTests(unittest.TestCase):
         self.assertEqual(slices._registration_losses(self.repo, self.env), [],
                          'a second startup afterward must stay silent too, not just the first')
 
-    def test_legacy_install_with_no_per_client_record_still_catches_a_total_loss(self):
-        """An installation activated before this record existed: the legacy fallback
-        (`_client_activated`'s own per-client branch) still catches a REAL total loss, using
-        this project's own store as the one piece of evidence a pre-existing install has."""
+    def test_a_never_activated_codex_with_imported_sessions_stays_silent(self):
+        """Milestone review 2 (2026-12-09), finding 1, reproduced exactly: an operator who uses
+        Codex without ever running `recall on codex` -- its own hooks genuinely never
+        registered -- gets real Codex sessions imported into the store all the same (every
+        import reads every client's own files regardless of activation). Before the repair this
+        warned "the kit was activated" on every startup; it must now stay silent, because
+        Codex has no entry in the per-client record at all."""
+        self.mark_installed('claude', 'codex')
+        self.assertEqual(register.main(['on', 'claude']), 0)
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            store.upsert_session(conn, 'claude', 'sess-legacy-claude', None, None, None, 1.0, 1.0)
+            store.upsert_session(conn, 'codex', 'sess-legacy-codex', None, None, None, 1.0, 1.0)
+            conn.commit()
+        finally:
+            conn.close()
+        # `recall on claude` already seeds every other client too (`register.
+        # seed_activated_clients`, called before `main()` processes its own targets): Codex,
+        # currently unregistered, seeds `False` -- recorded, not absent, and still silent.
+        recorded = register.read_activated_clients()
+        self.assertEqual(recorded.get('codex'), False, recorded)
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [])
+
+    def test_a_pre_seeding_legacy_install_stays_silent_about_an_unrecorded_client(self):
+        """Before ANY write-capable path has run at all (the per-client record file does not
+        exist yet), a client is simply absent -- and, per finding 1's own decision, that must
+        stay silent too, store evidence or not, until something seeds it."""
         self.mark_installed('claude')
         register.write_flag(dry_run=False)  # the OLD, whole-kit flag alone -- no per-client entry
         self.assertEqual(register.read_activated_clients(), {})
@@ -3470,8 +3696,28 @@ class StartupHealthTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        # claude's own hooks were never registered in this fixture at all (never ran `recall on`
-        # through the real entry point here) -- the total-loss shape finding 2 is about.
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [])
+
+    def test_seeding_closes_the_gap_once_a_write_capable_path_runs(self):
+        """The other half of finding 1's decision: the gap above closes the moment a
+        write-capable path runs. Here, seeding (as `recall import`/a hook entry would trigger)
+        seeds Claude `True` (it is genuinely, currently registered) from its CURRENT
+        registration, never the store; a later total loss then correctly warns."""
+        self.mark_installed('claude')
+        self.assertEqual(register.main(['on', 'claude']), 0)
+        register.clear_activated_clients(['claude'], dry_run=False)
+        # Back to "absent" is not possible by design (an explicit off is recorded, not erased);
+        # simulate the pre-seeding state directly by removing the whole record file instead, the
+        # same shape `test_a_pre_seeding_legacy_install_stays_silent_about_an_unrecorded_client`
+        # starts from, but with claude's own hooks genuinely still registered this time.
+        register.activated_clients_path().unlink()
+        self.assertEqual(register.read_activated_clients(), {})
+        register.seed_activated_clients()
+        self.assertEqual(register.read_activated_clients().get('claude'), True)
+        settings_path = register.settings_path('claude')
+        value = json.loads(settings_path.read_text(encoding='utf-8'))
+        value.pop('hooks', None)
+        settings_path.write_text(json.dumps(value), encoding='utf-8')
         self.assertEqual(slices._registration_losses(self.repo, self.env), [('claude', 'hook')])
 
     # --- the whole thing together ---------------------------------------------------------

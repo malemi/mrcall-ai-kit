@@ -522,7 +522,7 @@ def read_session(entry, cursor, env=None, deadline=None, handle=None):
         templates = _command_templates(working_dir, env)
         rows, max_seq = _merged_rows(conn, entry.session_id, v1_seen, v2_seq)
 
-        messages, turns, compactions = [], [], []
+        messages, turns, compactions, findings = [], [], [], []
         current = None
         new_v1_seen = set(v1_seen)
         last_assistant_tokens = None
@@ -538,6 +538,18 @@ def read_session(entry, cursor, env=None, deadline=None, handle=None):
                 current = {'id': mid, 'started_at': at, 'ended_at': at, 'final_answer': None, 'files': [], 'commands': []}
                 if is_new:
                     text = data.get('text') or ''
+                    if not text:
+                        # Milestone review 2 (2026-12-09), finding 2b: a user record whose own
+                        # `text` field has moved (a schema change renaming or relocating it,
+                        # never read here) still becomes a stored message -- empty, with no
+                        # finding at all before this -- because `data.get('text')` falls back to
+                        # `''` for both "the field is genuinely blank" and "the field is gone".
+                        # Recorded as a finding either way: a real, legitimate blank user turn
+                        # (an attachment with no typed text, say) is rare enough on OpenCode that
+                        # reporting it too is the safer reading, and the health check (`slices.
+                        # _recent_lost_findings`) counts this kind unconditionally, the same as
+                        # `unfamiliar-record-type`.
+                        findings.append(finding(entry.path, 'empty-message', f'session {entry.session_id} message {mid}'))
                     marked = 'injected' if _is_command_expansion(text, templates) else None
                     messages.append(Message(mid, mid, at, text, marked, None))
             elif typ == 'assistant':
@@ -580,7 +592,7 @@ def read_session(entry, cursor, env=None, deadline=None, handle=None):
                       # already reads `last_context_tokens` from Codex's own cursor; `None` when
                       # no assistant message with a usable `tokens` field has been seen yet.
                       'last_context_tokens': _token_size(last_assistant_tokens)}
-        return ScanResult(new_cursor, messages, turns, compactions, [])
+        return ScanResult(new_cursor, messages, turns, compactions, findings)
     finally:
         if owns_conn:
             conn.close()
