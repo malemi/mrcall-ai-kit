@@ -145,36 +145,63 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(result.stdout,'')
         self.assertEqual(result.stderr,'')
 
-    def test_plugin_real_callback_toast_dedupe_and_exceptions(self):
+    def test_plugin_real_callback_wiring_dedupe_and_exceptions(self):
+        # OpenCode 2 loads only a plugin whose default export is `{id, effect|setup}`
+        # (docs/known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition);
+        # the named `VerificationWarnings({directory, client}) => hooks` export this test used to
+        # exercise does not exist anymore, and neither does `client.tui.showToast` — absent from
+        # the context object OpenCode 2 builds for a `setup` plugin and absent from the installed
+        # 2.0.32 binary (opencode/plugins/verification-warnings.ts module docstring). This test
+        # now drives the ported `{id, setup}` shape through a stub `ctx` and observes the one
+        # channel that still exists: the real Python backend's own "emitted" dedupe marker.
         self.install()
         f=self.make_task()
         self.bind(f,'opencode')
-        script=self.home/'fixture.mts'
         plugin=self.kit/'verification-warnings/opencode/verification-warnings.ts'
-        script.write_text('''import { VerificationWarnings } from '''+json.dumps(str(plugin))+''';
-import assert from 'node:assert/strict';
-let messages=[];
-let fail=false;
-const hooks=await VerificationWarnings({directory:'''+json.dumps(str(f.root))+''',client:{tui:{showToast:async (request)=>{messages.push(request); if(fail) throw Error('display unavailable')}}}});
-const callback=hooks['tool.execute.before'];
-const output={args:{filePath:'sentinel',content:'unchanged'}};
-const before=JSON.stringify(output);
-await callback({sessionID:'opencode-session'},output);
-assert.equal(messages.length,1);
-assert.equal(messages[0].body.variant,'warning');
-await callback({sessionID:'opencode-session'},output);
-assert.equal(messages.length,1);
-await callback({},output);
-assert.equal(messages.length,1);
-assert.equal(JSON.stringify(output),before);
-console.log('plugin callbacks: warning once; duplicate and absent session silent; args preserved');
+        state_var='MRCALL_VERIFICATION_WARNINGS_STATE'
+        previous_state_env=os.environ.get(state_var)
+        os.environ[state_var]=self.env[state_var]
+        self.addCleanup(lambda: os.environ.pop(state_var,None) if previous_state_env is None
+                         else os.environ.__setitem__(state_var,previous_state_env))
+        backend_module=importlib.util.spec_from_file_location('verification_warnings_delivery_backend', self.backend)
+        backend=importlib.util.module_from_spec(backend_module)
+        backend_module.loader.exec_module(backend)
+        _, emitted=backend.selected('opencode','opencode-session')
+        self.assertFalse(emitted.exists())
+        script=self.home/'fixture.mts'
+        script.write_text('''import assert from 'node:assert/strict';
+const mod = await import('''+json.dumps(str(plugin))+''');
+const Plugin = mod.default;
+assert.equal(Plugin.id, 'mrcall-verification-warnings');
+let hookName, handler;
+let sessionGetCalls = 0;
+let throwOnSessionGet = false;
+const ctx = {
+  tool: { hook: (name, fn) => { hookName = name; handler = fn; } },
+  session: { get: async ({ sessionID }) => {
+    sessionGetCalls++;
+    if (throwOnSessionGet) throw new Error('session.get unavailable');
+    return sessionID === 'opencode-session' ? { location: { directory: '''+json.dumps(str(f.root))+''' } } : null;
+  } },
+};
+await Plugin.setup(ctx);
+assert.equal(hookName, 'execute.before');
+const input = { tool: 'write', input: { path: 'sentinel', content: 'unchanged' } };
+const before = JSON.stringify(input);
+await handler({ ...input, sessionID: undefined });
+assert.equal(sessionGetCalls, 0, 'an absent sessionID never resolves a directory');
+await handler({ ...input, sessionID: 'opencode-session' });
+assert.equal(sessionGetCalls, 1);
+await handler({ ...input, sessionID: 'opencode-session' });
+assert.equal(sessionGetCalls, 2);
+throwOnSessionGet = true;
+await handler({ ...input, sessionID: 'opencode-session' });
+assert.equal(JSON.stringify(input), before);
+console.log('plugin wiring: execute.before registered; absent session skipped; bound session resolved; a thrown session.get is swallowed; input preserved');
 ''')
         self.run_cli(['node','--experimental-strip-types',script])
-        self.run_cli([sys.executable,self.backend,'unbind','--runtime','opencode','--session','opencode-session'])
-        self.bind(f,'opencode')
-        text=script.read_text().replace('let fail=false','let fail=true')
-        script.write_text(text)
-        self.run_cli(['node','--experimental-strip-types',script])
+        self.assertTrue(emitted.exists())
+        self.assertIn('digest',json.loads(emitted.read_text()))
 
 
 if __name__=='__main__':
