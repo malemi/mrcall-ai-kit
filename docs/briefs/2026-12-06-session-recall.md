@@ -223,8 +223,17 @@ client since October, the runner already drives one of the two, and a third
 client would add half of the measurement's cost again. OpenCode is covered by
 the capability acceptances above.
 
+One further item is written after the capabilities exist and stays outside
+that frozen comparison: a long scripted session on Claude Code that crosses a
+compaction, whose closing requests depend on statements made before it. It
+runs without the feature, with the record alone and with the checkpoint. An
+agent not told how the capabilities work writes it and it is frozen before its
+first run. Its result and the tokens each arm used are reported apart, with no
+threshold.
+
 Accepted when paired results, the capture rate before and after, regressions
-and the observed cost of both arms are reported, and each failure is attributed
+and the observed cost of both arms are reported, the long session's result is
+reported beside them, and each failure is attributed
 to missing evidence, missed retrieval or misinterpretation. The measurement
 decides what to repair and which automatic behaviours stay on by default. It
 does not decide whether the record exists.

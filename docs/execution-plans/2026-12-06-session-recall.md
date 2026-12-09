@@ -481,9 +481,73 @@ since activation. A failure attributed to retrieval or presentation is
 repaired and its items rerun; reruns are reported apart from the frozen
 result. The defaults of the automatic behaviours follow the result.
 
+The report carries, for every run of both arms, the input-side and output
+tokens read from the session's own counters, and the cost of each additional
+correct answer. No threshold applies to them.
+
+**The long task.** The questions and tasks of M1 run in short fresh sessions;
+none of them crosses a compaction. One further item does. A fixed script of
+operator messages drives a single Claude Code session on a disposable
+repository: about ten early statements (constraints, decisions, a correction,
+a rejected approach), then real work large enough to cross at least one
+automatic compaction, then closing requests that are done correctly only by
+honouring the early statements. Each closing request has a pass condition
+observable in the result. The script, the repository and the pass conditions
+are written by an agent that is not told how the feature works, and are frozen
+with their digests before the first run. The capabilities already exist when
+this item is written, so it is not part of the frozen M1 key: its result is
+reported apart, with no threshold.
+
+The runner types the script into the interactive terminal client through a
+terminal multiplexer, in an isolated home, one message after the previous
+turn ends. A prompt given to `claude --print` is stored with origin `unknown`,
+and the after-compaction text carries operator messages only, so a headless
+run would test nothing of the record's delivery
+([limits](../memory.md#limits)). Every session of every arm runs the same
+model with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000`, on a copy of the same
+repository, which carries the harness profile, with the rest of the kit
+installed the same way. The arms differ only in this:
+
+| Arm | Feature | Settings |
+|---|---|---|
+| 1 | not installed | none |
+| 2 | installed, `recall on claude` | `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off` |
+| 3 | installed, `recall on claude` | checkpoint on; `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` unset, so the request point is 100,000 |
+
+Five sessions run per arm. Per session the report gives the closing requests
+passed, the compactions crossed, the after-compaction deliveries and the
+checkpoints the store recorded, and the tokens read from the session file's
+own usage counters; per arm, the mean and the range. Arm 2 against arm 1 is
+the evidence for the record's delivery after a compaction. Arm 3 against arm 2
+is the evidence for whether the checkpoint stays on by default; it runs one
+request point and says nothing about which point is best.
+
+One probe session per arm runs first. It shows that the script crosses a
+compaction, that the store of arms 2 and 3 holds the script's messages as the
+operator's and a delivery after the compaction, and what one session costs.
+The remaining twelve sessions run after the operator sets their spending limit
+from that figure.
+
+Codex is not run. Its checkpoint is off unless
+`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on`, because no real trial there
+produced a hand-off, so only its arms 1 and 2 would carry information, at a
+cost near that of the Claude Code run. They can be added under a limit that
+allows them.
+
+On the maintainer's real sessions, where nothing is controlled, the report
+adds two observations. From each session file's usage counters: the share of
+the session's tokens spent in the turns that answer a checkpoint request,
+which the store identifies when the answer carried a valid hand-off. From the record: the number of operator messages
+after a compaction that a model classifies as repeating or re-correcting an
+earlier statement of the same session, in the sessions before and after the
+feature's first activation on this machine (the time held in the kit's
+`memory.on` flag). They indicate a tendency and prove no cause.
+
 **Verification.** `python3 tests/session_recall_grading.py summarize "$state"`;
 a reviewer reproduces the totals from the private ledger and traces each
-disputed grade to its source.
+disputed grade to its source. For the long task, the reviewer checks the
+digests against the frozen inputs, that each arm's sessions differ only in the
+feature's settings, and each pass condition against the run's own result.
 
 **Rollback.** None beyond restoring a changed default.
 
@@ -548,7 +612,7 @@ at 5 million, a closure at 1 million.
 | M2 | about 20 short, 3 to a lowered compaction | 6 million |
 | M3 | about 15 short, 3 to the first compaction | 18 million |
 | M4 | about 12 short, about 8 closures | 10 million |
-| M5 | 56 short and reruns | 10 million |
+| M5 | 56 short and reruns; the long task's 3 probes, then 12 | 10 million; long task unmeasured, see below |
 | M6 | 3 short | 0.5 million |
 | M7 | 6 closures | 6 million |
 
@@ -562,6 +626,14 @@ about 1.1 million in Codex, whose counter adds the whole context at every model
 request of a turn. That is six to seven times the 0.15 million assumed above,
 so the rows that count native sessions are low by that factor. They stay as the
 record of what was expected.
+
+The long task of M5 is the plan's largest single cost and no recorded figure
+covers it. M3's sessions driven through a compaction piped large prompts with
+tools disabled; a session doing real work re-reads its context at every model
+request. By arithmetic alone, a session of 100 model requests at a mean
+context of 120,000 tokens reads 12 million input-side tokens, nearly all from
+the cache, which puts fifteen sessions near 180 million. The three probe
+sessions replace this arithmetic with a measurement.
 
 M3's zero-spend native checks — eight loopback-fixture scripts across the
 three clients — spend nothing real.
