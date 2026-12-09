@@ -162,6 +162,29 @@ CREATE TABLE IF NOT EXISTS projects(
 """
 
 
+def _sanitize_text(text):
+    """Task A2: a lone UTF-16 surrogate escape (`\\ud83d`, what a client's own JSON encoder
+    emits for a cut UTF-16 pair -- a real assistant message, reproduced by the review's e7)
+    makes Python's `sqlite3` module raise `UnicodeEncodeError: 'utf-8' codec can't encode
+    character ... surrogates not allowed` the moment this text is bound to a TEXT column, since a
+    lone surrogate is a legal Python `str` character but not a well-formed Unicode scalar value
+    and so has no UTF-8 encoding at all. Replacing just that one character with the official
+    Unicode replacement character (U+FFFD) before the bind, rather than catching the write
+    failure after the fact, keeps the row's own text valid, storable and FTS5-searchable AROUND
+    the substitution (docs/memory.md documents this as the defined, deterministic way such text
+    is stored) -- the general fix the review asks for, not a special case for this one escape:
+    any lone surrogate, anywhere in the text, is replaced the same way. The common case (no
+    surrogate at all) costs one cheap `encode` call that succeeds and changes nothing; only text
+    that would otherwise fail to store pays for the slower, exact per-character rebuild."""
+    if text is None:
+        return text
+    try:
+        text.encode('utf-8')
+        return text
+    except UnicodeEncodeError:
+        return ''.join('�' if 0xD800 <= ord(char) <= 0xDFFF else char for char in text)
+
+
 def _busy_connect(path):
     paths.ensure_private_dir(path.parent)
     conn = sqlite3.connect(str(path), timeout=10, isolation_level=None)
@@ -219,6 +242,25 @@ def apply_preserved_reconciliation(conn):
       entry anywhere else, and the fresh pass would otherwise reclassify a once-`operator`
       message as something else and lose its stable reference entirely.
 
+    Two further cases, both task A3 (the stable-reference promise in docs/memory.md: "it
+    survives ... a `--rebuild` of the store" — unconditional, not "when the identity triple
+    happens to match too"):
+
+    - e8: the message's own `(client, session_id, msg_id)` triple itself does not survive a
+      rebuild when its session file is gone and the history-only path (`_history_only_sessions`)
+      recreates it under its own, always-different `hist-N`/`hist-cmd-N` numbering. Its stable
+      reference is unaffected (`_history_key` depends on the matched text, never on `msg_id`), so
+      a direct identity lookup finding nothing is retried once by `reference` alone before this
+      row is given up on as truly gone.
+    - e9: the fresh re-derive can still say `operator` for the SAME identity triple yet compute a
+      DIFFERENT reference than before, purely because whether `_match_prompt` found a match this
+      time flipped (an OpenCode prompt-history entry that matched before has since rotated out of
+      its own fixed 50-entry window) -- `_reference`'s own key formula depends on that match, not
+      on anything about the message itself. The preserved reference, not the fresh one, is kept
+      whenever the two disagree: an `origin`/`origin_rule` the fresh pass disagrees with is still
+      trusted (task B2's own "genuinely re-derive"), but the reference's own stability promise
+      has no such exception.
+
     Either way the `search` row (its own `reference`/`origin`/`is_operator`) is kept in sync
     with whatever `messages` ends up holding.
     """
@@ -232,6 +274,16 @@ def apply_preserved_reconciliation(conn):
         current = conn.execute(
             'SELECT reference FROM messages WHERE client=? AND session_id=? AND msg_id=?',
             (client, session_id, msg_id)).fetchone()
+        if current is None and reference is not None:
+            # e8: the exact identity triple is gone; the same stable reference may have landed
+            # on a freshly-recreated row under a different msg_id (the history-only path's own
+            # numbering). `messages.reference` is unique, so at most one row can match.
+            by_reference = conn.execute(
+                'SELECT client, session_id, msg_id, reference FROM messages WHERE reference=?',
+                (reference,)).fetchone()
+            if by_reference is not None:
+                client, session_id, msg_id = by_reference[0], by_reference[1], by_reference[2]
+                current = (by_reference[3],)
         if current is None:
             continue  # this message was not re-derived at all this time (its own file and history-only path both gone).
         locator = f'{client}:{session_id}:msg:{msg_id}'
@@ -245,8 +297,14 @@ def apply_preserved_reconciliation(conn):
             conn.execute('UPDATE search SET reference=?, origin=?, is_operator=1 WHERE locator=?',
                          (reference, origin, locator))
         else:
-            # The fresh re-derive is still `operator` (trusted fully, origin/origin_rule/
-            # reference included): only its own reconciliation record is worth restoring.
+            # The fresh re-derive is still `operator`: its own origin/origin_rule are trusted
+            # (both already agree `operator` here, by construction), but the reference itself
+            # (e9) is pinned back to the preserved value whenever the fresh pass computed a
+            # different one -- the one promise this function keeps unconditionally.
+            if reference is not None and current[0] != reference:
+                conn.execute('UPDATE messages SET reference=? WHERE client=? AND session_id=? AND msg_id=?',
+                            (reference, client, session_id, msg_id))
+                conn.execute('UPDATE search SET reference=? WHERE locator=?', (reference, locator))
             conn.execute(
                 'UPDATE messages SET state=COALESCE(?, state), reconciled_to=COALESCE(?, reconciled_to) '
                 'WHERE client=? AND session_id=? AND msg_id=?',
@@ -404,6 +462,7 @@ def upsert_turn(conn, client, session_id, turn):
     refreshes an already-known turn's `ended_at`/answer/files/commands is not counted as new)."""
     is_new = not conn.execute('SELECT 1 FROM turns WHERE client=? AND session_id=? AND turn_id=?',
                               (client, session_id, turn.id)).fetchone()
+    final_answer = _sanitize_text(turn.final_answer)
     conn.execute("""
         INSERT INTO turns(client, session_id, turn_id, started_at, ended_at, final_answer, files_json, commands_json)
         VALUES(?,?,?,?,?,?,?,?)
@@ -412,13 +471,13 @@ def upsert_turn(conn, client, session_id, turn):
             final_answer=COALESCE(excluded.final_answer, final_answer),
             files_json=CASE WHEN excluded.files_json != '[]' THEN excluded.files_json ELSE files_json END,
             commands_json=CASE WHEN excluded.commands_json != '[]' THEN excluded.commands_json ELSE commands_json END
-    """, (client, session_id, turn.id, turn.started_at, turn.ended_at, turn.final_answer,
+    """, (client, session_id, turn.id, turn.started_at, turn.ended_at, final_answer,
           json.dumps(list(turn.files or [])), json.dumps(list(turn.commands or []))))
     locator = f'{client}:{session_id}:turn:{turn.id}'
-    if turn.final_answer and not conn.execute('SELECT 1 FROM search WHERE locator=?', (locator,)).fetchone():
+    if final_answer and not conn.execute('SELECT 1 FROM search WHERE locator=?', (locator,)).fetchone():
         conn.execute('INSERT INTO search(text, locator, client, session_id, at, origin, is_operator, reference) '
                      'VALUES(?,?,?,?,?,?,0,NULL)',
-                     (turn.final_answer, locator, client, session_id, turn.ended_at, 'assistant'))
+                     (final_answer, locator, client, session_id, turn.ended_at, 'assistant'))
     return is_new
 
 
@@ -442,6 +501,7 @@ def reference_taken(conn, reference, client, session_id, msg_id):
 def insert_message(conn, client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state,
                    incomplete=False):
     """Insert one message; returns True when a new row was written, False on an idempotent repeat."""
+    text = _sanitize_text(text)
     cursor = conn.execute("""
         INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule, reference, state, reconciled_to, incomplete)
         VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?)
@@ -493,7 +553,8 @@ def insert_checkpoint(conn, client, session_id, turn_id, at, text, context_token
         INSERT INTO checkpoints(client, session_id, at, text, state, turn_id, context_tokens, missing_fields_json)
         VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(client, session_id, turn_id) DO NOTHING
-    """, (client, session_id, at, text, 'received', turn_id, context_tokens, json.dumps(list(missing_fields or []))))
+    """, (client, session_id, at, _sanitize_text(text), 'received', turn_id, context_tokens,
+          json.dumps(list(missing_fields or []))))
     if cursor.rowcount == 0:
         return False
     conn.execute(

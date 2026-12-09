@@ -3092,7 +3092,14 @@ class KilledImportLeavesNothingOrphanedTests(unittest.TestCase):
     retries it. `_import_entry` now wraps the whole increment in one `BEGIN`/`COMMIT`; this pins
     it by making the SEARCH insert itself raise partway through a multi-message session and
     checking that NONE of that session's rows survived, then that a clean re-import recovers
-    every one of them with nothing missing, duplicated, or permanently orphaned."""
+    every one of them with nothing missing, duplicated, or permanently orphaned.
+
+    Task A2 (the general per-file exception safety net) changed what the OUTER call sees: the
+    raised exception no longer propagates out of `import_project` itself -- it is caught at the
+    file boundary, the half-built transaction is rolled back exactly as before, and this one
+    file is recorded as a finding instead of aborting every file after it. The atomicity
+    property this test was written to pin (nothing partial survives a failure partway through)
+    is unchanged and still checked below; only the outer `assertRaises` is gone."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -3127,10 +3134,20 @@ class KilledImportLeavesNothingOrphanedTests(unittest.TestCase):
 
         store.insert_message = flaky_insert_message
         try:
-            with self.assertRaises(RuntimeError):
-                importer.import_project(self.repo, env=self.env, clients=['claude'])
+            # Task A2: the file-boundary safety net catches this instead of letting it propagate
+            # -- the import as a whole finishes normally, with this one file recorded as a
+            # finding, never raising out of `import_project`.
+            importer.import_project(self.repo, env=self.env, clients=['claude'])
         finally:
             store.insert_message = real_insert_message
+        catalog = store.open_catalog_db(self.env)
+        try:
+            findings = catalog.execute(
+                "SELECT kind, detail FROM findings WHERE client='claude' AND path=?",
+                (str(self.session_path),)).fetchall()
+        finally:
+            catalog.close()
+        self.assertTrue(any('simulated kill' in (row[1] or '') for row in findings), findings)
         conn = store.open_project_db(self.repo, self.env)
         try:
             message_count = conn.execute("SELECT count(*) FROM messages WHERE session_id='skill'").fetchone()[0]
@@ -3454,6 +3471,357 @@ class ConcurrentMigrationTests(unittest.TestCase):
                         f'the one real message must survive the migration intact: {results}')
         self.assertEqual(len({r['turn_id'] for r in results}), 1,
                          'every process must see the SAME synthetic turn_id, not a fresh one each time')
+
+
+class SurrogateEscapeTests(unittest.TestCase):
+    """Task A2 (review e7): a lone UTF-16 surrogate escape (`\\ud83d`, what a client's own JSON
+    encoder emits for a cut UTF-16 pair) in a real assistant message used to make
+    `sqlite3`'s own TEXT bind raise `UnicodeEncodeError: ... surrogates not allowed` the moment
+    this text reached `insert_message`/`upsert_turn`, aborting the whole project's import and
+    leaving every file discovered after the bad one unread. `store._sanitize_text` replaces the
+    one bad character with U+FFFD before the bind; the file-boundary safety net in
+    `importer._import_entry` is the backstop for anything this sanitizer still misses."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxsurrogate').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        cwd = str(self.repo)
+
+        def write(name, records):
+            with open(self.claude_home / 'projects/-fxsurrogate' / f'{name}.jsonl', 'w') as handle:
+                for record in records:
+                    handle.write(json.dumps(record) + '\n')
+
+        def user(uid, sid, ts, text):
+            return {'type': 'user', 'uuid': uid, 'sessionId': sid, 'timestamp': ts, 'cwd': cwd,
+                   'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                   'message': {'role': 'user', 'content': text}}
+
+        def asst(uid, sid, ts, text):
+            return {'type': 'assistant', 'uuid': uid, 'sessionId': sid, 'timestamp': ts,
+                   'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn',
+                               'content': [{'type': 'text', 'text': text}]}}
+
+        write('s1', [user('u1', 's1', '2026-02-01T00:00:00Z', 'FXSURROGATE-GOOD-ONE first'),
+                     asst('a1', 's1', '2026-02-01T00:00:05Z', 'ok')])
+        write('s2', [user('v1', 's2', '2026-02-01T01:00:00Z', 'FXSURROGATE-GOOD-TWO second'),
+                     asst('b1', 's2', '2026-02-01T01:00:05Z', 'before \ud83d after'),
+                     user('v2', 's2', '2026-02-01T01:01:00Z', 'FXSURROGATE-GOOD-THREE third')])
+        write('s3', [user('w1', 's3', '2026-02-01T02:00:00Z', 'FXSURROGATE-GOOD-FOUR fourth')])
+
+    def test_import_survives_a_lone_surrogate_and_keeps_text_searchable_around_it(self):
+        stats = importer.import_project(self.repo, env=self.env, clients=['claude'])
+        self.assertFalse(stats.get('timed_out'))
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            # The three good messages around the bad one, and the bad session's own two user
+            # messages, all made it in -- the per-file safety net never had to discard anything
+            # here, since the sanitizer fixed the text before the write.
+            for needle in ('FXSURROGATE', 'GOOD'):
+                hits = conn.execute('SELECT 1 FROM search WHERE search MATCH ?', (needle,)).fetchall()
+                self.assertEqual(len(hits), 4, f'{needle} must still be found in all four messages')
+            # The surrogate itself is replaced, never raised on retrieval, and the words on
+            # either side of it are untouched and still searchable. The assistant's own reply
+            # is a turn's `final_answer`, not a `messages` row; `turn_id` is the preceding
+            # user message's own uuid ('v1'), not the assistant record's own ('b1').
+            stored = conn.execute(
+                "SELECT final_answer FROM turns WHERE client='claude' AND session_id='s2' AND turn_id='v1'").fetchone()
+            self.assertIsNotNone(stored)
+            self.assertEqual(stored['final_answer'], 'before � after')
+            self.assertNotIn('\ud83d', stored['final_answer'])
+            for needle in ('before', 'after'):
+                hits = conn.execute('SELECT 1 FROM search WHERE search MATCH ?', (needle,)).fetchall()
+                self.assertTrue(hits, f'{needle} must still be searchable around the replaced character')
+        finally:
+            conn.close()
+        # recall status/search go through the exact same store; neither must ever raise again
+        # on this project once the bad text is in (A2's own "search and status exit 1" symptom).
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            conn.execute("SELECT text FROM search WHERE search MATCH ?", ('before',)).fetchall()
+        finally:
+            conn.close()
+
+
+class HistoricalBelongingSurvivesARemovedWorktreeTests(unittest.TestCase):
+    """Task A3 (review e10): a session whose own working directory was a linked worktree later
+    removed (`git worktree remove`) must not go from stored to absent on `--rebuild`. The live
+    resolution (`paths.project_root`) cannot even run `git -C <gone path>` any more and returns
+    `None`; `_belongs` now distinguishes that ("could not decide") from a confirmed non-match, so
+    `_import_entry` can fall back to this project's own catalog history instead of silently
+    dropping a session the worktree's removal did not actually change the content of."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.worktree = self.repo / '.claude' / 'worktrees' / 'w1'
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-q', str(self.worktree)], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxwt').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        with open(self.claude_home / 'projects/-fxwt/swt.jsonl', 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'wt-1', 'sessionId': 'swt', 'timestamp': '2026-02-01T00:00:00Z',
+                'cwd': str(self.worktree), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXWT-SESSION decision'}}) + '\n')
+
+    def test_rebuild_after_the_worktree_is_removed_keeps_the_session_stored(self):
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        before = conn.execute("SELECT count(*) FROM messages WHERE session_id='swt'").fetchone()[0]
+        conn.close()
+        self.assertEqual(before, 1, 'the session must be stored while the worktree still exists')
+
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'remove', '--force', str(self.worktree)], check=True)
+        importer.import_project(self.repo, env=self.env, clients=['claude'], rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        after = conn.execute("SELECT count(*) FROM messages WHERE session_id='swt'").fetchone()[0]
+        conn.close()
+        self.assertEqual(after, 1, 'a rebuild must not drop a session merely because its own '
+                                   'worktree directory is gone -- the record is the only copy left')
+
+
+class StableReferenceAcrossRebuildTests(unittest.TestCase):
+    """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
+    message's reference "survives ... a `--rebuild` of the store") must hold even when the
+    message's own identity triple, or the fresh pass's own match status, changes shape across
+    the rebuild."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects/-fxref').mkdir(parents=True)
+        self.kit_home = self.base / 'kit'
+        self.kit_home.mkdir()
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'),
+                        MRCALL_KIT_HOME=str(self.kit_home))
+        # `paths.kit_home()`/`is_active()`/`_activation_time()` always read the real `os.environ`
+        # (see StartupAndAfterCompactionSliceTests.setUp), never the `env` dict a caller passes
+        # to `importer.import_project` -- unlike every other client-home path this class's own
+        # `self.env` isolates. Both tests below call the importer in-process (never through a
+        # subprocess, which would get its own replaced environment for free), so the real
+        # process environment needs the same isolation here too.
+        self._previous_kit_home = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = str(self.kit_home)
+        self.addCleanup(self._restore_kit_home)
+        # Epoch 0, not a 2020 ISO timestamp: both fixtures below use tiny epoch-second
+        # timestamps (1000/1100, or early-2026 dates well before any real "now"), and rule 5
+        # ("session started after activation") needs them seen as AFTER activation.
+        (self.kit_home / 'memory.on').write_text('0\n')
+
+    def _restore_kit_home(self):
+        if self._previous_kit_home is None:
+            os.environ.pop('MRCALL_KIT_HOME', None)
+        else:
+            os.environ['MRCALL_KIT_HOME'] = self._previous_kit_home
+
+    def test_a_reconciled_messages_reference_survives_its_session_files_deletion(self):
+        """e8: once reconciled, a message whose session file later disappears must come back
+        from a rebuild still reconciled, under its own stable reference -- recovered through
+        the history-only path under a brand-new msg_id, never the original one."""
+        cwd = str(self.repo)
+        session_path = self.claude_home / 'projects/-fxref/sref.jsonl'
+        with open(session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'u1', 'sessionId': 'sref', 'timestamp': '2026-01-01T00:00:00Z',
+                'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXREF-REBUILD decide X'}}) + '\n')
+        with open(self.claude_home / 'history.jsonl', 'w') as handle:
+            handle.write(json.dumps(
+                {'display': 'FXREF-REBUILD decide X', 'timestamp': 1767225600000,
+                 'sessionId': 'sref', 'project': str(self.repo)}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        reference = conn.execute("SELECT reference FROM messages WHERE msg_id='u1'").fetchone()[0]
+        conn.execute("UPDATE messages SET state='reconciled', reconciled_to='docs/x.md' WHERE reference=?",
+                    (reference,))
+        conn.commit()
+        conn.close()
+
+        session_path.unlink()  # the client deletes the session file (Claude: 30-day retention)
+        importer.import_project(self.repo, env=self.env, clients=['claude'], rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute(
+            "SELECT msg_id, state, reconciled_to FROM messages WHERE reference=?", (reference,)).fetchone()
+        conn.close()
+        self.assertIsNotNone(row, 'the reference must still resolve to a row after the rebuild')
+        self.assertNotEqual(row['msg_id'], 'u1', 'the history-only path recreates it under a new msg_id')
+        self.assertEqual((row['state'], row['reconciled_to']), ('reconciled', 'docs/x.md'))
+
+    def test_a_messages_reference_is_unaffected_by_a_later_prompt_history_rotation(self):
+        """e9: an OpenCode message classified `operator` by a prompt-history match must keep
+        the SAME reference after a rebuild in which that history entry has since rotated out of
+        the client's own fixed 50-entry window, even though the fresh pass is still `operator`
+        (now via the no-complete-history fallback rule, not a match)."""
+        from memory import opencode as opencode_reader
+        import sqlite3
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'test_opencode_schema', str(ROOT / 'tests/test_memory_opencode_reader.py'))
+        schema_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(schema_module)
+        data_dir = self.base / 'xdg-data' / 'opencode'
+        data_dir.mkdir(parents=True)
+        state_dir = self.base / 'xdg-state' / 'opencode'
+        state_dir.mkdir(parents=True)
+        self.env['XDG_DATA_HOME'] = str(self.base / 'xdg-data')
+        self.env['XDG_STATE_HOME'] = str(self.base / 'xdg-state')
+        conn = sqlite3.connect(str(data_dir / 'opencode.db'))
+        conn.executescript(schema_module.SCHEMA)
+        conn.execute('INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    ('tui1', 'p', None, str(self.repo), 't', '2.0.32', 'build', None, 1000, 2000, 1500))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m1', 'tui1', 'user', 0, 1000, json.dumps({'text': 'FXROTATE-KEEP important text'})))
+        conn.execute('INSERT INTO session_message VALUES(?,?,?,?,?,?)',
+                    ('m2', 'tui1', 'assistant', 1, 1100, json.dumps({'content': [{'type': 'text', 'text': 'ok'}]})))
+        conn.commit()
+        conn.close()
+        (state_dir / 'prompt-history.jsonl').write_text(json.dumps({'text': 'FXROTATE-KEEP important text'}) + '\n')
+
+        importer.import_project(self.repo, env=self.env, clients=['opencode'])
+        conn = store.open_project_db(self.repo, self.env)
+        before = conn.execute(
+            "SELECT origin, reference FROM messages WHERE msg_id='m1'").fetchone()
+        conn.close()
+        self.assertEqual(before['origin'], 'operator')
+        self.assertIsNotNone(before['reference'])
+
+        with open(state_dir / 'prompt-history.jsonl', 'w') as handle:
+            for index in range(50):
+                handle.write(json.dumps({'text': f'FXROTATE-UNRELATED-{index:02d}'}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['opencode'], rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        after = conn.execute(
+            "SELECT origin, reference FROM messages WHERE msg_id='m1'").fetchone()
+        conn.close()
+        self.assertEqual(after['origin'], 'operator', 'rule 5 still grants operator with no match')
+        self.assertEqual(after['reference'], before['reference'],
+                         'the reference must survive a rebuild even though the match status flipped')
+
+
+class ParentRepositoryIncompleteReadIsNotPermanentlyUnrelatedTests(unittest.TestCase):
+    """Task A4 (review): `importer.py`'s own status-precedence bug put `unrelated` ahead of
+    `partial`, so a session started in a parent (meta-)repository whose first read is cut by a
+    time budget before it ever finds a turn that touches a child project was marked `unrelated`
+    -- and, once the file stops growing, permanently skipped by the unchanged-inode/size
+    shortcut, even though that same shortcut already treats 'partial' as "resume me"."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.parent = base / 'parent'
+        self.parent.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.parent)], check=True)
+        subprocess.run(['git', '-C', str(self.parent), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.child = self.parent / 'child'
+        self.child.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.child)], check=True)
+        subprocess.run(['git', '-C', str(self.child), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxparent').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxparent/sparent.jsonl'
+        # `session_scan.scan_claude_session` only ever checks its own deadline every 200 lines
+        # (`index % 200 == 0`), never on the first few lines of a small file -- so, exactly like
+        # `HookBudgetOnALargeFirstReadTests` above, the fixture needs real padding past that mark
+        # before the turn that actually touches `self.child`, or an already-expired deadline
+        # would never have a chance to cut the read short at all.
+        with open(self.session_path, 'w') as handle:
+            for i in range(150):
+                handle.write(json.dumps({
+                    'type': 'user', 'uuid': f'p-u{i}', 'sessionId': 'sparent',
+                    'timestamp': f'2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z', 'cwd': str(self.parent),
+                    'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                    'message': {'role': 'user', 'content': f'FXPARENT-FILLER-{i:03d}'}}) + '\n')
+                handle.write(json.dumps({
+                    'type': 'assistant', 'uuid': f'p-a{i}', 'sessionId': 'sparent',
+                    'timestamp': f'2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z',
+                    'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn',
+                               'content': [{'type': 'text', 'text': 'ok'}]}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'p1', 'sessionId': 'sparent', 'timestamp': '2026-01-01T01:00:00Z',
+                'cwd': str(self.parent), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'started in the parent'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'p2', 'sessionId': 'sparent', 'timestamp': '2026-01-01T01:00:05Z',
+                'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn', 'content': [
+                    {'type': 'text', 'text': 'editing a child file'},
+                    {'type': 'tool_use', 'id': 't1', 'name': 'Edit',
+                     'input': {'file_path': str(self.child / 'f.txt'), 'old_string': 'a', 'new_string': 'b'}}]}}) + '\n')
+
+    def test_an_incomplete_first_read_that_misses_the_touching_turn_is_resumed_not_unrelated(self):
+        # Force the READER's own deadline to one already in the past, the same technique
+        # `HookBudgetOnALargeFirstReadTests` uses, so `import_project`'s own outer budget (left
+        # `None`/untimed here) never short-circuits before `_import_entry` is even called: this
+        # call genuinely reaches the reader, which then stops at the first 200-line checkpoint,
+        # well before the padding ends and the turn touching `self.child` is ever read. `belongs`
+        # is therefore False and `result.incomplete` is True in the SAME call -- exactly the
+        # precedence case importer.py:464 used to get backwards.
+        from memory import importer as importer_module
+        real_import_entry = importer_module._import_entry
+
+        def forced_expired_deadline(*args, **kwargs):
+            kwargs['deadline'] = time.monotonic() - 1
+            return real_import_entry(*args, **kwargs)
+
+        importer_module._import_entry = forced_expired_deadline
+        try:
+            importer.import_project(self.child, env=self.env, clients=['claude'])
+        finally:
+            importer_module._import_entry = real_import_entry
+        conn = store.open_project_db(self.child, self.env)
+        try:
+            count_first = conn.execute("SELECT count(*) FROM messages WHERE session_id='sparent'").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count_first, 0, 'the forced-short first read must not have reached the touching turn')
+        catalog = store.open_catalog_db(self.env)
+        try:
+            row = catalog.execute(
+                "SELECT status FROM files WHERE client='claude' AND path=? AND project_root=?",
+                (str(self.session_path), str(self.child))).fetchone()
+        finally:
+            catalog.close()
+        self.assertIsNotNone(row, 'an incomplete read must still leave its own catalog row behind')
+        self.assertEqual(row['status'], 'partial',
+                         "an incomplete read that has not yet found a touching turn must stay "
+                         "'partial', never 'unrelated', or the next import skips it for good")
+
+        # A full, untimed import must still find the turn and record the message under the
+        # child project, regardless of what the forced-short call above left behind -- the whole
+        # point of 'partial' over 'unrelated' is that the unchanged-inode/size shortcut resumes
+        # it instead of skipping it for good.
+        importer.import_project(self.child, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.child, self.env)
+        try:
+            count = conn.execute("SELECT count(*) FROM messages WHERE session_id='sparent'").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1, "the parent-started session's own message must reach the child project")
 
 
 class StartupHealthTests(unittest.TestCase):

@@ -45,10 +45,19 @@ def _stat(path):
 
 
 def _belongs(working_dir, root):
+    """True/False once a live resolution actually decides; `None` when it cannot decide at all
+    (no working directory recorded, or `paths.project_root` itself fails -- most often because
+    the directory no longer exists, task A3/e10: a linked worktree removed after the session
+    ran). Returning `None` rather than `False` for the "could not resolve" case, distinct from a
+    live resolution that succeeds and names a different project, is what lets `_import_entry`
+    below fall back to this project's own catalog history instead of silently un-belonging a
+    session the catalog already recorded here."""
     if not working_dir:
         return None
     resolved = paths.project_root(working_dir)
-    return resolved == str(root) if resolved else False
+    if resolved is None:
+        return None
+    return resolved == str(root)
 
 
 def _touches(turn, root, working_dir=None):
@@ -281,6 +290,32 @@ def _change_signature(reader, entry, env, handle=None):
 
 def _import_entry(reader, client, project_db, catalog, root, entry, history_by_session, history_loose, rebuild,
                   env=None, deadline=None, handle=None):
+    """`_import_entry_body` with a file-boundary safety net (task A2, the general defect behind
+    the id-less-Codex-message fix: "a per-file exception aborts the project instead of becoming
+    a finding, which is what plan check 10 and docs/memory.md promise"). A lone surrogate escape
+    in stored text (what a client's own JSON encoder emits for a cut UTF-16 pair) is sanitized
+    before it ever reaches SQLite (`store._sanitize_text`), so the common case never raises at
+    all; this `except` is the backstop for anything that still does -- a bug in a reader beyond
+    its own `ReaderError`, or in this module's own write path -- so ONE bad file is recorded as a
+    finding and the import moves on to the next one, rather than the whole project's import, and
+    every file after this one, aborting outright."""
+    try:
+        return _import_entry_body(reader, client, project_db, catalog, root, entry, history_by_session,
+                                  history_loose, rebuild, env=env, deadline=deadline, handle=handle)
+    except Exception as exc:
+        if project_db.in_transaction:
+            project_db.rollback()
+        try:
+            store.record_finding(catalog, client, entry.path, 'unreadable',
+                                 f'{type(exc).__name__}: {exc}', time.time())
+            catalog.commit()
+        except Exception:
+            pass
+        return {'files_unreadable': 1}
+
+
+def _import_entry_body(reader, client, project_db, catalog, root, entry, history_by_session, history_loose, rebuild,
+                       env=None, deadline=None, handle=None):
     """Read and store one session file's own gain. Returns a stats-increment dict, or `None` for
     an unreadable/vanished path (already recorded as a finding) or a file this run skips because
     it has not changed.
@@ -302,7 +337,11 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
         store.record_finding(catalog, client, entry.path, 'unreadable', 'vanished before read', time.time())
         return {'files_unreadable': 1}
     token_a, token_b = _change_signature(reader, entry, env, handle=handle)
-    previous = None if rebuild else store.get_file_state(catalog, client, entry.path, entry.session_id, root)
+    # Read unconditionally, even during a `--rebuild` (which otherwise ignores this catalog row
+    # entirely, by design, to force a full re-read): kept aside as `historical` so the
+    # belonging fallback below still has it on a rebuild, the one case task A3/e10 is about.
+    historical = store.get_file_state(catalog, client, entry.path, entry.session_id, root)
+    previous = None if rebuild else historical
     if previous and previous.get('inode') == token_a and previous.get('size') == token_b and previous.get('status') in ('complete', 'unrelated'):
         return {'files_skipped': 1}
     cursor = previous.get('cursor') if previous else None
@@ -322,6 +361,21 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
     session_id = (result.cursor or {}).get('session_id') if isinstance(result.cursor, dict) else None
     session_id = session_id or entry.session_id
     own_belongs = _belongs(working_dir, root)
+    if own_belongs is None and historical and historical.get('status') in ('complete', 'partial'):
+        # Task A3/e10: this project's own catalog already recorded this exact file as belonging
+        # here, from an earlier import -- read above into `historical` specifically for this
+        # fallback, unconditionally of `rebuild`. A LIVE resolution that cannot decide at all
+        # (`_belongs` returning `None`: no working directory recorded, or `paths.project_root`
+        # itself failing -- most often because a linked worktree was removed after the session
+        # ran) must not retract that earlier, positive finding: "`--rebuild` re-derives every
+        # record from the client files again" (docs/memory.md) describes re-reading the SAME
+        # client files, not re-litigating a project's own membership against whatever the
+        # filesystem happens to look like today -- the session's own record is the only copy of
+        # it once its worktree is gone, so losing it here is data loss, never a legitimate
+        # correction (docs/memory.md, "Limits": "a `--rebuild`" clause). A live resolution that
+        # actually succeeds and confidently names a DIFFERENT, still-existing project (`_belongs`
+        # returning `False`) still overrides history: that is a real move, not a vanished path.
+        own_belongs = True
     # A turn whose working directory is elsewhere still belongs to `root` when it changed one of
     # this project's own files (gap I: "a session started in a parent directory" — a turn run
     # from a meta-repository that edited a file inside this child repository).
@@ -458,10 +512,19 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
         else:
             store.clear_import_incomplete(project_db, client, session_id)
         project_db.commit()
-    # 'partial', never 'complete', when the reader itself stopped short of the deadline (task
-    # item 7): the unchanged-inode/size skip-check above must not treat this file as done, so
-    # the next call resumes from `result.cursor` instead of leaving the rest unread forever.
-    status = 'unrelated' if not belongs else ('partial' if result.incomplete else 'complete')
+    # 'partial', never 'complete' or 'unrelated', when the reader itself stopped short of the
+    # deadline (task item 7, and task A4: a session started in a parent repository whose FIRST
+    # read is cut by the time budget before it ever finds a turn that touches a child project
+    # must not be marked 'unrelated' -- the skip-check above treats 'unrelated' exactly like
+    # 'complete' (an unchanged inode/size is reason enough to skip it forever), which is correct
+    # for a file genuinely read to the end and found not to belong, but wrong for one this call
+    # never finished reading at all: a later turn of the SAME session, already sitting past the
+    # cut point in the very same file, would never be looked at again once the file stops
+    # growing (review A4: "`importer.py:464` puts `unrelated` ahead of `partial`, so every later
+    # import skips it"). `result.incomplete` is checked first, before `belongs` is even asked,
+    # so an incomplete read is always resumed from `result.cursor` regardless of what little it
+    # managed to classify so far.
+    status = 'partial' if result.incomplete else ('unrelated' if not belongs else 'complete')
     store.put_file_state(catalog, client, entry.path, root, 'session', session_id, token_a, token_b,
                          result.cursor, status, time.time(), working_dir)
     catalog.commit()

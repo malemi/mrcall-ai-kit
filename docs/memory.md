@@ -59,7 +59,7 @@ For every root session of the three clients that belongs to the project:
 | Turn | id, start and end time, final answer, files changed, commands run |
 | Compaction | time, trigger, context size before and after where recorded, model, window |
 | After-compaction delivery | one row each time the after-compaction text is handed to a session |
-| Finding | an unreadable file, an unparsable line, or an unfamiliar record type |
+| Finding | an unreadable file, an unparsable line, an unfamiliar record type, or any other per-file exception a reader or the import's own write raised |
 
 A message's **origin** is one of `operator`, `kit`, `client`, `inter-agent` or `unknown`; only an
 operator message gets a **state**: `open`, `reconciled` (with a destination), `nothing-durable` or
@@ -68,7 +68,13 @@ turning the feature on creates no backlog; a later message starts `open`.
 
 A finding is the one record kept for the whole machine and not for a project: the import records
 it for every client file it reads, whichever project that file belongs to, and `recall status`
-lists them all, whichever project it is asked about.
+lists them all, whichever project it is asked about. A per-file exception is always caught at
+that file's own boundary and recorded as a finding; the import continues with the next file
+rather than aborting the whole project. Text with a lone surrogate escape (`\ud83d`, what a
+client's own JSON encoder emits for a cut UTF-16 pair) is stored with that one character replaced
+by the Unicode replacement character (U+FFFD) before the write, since a lone surrogate has no
+UTF-8 encoding of its own; the words around it are untouched and remain searchable, and `recall
+status` never has to report it as a finding at all.
 
 An operator message's reference is `op-` plus ten hexadecimal digits, derived from the client, the
 session and the prompt-history entry it matches (or the message id when none matches). It survives
@@ -76,8 +82,23 @@ the deletion of the session's own file and a `--rebuild` of the store. `import -
 re-derives every record from the client files again; it keeps each message's reconciliation state.
 Where a fresh pass can no longer classify a message as the operator's, it keeps the reference and
 origin the store already held: OpenCode's prompt history holds at most 50 entries, and the entry
-that matched can have left it. A rebuild therefore cannot withdraw an origin the store once gave.
-`recall forget` followed by `recall import` derives everything from the client files alone.
+that matched can have left it. A rebuild therefore cannot withdraw an origin the store once gave,
+and, for the same reason, cannot move an already-stable reference either: a message whose fresh
+pass still agrees it is the operator's, but whose own matched prompt-history entry has since
+rotated out, keeps the reference it already had rather than the different one the fresh pass
+would otherwise compute from no match at all. The same identity triple — client, session, message
+id — does not always survive a rebuild either: a session whose own file has since been deleted is
+recreated by the history-only path under its own, always-different numbering, never the original
+file-sourced id; that recreated row is found by its stable reference and keeps its own
+reconciliation record exactly as if the identity triple had matched directly. **What `--rebuild`
+means when the client's own source is gone:** the record is the only copy of that session once
+its file or its worktree is gone, so re-deriving "from the client files alone" never means
+discarding what no client file can reproduce any more. A session whose own working directory was
+a linked worktree later removed keeps the record this project's own catalog already built for it,
+even though a live resolution of that directory can no longer decide anything at all; a live
+resolution that genuinely succeeds and names a different, still-existing project still overrides
+it, since that is a real move, not a vanished path. `recall forget` followed by `recall import`
+derives everything from the client files alone, with no record left to fall back to.
 
 A Claude Code session whose own file the client has already deleted is still imported from
 whatever its prompt history still holds, under the reference it would have carried had the file
