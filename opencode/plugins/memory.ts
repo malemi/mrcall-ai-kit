@@ -80,13 +80,40 @@ function recallEntry(): string {
   return join(process.env.MRCALL_KIT_HOME ?? join(homedir(), ".config", "mrcall-ai-kit"), "recall")
 }
 
-function run(args: string[]): Promise<{ status: number | null; stdout: string }> {
+// Milestone review of M3, round 2, finding N1: this had no timeout at all, so a stuck `python3`
+// process (the `context` hook's own slice/import call, which this function backs) would hold up
+// the model request it precedes indefinitely. Matches `shared/scripts/doc-check.py`'s own
+// `MEMORY_SLICE_TIMEOUT` (5s): "a slow `recall` becomes an advisory, never a startup failure" --
+// the same bound, the same failure shape (`status: null`, empty `stdout`, exactly what `child.on
+// ("error", ...)` already resolves on a spawn failure), applied here too. Overridable only for
+// the test that proves the timeout fires (`tests/test_memory_opencode_run_timeout.mjs`); real
+// use always gets the 5s default.
+export const RUN_TIMEOUT_MS = Number(process.env.MRCALL_KIT_OPENCODE_RUN_TIMEOUT_MS) || 5000
+
+export function run(args: string[]): Promise<{ status: number | null; stdout: string }> {
   return new Promise((resolve) => {
     const child = spawn("python3", [recallEntry(), ...args], { stdio: ["ignore", "pipe", "ignore"] })
     let stdout = ""
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      child.kill("SIGKILL")
+      resolve({ status: null, stdout: "" })
+    }, RUN_TIMEOUT_MS)
     child.stdout?.on("data", (chunk) => { stdout += chunk })
-    child.on("error", () => resolve({ status: null, stdout: "" }))
-    child.on("close", (status) => resolve({ status, stdout }))
+    child.on("error", () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ status: null, stdout: "" })
+    })
+    child.on("close", (status) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ status, stdout })
+    })
   })
 }
 
