@@ -115,7 +115,22 @@ def events(runtime: str) -> tuple[str, ...]:
 
 
 def command(event: str, runtime: str) -> str:
-    return f'python3 "{recall_entry()}" hook {event} --client {runtime}'
+    # Review A1: the registered command must never be able to report a blocking exit status to
+    # the client, whatever happens to the script it names -- missing (an interrupted uninstall,
+    # or a bare `rm` of the entry point by hand), unreadable, or an older revision that does not
+    # even recognise the `hook` subcommand (`MRCALL_KIT_HOME` symlinked into a checkout later
+    # checked out to a commit before this feature existed). None of that is something the script
+    # itself can defend against once invoked -- `python3` can fail to find or parse the file
+    # before a single line of `session_recall.py`'s own code (its own "a hook entry always exits
+    # 0" contract, `run_hook_entry`) ever runs. The one place that is always true regardless is
+    # the shell this whole string already runs under (both clients' own generic "command" hooks
+    # are shell commands, confirmed by the existing quoting here): `; exit 0` forces the overall
+    # exit status to 0 no matter what the command before it did, while leaving its stdout -- the
+    # `{"decision": "block", ...}` JSON a due checkpoint still needs to print -- untouched, since
+    # it is still the first (and only) command actually run. `is_owned_command` below still
+    # matches this exact prefix, so ownership detection (and so `recall off`/uninstall) is
+    # unaffected.
+    return f'python3 "{recall_entry()}" hook {event} --client {runtime}; exit 0'
 
 
 def settings_path(runtime: str) -> Path:
@@ -149,14 +164,29 @@ def retention(runtime: str) -> dict[str, object]:
     return {"deletes_sessions": True, "cleanup_period_days": days, "default": used_default}
 
 
+# Review A1: every registered hook gets an explicit timeout now, not only SessionEnd -- a hang
+# (never covered by `command()`'s own `; exit 0`, which only ever runs once the command in
+# front of it has actually returned) is the one failure mode that trick cannot defend against,
+# and both clients already accept a generic "timeout" field on any hook entry the same way
+# (`shared/scripts/scope_guard_register.py`'s own precedent: "timeout": 10 on PreToolUse/
+# MessageDisplay/SessionEnd alike, and docs/memory.md's own "Hook trust" row already lists
+# "timeout" as one of the fields Codex hashes for every hook definition, generically). 15
+# seconds is comfortably above the store's own busy-wait (`store._busy_connect`'s 10s
+# `busy_timeout`, the slowest real case this hook can hit, B1) plus the hook's own ~1s import
+# budget, so an ordinary call -- near a second on this machine's largest files (docs/memory.md,
+# "Cost") -- is never at risk of being cut short by this.
+GENERIC_HOOK_TIMEOUT_SECONDS = 15
+
+
 def hook_for(event: str, runtime: str) -> dict[str, object]:
     hook: dict[str, object] = {"type": "command", "command": command(event, runtime)}
     # Claude Code gives a SessionEnd hook about 1.4s (probe,
     # memory-probes-20261207/claude/NOTES.txt); Codex caps SessionEnd at 3s
     # regardless of what is asked (probe, .../codex/FINDINGS.txt Q2 EXTRA SRC).
-    # Both leave headroom for the hook's own one-second import budget.
-    if event == "SessionEnd":
-        hook["timeout"] = 1
+    # Both leave headroom for the hook's own one-second import budget. Kept at its own, tighter
+    # value -- dictated by the client's own cap on this specific event, not by the generic
+    # budget above -- rather than widened to GENERIC_HOOK_TIMEOUT_SECONDS.
+    hook["timeout"] = 1 if event == "SessionEnd" else GENERIC_HOOK_TIMEOUT_SECONDS
     return hook
 
 

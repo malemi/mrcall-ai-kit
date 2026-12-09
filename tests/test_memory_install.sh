@@ -115,3 +115,50 @@ test ! -e "$test_home/.config/mrcall-ai-kit/memory"
 test ! -e "$test_home/.config/mrcall-ai-kit/recall"
 test -f "$fake_store"
 echo "uninstall removes what the kit installed, unregisters first, and leaves the store: PASS"
+
+# Review A1a: a copy-mode install whose `memory` package has actually been run (any `recall`
+# call imports it, leaving a `__pycache__` the install-time digest never saw) must still
+# unregister the hooks and remove its own artifacts on uninstall -- not get silently "kept" as
+# foreign, leaving a hook registered that points at a `recall` entry point about to disappear.
+test_home="$TEST_ROOT/pycache"
+mkdir -p "$test_home/.config/opencode/plugins" "$test_home/project/docs"
+install_memory "$test_home" claude copy >/dev/null
+register="$test_home/.config/mrcall-ai-kit/memory/register.py"
+HOME="$test_home" python3 "$register" on claude >/dev/null
+grep -q 'recall\\" hook Stop' "$test_home/.claude/settings.json"
+git -C "$test_home/project" init -q
+printf 'version = 9\n' > "$test_home/project/docs/.doc-profile"
+git -C "$test_home/project" -c user.email=a@b -c user.name=x commit -q --allow-empty -m i
+# Any recall subcommand imports the `memory` package; `status` is enough and needs no fixture
+# session file. Its own exit code is not the point here -- the import's own side effect is.
+(cd "$test_home/project" && HOME="$test_home" python3 "$test_home/.config/mrcall-ai-kit/recall" status) \
+  >/dev/null 2>&1 || true
+test -d "$test_home/.config/mrcall-ai-kit/memory/__pycache__"
+HOME="$test_home" "$KIT_DIR/uninstall.sh" --yes >/dev/null
+! grep -q 'mrcall-ai-kit/recall\|mrcall-ai-kit/memory' "$test_home/.claude/settings.json"
+test ! -e "$test_home/.config/mrcall-ai-kit/memory"
+test ! -e "$test_home/.config/mrcall-ai-kit/recall"
+echo "uninstall unregisters and removes a memory install a recall call has left __pycache__ in: PASS"
+
+# Review A1: the EXACT command a real `recall on claude` registers in a real `~/.claude/
+# settings.json` must exit 0 when its own entry point is deleted -- not a hand-built string,
+# the one actually read back from the file the client would read.
+test_home="$TEST_ROOT/missing-entry"
+mkdir -p "$test_home/.config/opencode/plugins" "$test_home/project"
+install_memory "$test_home" claude copy >/dev/null
+HOME="$test_home" python3 "$test_home/.config/mrcall-ai-kit/memory/register.py" on claude >/dev/null
+registered_command="$(python3 -c "
+import json
+settings = json.load(open('$test_home/.claude/settings.json'))
+print(settings['hooks']['Stop'][0]['hooks'][0]['command'])
+")"
+git -C "$test_home/project" init -q
+git -C "$test_home/project" -c user.email=a@b -c user.name=x commit -q --allow-empty -m i
+rm -f "$test_home/.config/mrcall-ai-kit/recall"
+set +e
+output="$(cd "$test_home/project" && HOME="$test_home" MRCALL_KIT_HOME="$test_home/.config/mrcall-ai-kit" \
+  sh -c "$registered_command" <<< '{"session_id":"s","cwd":"'"$test_home/project"'"}' 2>&1)"
+rc=$?
+set -e
+[[ $rc -eq 0 ]] || { echo "registered Stop command exited $rc, not 0: $output" >&2; exit 1; }
+echo "a real recall on claude registration's own Stop command exits 0 with its entry point deleted: PASS"

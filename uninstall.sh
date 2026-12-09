@@ -60,6 +60,13 @@ root = Path(sys.argv[1])
 items = [root]
 if root.is_dir() and not root.is_symlink():
     for base, directories, files in os.walk(root, followlinks=False):
+        # Review A1a: running `recall` at all imports the memory package, which leaves a
+        # `__pycache__` of compiled modules inside an installed copy-mode directory -- a byte-
+        # for-byte change this digest never saw at install time, so the ownership check below
+        # (and install.sh's own matching item_digest, computed once, before anything has ever
+        # run) must never let it count. Pruned from `directories` too, not only excluded from
+        # `items`, so os.walk never descends into it at all.
+        directories[:] = [name for name in directories if name != '__pycache__']
         items.extend(Path(base) / name for name in directories + files)
 records = []
 for item in sorted(items):
@@ -156,7 +163,18 @@ if [[ -f "$WARNINGS_REGISTER" && -v SRC_OF["$WARNINGS_REGISTER"] ]] && owned_ite
   done
 fi
 MEMORY_REGISTER="$KIT_GLOBAL/memory/register.py"
-if [[ -f "$MEMORY_REGISTER" && -v SRC_OF["$KIT_GLOBAL/memory"] ]] && owned_item "$KIT_GLOBAL/memory"; then
+MEMORY_RECALL_ENTRY="$KIT_GLOBAL/recall"
+# Review A1a: gated on `recall`'s OWN entry, not on the whole `memory/` package directory's
+# digest. Any `recall` run leaves a `__pycache__` inside that directory (excluded from the
+# digest itself above, but the two checks are kept independent on purpose): the real question
+# this gate answers is "is the `recall` entry point about to disappear", since that is what
+# leaves a hook pointing at nothing -- not "is every file of the memory package still exactly
+# as installed". Checking `$MEMORY_RECALL_ENTRY`'s own ownership instead means this unregisters
+# the hooks whenever `recall` itself is about to be removed by the loop below, regardless of
+# what has happened inside `memory/` since install (this is also why `register.py` needs no
+# `PYTHONDONTWRITEBYTECODE` guard here unlike the supervision CLI call above: run directly as
+# the main script, it never creates its own `__pycache__` entry -- only `import`ing it would).
+if [[ -f "$MEMORY_REGISTER" && -v SRC_OF["$MEMORY_RECALL_ENTRY"] ]] && owned_item "$MEMORY_RECALL_ENTRY"; then
   # recall's own CLI shape is `recall off [CLIENT...]` (action first; see
   # shared/memory/register.py), unlike the runtime-first scope-guard/
   # verification-warnings registration scripts above.

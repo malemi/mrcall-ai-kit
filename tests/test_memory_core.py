@@ -997,20 +997,74 @@ class HookEntryTests(unittest.TestCase):
                               input=json.dumps(stdin_payload), text=True, capture_output=True, env=self.env)
 
     def test_every_registered_hook_command_is_accepted_and_exits_0(self):
+        # Run exactly as a client's own generic "command" hook does -- through a real shell,
+        # never argv split by hand and re-run directly against the interpreter -- since review
+        # A1's own fix (register.command's trailing `; exit 0`) depends on the registered string
+        # being interpreted as a shell command, which this test must exercise for real rather
+        # than assume.
         for runtime, events in (('claude', register.events('claude')), ('codex', register.CODEX_EVENTS)):
             for event in events:
                 command = register.command(event, runtime)
-                tokens = shlex.split(command)
-                self.assertEqual(tokens[0], 'python3')
-                hook_args = tokens[2:]  # drop `python3 "<entry>"`; the rest is what the client actually runs
-                self.assertEqual(hook_args[:2], ['hook', event])
-                self.assertIn('--client', hook_args)
-                self.assertIn(runtime, hook_args)
+                self.assertIn(f'hook {event} --client {runtime}', command)
                 payload = {'session_id': 'sid-reg', 'cwd': str(self.repo), 'source': 'compact',
                           'transcript_path': str(self.base / 'nonexistent.jsonl')}
-                result = subprocess.run([sys.executable, str(CLI), *hook_args], cwd=str(self.repo),
+                result = subprocess.run(['sh', '-c', command], cwd=str(self.repo),
                                         input=json.dumps(payload), text=True, capture_output=True, env=self.env)
                 self.assertEqual(result.returncode, 0, f'{runtime} {event}: {result.stderr}')
+
+    def test_hook_command_exits_0_even_when_the_entry_point_is_missing(self):
+        """Review A1a/A1b: `recall_entry()` can point at nothing at all -- an interrupted
+        uninstall, or a symlinked kit home moved to a commit that predates this feature -- and
+        `python3` itself then fails before a single line of `session_recall.py` ever runs, which
+        no amount of defensive code INSIDE that file could ever catch. The registered command's
+        own `; exit 0` is what still has to make the client see a clean, non-blocking exit.
+
+        `register.recall_entry()` is resolved here under THIS test's own isolated
+        `MRCALL_KIT_HOME` (never the real, installed one on this machine) by patching the
+        process's own `os.environ` for the one call that needs it, restored immediately after --
+        the file this test deletes must only ever be the throwaway one it creates for itself."""
+        previous = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = self.env['MRCALL_KIT_HOME']
+        try:
+            entry = register.recall_entry()
+            command = register.command('Stop', 'claude')
+        finally:
+            if previous is None:
+                os.environ.pop('MRCALL_KIT_HOME', None)
+            else:
+                os.environ['MRCALL_KIT_HOME'] = previous
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text('not a real recall entry point\n')
+        entry.unlink()  # exactly what an interrupted uninstall or a bare `rm` leaves behind
+        result = subprocess.run(['sh', '-c', command], cwd=str(self.repo),
+                                input=json.dumps({'session_id': 's', 'cwd': str(self.repo)}),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_healthy_stop_hook_still_delivers_its_checkpoint_request_through_the_new_command(self):
+        """Review A1, the other half of the same fix: appending `; exit 0` to the registered
+        command must never swallow a HEALTHY hook's own output. A due checkpoint's `Stop` block
+        (`{"decision": "block", "reason": ...}` on stdout) is the one case where that output is
+        load-bearing -- it is what actually continues the turn -- so this drives the exact
+        registered command string through a real shell with a session already past a lowered
+        threshold, and checks both the exit code and the stdout JSON."""
+        (self.repo / 'docs').mkdir()
+        (self.repo / 'docs' / '.doc-profile').write_text('leaf\n')
+        conn = store.open_project_db(self.repo, self.env)
+        store.upsert_session(conn, 'claude', 'due-sess', str(self.repo), 'cli', 'fixture-model',
+                             100.0, 200.0, last_context_tokens=1500, last_context_window=None)
+        conn.commit()
+        conn.close()
+        command = register.command('Stop', 'claude')
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        result = subprocess.run(['sh', '-c', command], cwd=str(self.repo),
+                                input=json.dumps({'session_id': 'due-sess', 'cwd': str(self.repo),
+                                                  'transcript_path': str(self.base / 'nonexistent.jsonl')}),
+                                text=True, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload['decision'], 'block')
+        self.assertIn('MRCALL-CHECKPOINT-BEGIN', payload['reason'])
 
     def test_hook_entry_exits_0_on_a_missing_client(self):
         # The exact bug: the command string `recall on` used to register (before D1's fix) left
@@ -1118,6 +1172,48 @@ class HookEntryTests(unittest.TestCase):
         self.assertEqual(result.stdout, '\n')
         self.assertFalse(Path(self.env['MRCALL_KIT_MEMORY_HOME']).exists(),
                          'docs/.doc-profile is absent and no store existed yet: the codex CLI form must create none')
+
+
+class BrokenMemoryPackageHookTests(unittest.TestCase):
+    """Task A8/review: `_load_memory()` used to run unconditionally, before the hook entry's own
+    try blocks even start, so a broken or incompatible installed copy of the `memory` package
+    (a syntax error from a partial copy-mode install, or an older checkout missing a module this
+    version imports) made the hook process raise straight out of `recall_main` -- never logged,
+    and dependent purely on the registered command's own `; exit 0` to avoid blocking a turn.
+    `recall_main` now loads the package inside its own try for the hook path specifically, and
+    logs the failure through a standalone fallback that imports nothing from the package that
+    just failed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.kit = self.base / 'kit'
+        self.kit.mkdir()
+        shutil.copy2(CLI, self.kit / 'recall')
+        shutil.copytree(ROOT / 'shared/memory', self.kit / 'memory')
+        # Corrupt the copy, not the real source tree: a syntax error, the sharpest way to make
+        # `import memory.importer` fail regardless of which name is imported first.
+        (self.kit / 'memory' / 'importer.py').write_text('this is not valid python (')
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.store = self.base / 'memory-store'
+        self.env = dict(os.environ, MRCALL_KIT_HOME=str(self.kit), MRCALL_KIT_MEMORY_HOME=str(self.store),
+                        CLAUDE_CONFIG_DIR=str(self.base / 'claude-home-unused'),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'))
+
+    def test_a_hook_call_exits_0_and_logs_when_the_memory_package_cannot_load(self):
+        result = subprocess.run(
+            [sys.executable, str(self.kit / 'recall'), 'hook', 'Stop', '--client', 'claude'],
+            cwd=str(self.repo), input=json.dumps({'session_id': 's', 'cwd': str(self.repo)}),
+            text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '')
+        log_path = self.store / 'hook.log'
+        self.assertTrue(log_path.exists(), 'the fallback must still log the failure')
+        self.assertIn('could not load the memory package', log_path.read_text())
 
 
 class ActivationTimeTests(unittest.TestCase):

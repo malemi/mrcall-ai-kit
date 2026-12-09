@@ -803,6 +803,10 @@ root = Path(sys.argv[1])
 items = [root]
 if root.is_dir() and not root.is_symlink():
     for base, directories, files in os.walk(root, followlinks=False):
+        # Kept identical to uninstall.sh's own copy of this function (review A1a): a `__pycache__`
+        # that running `recall` leaves inside an installed copy-mode directory must never enter
+        # either digest, or the two would disagree about this directory's own unchanged content.
+        directories[:] = [name for name in directories if name != '__pycache__']
         items.extend(Path(base) / name for name in directories + files)
 records = []
 for item in sorted(items):

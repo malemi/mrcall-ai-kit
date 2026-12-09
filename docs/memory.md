@@ -166,7 +166,20 @@ own hook is ever registered for it) and
 hook or the OpenCode plugin calls; nobody types them by hand. A hook entry
 always exits 0, whatever it is given, and writes its own failures to the store root's log instead,
 which `recall status` shows: a nonzero exit from a turn-end hook reads as "the turn is not
-finished" to Claude Code and Codex. A command a person runs (`recall import`, a search, `recall status`) creates the project's store
+finished" to Claude Code and Codex. That guarantee does not depend on `session_recall.py` running
+at all: the registered command itself (`recall on`'s own `python3 "<entry>" hook EVENT --client
+RUNTIME; exit 0`) forces the overall exit status to 0 regardless of what runs before the
+semicolon — a missing or unreadable entry point, or one so old it predates the `hook` subcommand
+— while still passing through whatever that command printed on its own exit, so a due checkpoint's
+blocking JSON reaches the client unchanged. Every registered hook also carries an explicit
+timeout (15 seconds, except `SessionEnd`'s own 1-second cap, dictated by the client rather than by
+this), so a wedged call is killed rather than left to hang past what the shell trick alone could
+ever cover. `session_recall.py`'s own internal exit-0 handling (`run_hook_entry`, and a dedicated
+fallback when the `memory` package itself fails to import) is the defense-in-depth layer for when
+the entry point is reachable but broken, not the only line of defense. **A hook registered by an
+older `recall on` run must be re-registered** — running `recall on` again for each already-active
+client replaces the stored command with the current form; the kit never rewrites a client's own
+configuration on its own. A command a person runs (`recall import`, a search, `recall status`) creates the project's store
 on first use, in any repository. A hook and the OpenCode plugin create one at their first event
 only when the repository carries the harness profile (`docs/.doc-profile`). The startup text never
 creates one.

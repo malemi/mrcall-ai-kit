@@ -937,12 +937,40 @@ def cmd_slice(args, importer, mpaths, mstore):
         print(text)
 
 
+def _emergency_hook_log(detail):
+    """Review A8: `_load_memory()` used to run unconditionally, before the hook entry's own try
+    blocks even start, so a broken or incompatible `memory` package (an import error from a
+    stale or partially-installed copy) made every hook call raise straight out of `recall_main`
+    with no logging at all -- invisible to `recall status`'s own hook-log report, and dependent
+    purely on the registered command's own `; exit 0` (register.py) to avoid blocking a turn.
+    This is the one call this file ever makes before a hook's own try/except starts, so it gets
+    its own minimal, standalone fallback rather than depending on anything that just failed to
+    import: a second, narrower attempt at only `memory.paths` (lighter than the full `_load_
+    memory()`, and the one module every other hook-logging path already depends on), silently
+    giving up if even that fails."""
+    try:
+        sys.path.insert(0, _memory_sys_path())
+        import memory.paths as mpaths
+        log_path = mpaths.store_root() / "hook.log"
+        mpaths.ensure_private_dir(log_path.parent)
+        with open(log_path, "a") as handle:
+            handle.write(f"- - could not load the memory package for a hook call: {detail}\n")
+        mpaths.ensure_private_file_mode(log_path)
+    except Exception:
+        pass  # this fallback itself must never raise; the registered command's own `; exit 0` is the last line of defence.
+
+
 def recall_main(argv):
     global slices, register
-    importer, mpaths, mstore, slices, register = _load_memory()
     if argv and argv[0] == "hook":
+        try:
+            importer, mpaths, mstore, slices, register = _load_memory()
+        except Exception as exc:
+            _emergency_hook_log(exc)
+            return
         run_hook_entry(argv[1:], importer, mpaths, mstore)
         return
+    importer, mpaths, mstore, slices, register = _load_memory()
     # Two parents for the same three flags, so --project/--all-projects/--json work both before
     # and after the subcommand name (the contract and the generated docs use both orders). The
     # subparser copy defaults to SUPPRESS: argparse reparses the shared namespace at the
