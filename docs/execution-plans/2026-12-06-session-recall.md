@@ -2007,6 +2007,32 @@ Also corrected the history-shaped wording the review named in `docs/memory.md`'s
 line paragraph ("now", "This replaced an earlier rule") to state the current adjacency rule in
 the present tense, consistent with "docs describe the system as it is."
 
+### Review defects A1–A4, repaired
+
+An independent review of the merged M2/M3 code (its full text and
+reproduction scripts kept under `~/.local/state/mrcall-ai-kit/reviews/
+session-memory-20261206/review-defects/`) found four defects that could
+stop a session or lose data, each reproduced against the code before the
+fix and re-checked after it: A1, a hook whose script is missing, unreadable
+or too old blocks the turn, now made structurally impossible by the
+registered command's own trailing `; exit 0` plus an explicit timeout on
+every hook, with `uninstall.sh` no longer skipping unregistration over a
+`__pycache__`-only digest mismatch, and `session_recall.py`'s own `_load_
+memory()` failure on the hook path logged rather than raised; A2, one lone
+surrogate escape in stored text aborting the whole import, now sanitized at
+the write (`store._sanitize_text`) with a general per-file exception
+safety net in `importer._import_entry` as the backstop; A3, `import
+--rebuild` losing a reconciled message's reference when its session file
+is gone, moving an OpenCode message's reference when its matched
+prompt-history entry rotates out, and dropping a session whose linked
+worktree was removed, all three now kept by `store.apply_preserved_
+reconciliation` and `importer._belongs`'s own historical fallback; A4, the
+status precedence in `importer.py` that marked an incomplete read
+`unrelated` ahead of `partial`, now corrected. Each fix has a unit test
+that fails against the pre-fix code and passes against the fix, confirmed
+by reverting each change in isolation and re-running its own test. Not
+pursued here, by the task's own scope: A5–A7, B1–B4.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

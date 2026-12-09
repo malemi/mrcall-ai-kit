@@ -207,9 +207,17 @@ work does not start its next turn unaware. `status` shows the stop as
 **What the client decides.** A session in a prompting permission mode, `auto`
 included, accepts a peer message. A session in bypass-permissions mode holds it
 for its user's approval, outside the queue the adapter reads, unless that
-user's Claude settings accept inbound cross-session messages. The adapter
-asserts no mode and changes no setting. A supervisor session needs a prompting
-mode in which the kit CLI runs without a permission prompt.
+user's Claude settings accept inbound cross-session messages. The setting is
+`crossSessionInbound`, one of `accept`, `hold` or `refuse` (confirmed in the
+installed 2.1.323 binary's own strings); `hold` is what a bypass-permissions
+session falls back to by default. A held message can expire with no approval
+ever granted: the client's own enumerated outcome for a dropped hold names
+`expired`, "no one approved it before the approval deadline" — unconditional
+for a headless host, which has no approval surface at all, and also reachable
+on an interactive session whenever its own approval surface is not reached
+before that deadline passes. The adapter asserts no mode and changes no
+setting. A supervisor session needs a prompting mode in which the kit CLI runs
+without a permission prompt.
 
 **The fresh-context review.** The run is `claude -p --output-format json
 --json-schema … --restricted --no-session-persistence` in the review directory:
