@@ -10,19 +10,19 @@ This deliverable is a brief and local evidence package. Implementation, resumpti
 
 The local evidence root is `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/`.
 
-- [Complete available logs archive](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/logs.tar.gz)
-- [Supplemental state-root observations and collection tooling](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/supplemental-logs.tar.gz)
-- [Supplemental manifest](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/supplemental-manifest.json)
-- [Supplemental verification](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/supplemental-verification.json)
-- [Per-file source path, archive member, byte length and SHA-256 manifest](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/manifest.json)
-- [Archive checksum](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/logs.tar.gz.sha256)
-- [Archive verification result](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/verification.json)
-- [Collection changes and missing paths](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/collection-changes.json)
-- [Collection metadata and scope](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/exports/collection-metadata.json)
-- [Chronological execution export, JSON](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/exports/executions-chronological.json)
-- [Chronological execution export, TSV](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/exports/executions-chronological.tsv)
-- [Decision and intervention audit timeline](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/audit-decision-timeline.json)
-- [Intervention intents and delivery results](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/interventions.json)
+- Complete available logs archive: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/logs.tar.gz`
+- Supplemental state-root observations and collection tooling: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/supplemental-logs.tar.gz`
+- Supplemental manifest: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/supplemental-manifest.json`
+- Supplemental verification: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/supplemental-verification.json`
+- Per-file source path, archive member, byte length and SHA-256 manifest: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/manifest.json`
+- Archive checksum: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/logs.tar.gz.sha256`
+- Archive verification result: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/verification.json`
+- Collection changes and missing paths: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/collection-changes.json`
+- Collection metadata and scope: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/exports/collection-metadata.json`
+- Chronological execution export, JSON: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/exports/executions-chronological.json`
+- Chronological execution export, TSV: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/exports/executions-chronological.tsv`
+- Decision and intervention audit timeline: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/audit-decision-timeline.json`
+- Intervention intents and delivery results: `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/interventions.json`
 
 The principal archive preserves the available contents of the incident evidence trees, four consistent SQLite backups and complete table exports, selected native root and descendant rollouts including rotated files, and current installed/repository supervision source snapshots. The supplemental archive retains all four state roots' non-database files, including the observer's observation JSON records, the collection script and derived decision/intervention timelines. Historical artifacts retain original failures and later corrections. Full raw native logs can contain private reasoning, prompts, tool output and sensitive local material. Keep the evidence local and private. External publication requires a separately prepared redacted derivative.
 
@@ -157,4 +157,4 @@ The deliverable must include this brief, the log archive, per-file digests, all-
 
 Collection retained 30,948 principal archive members (12,976,373,976 uncompressed bytes; 7,712,682,964 compressed bytes). The metadata identifies 689 native threads. There are 314 missing historical native paths, listed individually; rotated files may retain some related history. One REMOTE rollout changed during capture, identified in `collection-changes.json`. Its archived bytes are a collection-time capture, not a claim that the live file was frozen.
 
-Verification completed successfully: all 30,948 principal and 83 supplemental archive members match their recorded byte lengths and SHA-256 digests. All four SQLite backups were independently checked against their complete table exports. The fresh brief review is retained in [brief-review.md](/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/brief-review.md). No implementation or baseline advancement was performed.
+Verification completed successfully: all 30,948 principal and 83 supplemental archive members match their recorded byte lengths and SHA-256 digests. All four SQLite backups were independently checked against their complete table exports. The fresh brief review is retained at `/home/mal/.local/share/mrcall-operational-evidence/2026-11-13/supervision-failure/brief-review.md`. No implementation or baseline advancement was performed.

@@ -166,6 +166,19 @@ the exact single managed block, obsolete layout conflicts, and baseline format
 and ancestry. It rejects active-context `##` headings other than `State now`,
 `Unresolved`, and `Next`; fenced content and the archive are handled separately.
 
+A link target must exist on disk AND be tracked by Git, in whichever
+repository actually holds it: `check_dead_links` runs `git -C <target's
+directory> ls-files --error-unmatch` against the target's own path, so a
+target inside a nested repository — a gitignored sub-repo in meta mode — is
+judged against that sub-repo's own index, never the outer one. Existing on
+disk is not enough on its own, because a stray gitignored file or an
+uncommitted new file passes that check only in the one working tree that
+happens to hold it and fails in every fresh clone; Git tracking is the
+question a clone actually faces. A reference to something that will never be
+in any Git repository — machine-local evidence, a generated artifact under
+the maintainer's home directory — is written as a plain path, not a Markdown
+link, so the gate never evaluates it.
+
 Required scope declarations remain in AGENTS, docs/README, and active-context:
 
 ```markdown

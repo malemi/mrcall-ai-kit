@@ -79,6 +79,11 @@ class DocCheckTests(unittest.TestCase):
             ["git", *args], cwd=self.root, text=True, capture_output=True, check=True
         )
 
+    def git_in(self, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, text=True, capture_output=True, check=True
+        )
+
     def check(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["python3", str(CHECKER), "--repo", str(self.root)],
@@ -266,6 +271,49 @@ class DocCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("dead link: (nowhere.md)", result.stdout)
         self.assertNotIn("packetSize", result.stdout)
+
+    def test_link_target_that_exists_but_is_untracked_is_reported(self) -> None:
+        """Existence alone passes only on the machine that still holds the
+        stray file; a fresh clone never gets it. Git tracking is the question
+        a clone actually faces, so the gate asks that instead."""
+        (self.root / "docs" / "loose.md").write_text("untracked\n", encoding="utf-8")
+        (self.root / "docs" / "link.md").write_text("[loose](loose.md)\n", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(
+            "docs/link.md → link target is not tracked by Git: (loose.md)",
+            result.stdout,
+        )
+
+    def test_link_to_a_tracked_target_passes(self) -> None:
+        (self.root / "docs" / "link.md").write_text("[readme](../README.md)\n", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_link_into_a_nested_repository_is_checked_against_its_own_index(self) -> None:
+        """Meta mode holds gitignored sub-repos; a link target inside one is
+        checked against that sub-repo's own Git index, not the outer one."""
+        nested = self.root / "docs" / "nested-repo"
+        nested.mkdir()
+        self.git_in(nested, "init")
+        self.git_in(nested, "config", "user.email", "tests@example.invalid")
+        self.git_in(nested, "config", "user.name", "Tests")
+        (nested / "tracked.txt").write_text("hi\n", encoding="utf-8")
+        self.git_in(nested, "add", "tracked.txt")
+        self.git_in(nested, "commit", "-m", "init")
+        (nested / "loose.txt").write_text("loose\n", encoding="utf-8")
+        (self.root / "docs" / "link.md").write_text(
+            "[tracked](nested-repo/tracked.txt)\n"
+            "[loose](nested-repo/loose.txt)\n",
+            encoding="utf-8",
+        )
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("nested-repo/tracked.txt", result.stdout)
+        self.assertIn(
+            "docs/link.md → link target is not tracked by Git: (nested-repo/loose.txt)",
+            result.stdout,
+        )
 
     def test_profile_schema_rejects_unknown_invalid_and_empty_values(self) -> None:
         (self.root / "docs" / ".doc-profile").write_text(

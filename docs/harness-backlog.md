@@ -63,18 +63,6 @@ loaded one; load every kit plugin in the installed client in a native trial, as
 the migration skill does with Claude Code hooks while `opencode-claude-hooks`
 is refused too.
 
-## OPEN — the gate accepts a link that only the maintainer's machine can follow
-
-**Logged**: 2026-12-08. The link check asks whether a target exists on disk
-(`check_dead_links` in `shared/scripts/doc-check.py`). A target outside the
-repository exists only on the machine that made it, and one Git ignores exists
-only in the checkout that made it, so the gate passes there and fails in
-another clone.
-`docs/briefs/2026-11-13-supervision-completion-failure.md` links fourteen files
-under the maintainer's home directory. Closing it: report a link whose target
-Git does not track, in the repository or in the nested repository that holds
-it, and write those fourteen as plain paths.
-
 ## OPEN — Codex supervision does not see a worker whose rollout is compressed
 
 **Logged**: 2026-12-08. The Codex transport finds a session's workers by

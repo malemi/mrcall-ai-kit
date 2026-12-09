@@ -219,7 +219,31 @@ def strip_code(text: str) -> str:
     return "\n".join(out)
 
 
+def is_git_tracked(path: Path) -> bool:
+    """True when Git tracks `path`, in the repository that holds it or a
+    nested one.
+
+    `git -C <dir>` walks up from `dir` to the nearest `.git`, so a link target
+    inside a nested repository (a gitignored sub-repo in meta mode) is checked
+    against that repository's own index, not the outer one. A target with no
+    enclosing Git repository at all — for example a path under the
+    maintainer's home directory that is not a checkout — reports untracked.
+    """
+    directory = path if path.is_dir() else path.parent
+    result = subprocess.run(
+        ["git", "-C", str(directory), "ls-files", "--error-unmatch", "--", str(path)],
+        capture_output=True, text=True,
+    )
+    return result.returncode == 0
+
+
 def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str]:
+    """A link is reported when its target does not exist, or exists but is not
+    tracked by Git. Existence alone passes on whatever machine happens to hold
+    the target — including the maintainer's own home directory, or a gitignored
+    file sitting in the working tree — and fails on every other checkout. The
+    Git-tracked check instead asks the question a fresh clone actually faces.
+    """
     errors: list[str] = []
     for doc in index_docs(root, index_file, harness_file):
         base = doc.parent
@@ -230,8 +254,13 @@ def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str
             target = target.split("#", 1)[0].strip()
             if not target:
                 continue
-            if not (base / target).exists():
+            candidate = base / target
+            if not candidate.exists():
                 errors.append(f"{doc.relative_to(root)} → dead link: ({m.group(1)})")
+            elif not is_git_tracked(candidate):
+                errors.append(
+                    f"{doc.relative_to(root)} → link target is not tracked by Git: ({m.group(1)})"
+                )
     return errors
 
 
