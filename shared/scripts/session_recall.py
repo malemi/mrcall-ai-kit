@@ -664,6 +664,13 @@ def _emit_checkpoint_request_if_due(client, event, session_id, root, payload):
     # has.
     if event == "PostToolUse" and client == "claude" and not checkpoint.claude_posttooluse_checkpoint_enabled():
         return
+    # Session-close repair, 2026-12-09 (checkpoint.CLAUDE_HEADLESS_OPT_IN_ENV's own comment): a
+    # non-interactive Claude Code run (`claude -p`/`--print`) gets this same block and its
+    # printed result changes to the hand-off, which a script reading that output never expects.
+    # Off by default; an interactive terminal session is unaffected.
+    if (client == "claude" and checkpoint.claude_session_is_headless(root, session_id)
+            and not checkpoint.claude_headless_checkpoint_enabled()):
+        return
     decision = checkpoint.decide_from_store(root, client, session_id)
     if not decision["due"]:
         return

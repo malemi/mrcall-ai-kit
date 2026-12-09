@@ -41,8 +41,12 @@ def main():
         {'type': 'command', 'command': f'python3 "{recall_entry}" hook Stop --client claude'}]}]}}
 
     memory_home = work / 'memory-store'
+    # This script drives a real `claude --print` run, a non-interactive invocation the
+    # session-close headless gate (checkpoint.CLAUDE_HEADLESS_OPT_IN_ENV) would otherwise skip;
+    # it is deliberately exercising the checkpoint path, so it opts in.
     env = dict(os.environ, MRCALL_KIT_MEMORY_HOME=str(memory_home),
-               MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='500')
+               MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS='500',
+               MRCALL_KIT_SESSION_MEMORY_CLAUDE_HEADLESS_CHECKPOINT='on')
     env.pop('MRCALL_KIT_SESSION_MEMORY', None)  # the router's own off-switch, unrelated to the checkpoint (B3a); harmless to clear
 
     # `--settings` only ADDS to the settings Claude would load otherwise ("load additional

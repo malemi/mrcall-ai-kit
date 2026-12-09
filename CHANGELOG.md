@@ -21,21 +21,27 @@ Release, after an optional first line naming the commit.
   --audit` lists a compaction with no checkpoint since the previous one.
   `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off` (its own dedicated variable, never the model
   router's own `MRCALL_KIT_SESSION_MEMORY`) or `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS`
-  override the default per machine. Claude Code's own default window is derived read-only from
-  the 43 real automatic compactions this machine's stores already held (200,000, not an earlier,
-  too-high 900,000 guessed from one coarse piped-growth session); real sessions confirmed Claude
-  Code complies with the request, including re-arming correctly across two real automatic
-  compactions in one session. Codex's own checkpoint request is opt-in and off by default
-  (`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on`): the retained real trials recorded zero
-  compliance, a recorded client limitation rather than a missed activation; Codex's own import,
-  search and after-compaction delivery are unaffected and confirmed working, including on
-  0.175.0. Claude Code's mid-turn (`PostToolUse`) request is also opt-in and off by default
+  override the default per machine. Claude Code's own default window (200,000 tokens) is derived
+  read-only from the real automatic compactions this machine's own stores hold; real sessions
+  confirm Claude Code complies with the request, including re-arming correctly across two real
+  automatic compactions in one session. Codex's own checkpoint request is opt-in and off by
+  default (`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on`): the retained real trials recorded
+  zero compliance, a recorded client limitation rather than a missed activation; Codex's own
+  import, search and after-compaction delivery are unaffected and confirmed working, including
+  on 0.175.0. Claude Code's mid-turn (`PostToolUse`) request is also opt-in and off by default
   (`MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on`): two real trials found the real
   API refusing the turn outright instead of answering; `recall on claude` registers the hook
-  itself only when that same opt-in is already on, so a default installation never runs it at
-  all and pays nothing per tool call, instead of the 0.3-0.8s it cost before this fix. Claude
-  Code's and OpenCode's hooks are already active on the maintainer's machine, so this is not
-  dormant by default once installed. See [`docs/memory.md`](docs/memory.md), "The checkpoint".
+  itself only when that same opt-in is already on, so a default installation pays nothing per
+  tool call. A non-interactive Claude Code run (`claude -p`/`--print`) gets no checkpoint request
+  either, regardless of the threshold, unless
+  `MRCALL_KIT_SESSION_MEMORY_CLAUDE_HEADLESS_CHECKPOINT=on` is set, so a headless script's
+  printed output no longer changes from the model's ordinary answer to the hand-off block; an
+  interactive terminal session is unaffected. OpenCode's own `context` hook, which already waits
+  on a `python3` subprocess before every model request, is now bounded at 5 seconds
+  (`opencode/plugins/memory.ts`'s own `RUN_TIMEOUT_MS`) so a stuck process cannot hang a turn.
+  Claude Code's and OpenCode's hooks are already active on the maintainer's machine, so this is
+  not dormant by default once installed. See [`docs/memory.md`](docs/memory.md), "The
+  checkpoint".
 
 ## v9.9.0 — 2026-12-09
 

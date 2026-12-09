@@ -59,7 +59,11 @@ def main():
     }}
 
     memory_home = work / 'memory-store'
-    env = dict(os.environ, MRCALL_KIT_MEMORY_HOME=str(memory_home))
+    # This script drives real `claude --print` runs, a non-interactive invocation the
+    # session-close headless gate (checkpoint.CLAUDE_HEADLESS_OPT_IN_ENV) would otherwise skip;
+    # it is deliberately exercising the checkpoint path, so it opts in.
+    env = dict(os.environ, MRCALL_KIT_MEMORY_HOME=str(memory_home),
+              MRCALL_KIT_SESSION_MEMORY_CLAUDE_HEADLESS_CHECKPOINT='on')
     env.pop('MRCALL_KIT_SESSION_MEMORY', None)
     env.pop('MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS', None)
 

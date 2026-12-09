@@ -377,6 +377,17 @@ def session_live_occupancy(conn, client, session_id):
     return (row['last_context_tokens'], row['last_context_window']) if row else (None, None)
 
 
+def session_front_end(conn, client, session_id):
+    """The front end `importer.py` last observed for this session (`session_meta`'s own third
+    element): Claude Code's literal `'interactive'` default or the client's own `entrypoint`
+    string (`'sdk-cli'` for a headless `claude --print`/`claude -p` run, confirmed native --
+    checkpoint.py's own `claude_session_is_headless` reads this for the headless opt-in gate).
+    `None` when the session has no row yet."""
+    row = conn.execute('SELECT front_end FROM sessions WHERE client=? AND session_id=?',
+                       (client, session_id)).fetchone()
+    return row['front_end'] if row else None
+
+
 def get_turn(conn, client, session_id, turn_id):
     row = conn.execute('SELECT * FROM turns WHERE client=? AND session_id=? AND turn_id=?',
                        (client, session_id, turn_id)).fetchone()

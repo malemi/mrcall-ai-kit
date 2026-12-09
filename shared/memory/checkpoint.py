@@ -59,12 +59,12 @@ _BLOCK_RE = re.compile(re.escape(_OPEN_DELIM) + r'\n(.*?)\n' + re.escape(_CLOSE_
 # `>` or `&`, so nothing in this text is ever altered by that -- or any other client's -- own
 # escaping, and the request never reads as already-escaped markup quoted for reference rather
 # than a live instruction.
-# Native D, continued: four wordings were tried natively against a real Codex session, this
+# Native D, continued: three wordings were tried natively against a real Codex session, this
 # "completion" framing included, none producing a recorded checkpoint there (docs/memory.md,
 # "Real-model compliance"); the SAME framing, on a real Claude Code session, produced a
 # complete, correctly delimited hand-off on every one of four real crossings in one long
 # session. Kept as the shipped wording on that evidence; Codex's own non-compliance is recorded
-# as a client limitation, not chased with a fifth wording.
+# as a client limitation, not chased with a fourth wording.
 REQUEST_TEXT = (
     f'<mrcall-kit-memory kind="{ENVELOPE_KIND}">\n'
     'Your last response is not finished yet: the required checkpoint has not been performed. '
@@ -162,15 +162,18 @@ OVERRIDE_ENV = 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS'
 # here, read by nothing else in this repository.
 CHECKPOINT_OFF_ENV = 'MRCALL_KIT_SESSION_MEMORY_CHECKPOINT'
 
-# Lead decision, 2026-12-09, before the M3 milestone review: five real trials (four single-
-# exchange wordings plus one real default-configuration compaction session) all reached a
-# genuine second real exchange on Codex and all five answered with no delimited block --
-# docs/memory.md, "Real-model compliance". Asking anyway would cost the operator one real extra
-# turn per crossing and record nothing. The code path stays, deliberately: the arithmetic, the
-# request text and the extraction are exactly what a future Codex version, or a different
-# delivery point, would need, and `recall status` can still show the resolved threshold for
-# Codex even while this keeps it from ever firing. Off by default; this one env var is the only
-# way to turn it on, and turning it on does not change the compliance finding above.
+# Lead decision, 2026-12-09, before the M3 milestone review: of the real trials run across this
+# milestone, two still have their evidence retained on disk -- one single-exchange trial against
+# the shipped wording, and the real default-configuration compaction session (two requests) --
+# and both recorded zero compliance (three requests total, none answered); the other wordings'
+# own evidence is no longer retained, so they are unverifiable rather than confirmed either way
+# (docs/memory.md, "Real-model compliance"). The two retained trials are enough on their own for
+# this decision: asking anyway would cost the operator one real extra turn per crossing and
+# record nothing. The code path stays, deliberately: the arithmetic, the request text and the
+# extraction are exactly what a future Codex version, or a different delivery point, would need,
+# and `recall status` can still show the resolved threshold for Codex even while this keeps it
+# from ever firing. Off by default; this one env var is the only way to turn it on, and turning
+# it on does not change the compliance finding above.
 CODEX_CHECKPOINT_OPT_IN_ENV = 'MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT'
 
 # Lead decision, 2026-12-09, milestone review of M3 (made while answering the review's own
@@ -186,10 +189,57 @@ CODEX_CHECKPOINT_OPT_IN_ENV = 'MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT'
 # result reproduced it, twice. This is a materially different and more serious risk than B5's
 # own cost finding: a real session crossing the threshold mid-turn could have that whole turn
 # fail with an API error, not merely answer slowly. Mirroring the Codex opt-in precedent exactly:
-# the mechanism stays (correct, fixture-tested, and `register.py` keeps registering `PostToolUse`
-# itself -- B5 found that cheap to leave registered), but the mid-turn REQUEST is never emitted
-# unless this one variable turns it on; Stop's own delivery is unaffected by this switch.
+# the mechanism stays (correct, fixture-tested), but the mid-turn REQUEST is never emitted unless
+# this one variable turns it on; Stop's own delivery is unaffected by this switch. Milestone
+# review of M3, round 2, finding R1: leaving `PostToolUse` registered unconditionally cost about
+# 0.09-0.22s per real tool call (not the 7ms first measured, which omitted this module's own
+# imports) for a request that is off by default anyway, so `register.py`'s `claude_events()` now
+# registers `PostToolUse` only when this same variable is already `on` at the moment `recall on
+# claude` runs; a default installation never registers it at all.
 CLAUDE_POSTTOOLUSE_OPT_IN_ENV = 'MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT'
+
+# Session-close repair, 2026-12-09: a non-interactive Claude Code run (`claude -p`/`--print`,
+# including every kit-launched headless script and every one of this milestone's own zero-spend
+# native checks) gets its turn blocked by the Stop-hook continuation exactly like an interactive
+# one, and the text the process prints changes from the model's ordinary answer to the
+# continuation's own delimited hand-off -- a real effect on whatever reads that process's
+# stdout, confirmed natively (`tests/memory_checkpoint_claude_native.py`'s own evidence: the
+# session file's `entrypoint` field reads `"sdk-cli"`, and the captured `stdout.log` holds the
+# hand-off block, never the fixture's first-turn ack). `recall status`'s own distinction is the
+# session record's own front end (`store.session_front_end`, `importer.session_meta`'s third
+# element): Claude Code writes the literal `'interactive'` default for its terminal and the
+# client's own `entrypoint` string otherwise, confirmed `'sdk-cli'` for `--print`/`-p`; no
+# Claude Code hook-input field (the `Stop`/`PostToolUse` payload itself) carries that
+# distinction directly, so this reads the session record the hook's own import already
+# refreshed, never the payload. Off by default: a headless run gets no checkpoint request
+# unless this variable turns it on; an interactive terminal session is unaffected either way.
+CLAUDE_HEADLESS_OPT_IN_ENV = 'MRCALL_KIT_SESSION_MEMORY_CLAUDE_HEADLESS_CHECKPOINT'
+
+
+def claude_headless_checkpoint_enabled(env=None):
+    """The checkpoint request is never sent to a non-interactive Claude Code session (`claude
+    -p`/`--print`) unless this variable is `on` -- see `CLAUDE_HEADLESS_OPT_IN_ENV`'s own
+    comment. An interactive terminal session is unaffected either way."""
+    env = os.environ if env is None else env
+    return env.get(CLAUDE_HEADLESS_OPT_IN_ENV, '').strip().lower() == 'on'
+
+
+def claude_session_is_headless(root, session_id, env=None):
+    """Whether Claude Code's own session record marks `session_id` non-interactive: the
+    client's own `entrypoint` field, stored as `sessions.front_end` by the import this hook
+    always runs before reaching this gate (`Stop`'s full `import_session`, `PostToolUse`'s own
+    `peek_live_occupancy` -- both call `session_meta`). `False` (fail open, the behaviour every
+    session had before this gate existed) when the store holds no row yet or the field is the
+    client's own literal `'interactive'` default."""
+    db_path = paths.project_db_path(root, env, ensure=False)
+    if not db_path.exists():
+        return False
+    conn = store.open_project_db(root, env)
+    try:
+        front_end = store.session_front_end(conn, 'claude', session_id)
+    finally:
+        conn.close()
+    return bool(front_end) and front_end != 'interactive'
 
 
 def claude_posttooluse_checkpoint_enabled(env=None):

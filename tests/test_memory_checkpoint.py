@@ -187,6 +187,53 @@ class ClaudePostToolUseOptInTests(unittest.TestCase):
             {checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV: 'ON'}))
 
 
+class ClaudeHeadlessOptInTests(unittest.TestCase):
+    """Session-close repair, 2026-12-09: a non-interactive Claude Code run (`claude -p`/
+    `--print`) gets no checkpoint request unless this opt-in is set; see
+    `checkpoint.CLAUDE_HEADLESS_OPT_IN_ENV`'s own comment."""
+
+    def test_disabled_unless_explicitly_on(self):
+        self.assertFalse(checkpoint.claude_headless_checkpoint_enabled({}))
+        self.assertFalse(checkpoint.claude_headless_checkpoint_enabled(
+            {checkpoint.CLAUDE_HEADLESS_OPT_IN_ENV: 'off'}))
+
+    def test_enabled_only_by_the_one_opt_in_value(self):
+        self.assertTrue(checkpoint.claude_headless_checkpoint_enabled(
+            {checkpoint.CLAUDE_HEADLESS_OPT_IN_ENV: 'on'}))
+        self.assertTrue(checkpoint.claude_headless_checkpoint_enabled(
+            {checkpoint.CLAUDE_HEADLESS_OPT_IN_ENV: 'ON'}))
+
+
+class ClaudeSessionIsHeadlessTests(unittest.TestCase):
+    """`claude_session_is_headless` reads `sessions.front_end`, never the hook payload: the
+    client's own `entrypoint` field (`'sdk-cli'` for `claude --print`, confirmed native) marks a
+    session non-interactive; the literal `'interactive'` default, or no row at all, does not."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store')}
+
+    def test_no_store_at_all_is_not_headless(self):
+        self.assertFalse(checkpoint.claude_session_is_headless(self.root, 'sess-none', env=self.env))
+
+    def test_interactive_front_end_is_not_headless(self):
+        conn = store.open_project_db(self.root, self.env)
+        store.upsert_session(conn, 'claude', 'sess-tui', '/tmp/x', 'interactive', 'fixture-model', 1.0, 2.0)
+        conn.commit()
+        conn.close()
+        self.assertFalse(checkpoint.claude_session_is_headless(self.root, 'sess-tui', env=self.env))
+
+    def test_sdk_cli_front_end_is_headless(self):
+        conn = store.open_project_db(self.root, self.env)
+        store.upsert_session(conn, 'claude', 'sess-sdk', '/tmp/x', 'sdk-cli', 'fixture-model', 1.0, 2.0)
+        conn.commit()
+        conn.close()
+        self.assertTrue(checkpoint.claude_session_is_headless(self.root, 'sess-sdk', env=self.env))
+
+
 class DecideNoProcessTests(unittest.TestCase):
     """`decide` itself starts no process and opens no socket: a plain SQLite file read plus
     arithmetic, driven by invented counters shaped as each client's own reader would hand them
@@ -508,6 +555,82 @@ class ClaudePostToolUseGateIntegrationTests(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self._call(self.env, 'Stop')
+        self.assertIn('decision', buf.getvalue())
+        self.assertIn('checkpoint-request', buf.getvalue())
+
+
+class ClaudeHeadlessGateIntegrationTests(unittest.TestCase):
+    """`_emit_checkpoint_request_if_due` itself, end to end: a Stop crossing that would fire for
+    an interactive session prints nothing and records nothing for a session whose own record
+    marks it non-interactive (`front_end` other than `'interactive'`), unless the headless
+    opt-in is set; an interactive session is unaffected either way."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store'),
+                    'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        conn = store.open_project_db(self.root, self.env)
+        store.upsert_session(conn, 'claude', 'sess-headless-gate', '/tmp/x', 'sdk-cli', 'fixture-model',
+                             1.0, 2.0, last_context_tokens=5000, last_context_window=200000)
+        store.upsert_session(conn, 'claude', 'sess-tui-gate', '/tmp/x', 'interactive', 'fixture-model',
+                             1.0, 2.0, last_context_tokens=5000, last_context_window=200000)
+        conn.commit()
+        conn.close()
+        sys.path.insert(0, str(ROOT / 'shared/scripts'))
+        global session_recall
+        import session_recall  # noqa: E402
+
+    def _call(self, env, session_id):
+        old_environ = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(env)
+        try:
+            session_recall._emit_checkpoint_request_if_due('claude', 'Stop', session_id, self.root, {})
+        finally:
+            os.environ.clear()
+            os.environ.update(old_environ)
+
+    def test_headless_session_gets_no_request_by_default(self):
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._call(self.env, 'sess-headless-gate')
+        self.assertEqual(buf.getvalue(), '')
+        conn = store.open_project_db(self.root, self.env)
+        try:
+            self.assertEqual(conn.execute(
+                "SELECT count(*) AS n FROM checkpoint_requests WHERE client='claude' "
+                "AND session_id='sess-headless-gate'").fetchone()['n'], 0)
+        finally:
+            conn.close()
+
+    def test_headless_session_fires_once_opted_in(self):
+        import io
+        import contextlib
+        env = dict(self.env, MRCALL_KIT_SESSION_MEMORY_CLAUDE_HEADLESS_CHECKPOINT='on')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._call(env, 'sess-headless-gate')
+        self.assertIn('decision', buf.getvalue())
+        self.assertIn('checkpoint-request', buf.getvalue())
+        conn = store.open_project_db(self.root, self.env)
+        try:
+            self.assertEqual(conn.execute(
+                "SELECT count(*) AS n FROM checkpoint_requests WHERE client='claude' "
+                "AND session_id='sess-headless-gate'").fetchone()['n'], 1)
+        finally:
+            conn.close()
+
+    def test_interactive_session_is_unaffected_by_the_headless_switch(self):
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self._call(self.env, 'sess-tui-gate')
         self.assertIn('decision', buf.getvalue())
         self.assertIn('checkpoint-request', buf.getvalue())
 
