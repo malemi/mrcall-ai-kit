@@ -756,7 +756,7 @@ def peek_live_occupancy(root, client, session_id, path=None, env=None, budget=No
     history at all.
 
     Milestone review of M3, finding B5: Claude's own `PostToolUse` registration (register.py's
-    `CLAUDE_EVENTS`; no other client registers it) called this module's own `import_session` on
+    `claude_events()`; no other client registers it) called this module's own `import_session` on
     every tool call, which always loads and normalizes the WHOLE prompt-history file first
     (`_load_prompt_history`, unconditionally, before `_import_entry` even checks whether the
     session file changed) -- measured 0.28-0.81s per call against this machine's real

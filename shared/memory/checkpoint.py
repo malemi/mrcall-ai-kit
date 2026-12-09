@@ -30,7 +30,7 @@ own design explicitly rejects for the checkpoint trigger ("A model call to decid
 Resurrecting either file's own logic would reintroduce exactly what was rejected. So this module
 holds the new arithmetic and text, and `shared/scripts/session_recall.py`'s own `_do_hook` --
 already the one place Claude's and Codex's registered `Stop` hook calls into (`register.py`'s
-`CLAUDE_EVENTS`/`CODEX_EVENTS`) -- calls it, reusing the proven block-once-on-`stop_hook_active`
+`claude_events()`/`CODEX_EVENTS`) -- calls it, reusing the proven block-once-on-`stop_hook_active`
 technique directly rather than through either retired/unrelated file.
 """
 from __future__ import annotations
