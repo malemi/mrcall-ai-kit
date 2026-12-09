@@ -171,31 +171,52 @@ when it is outside every Git repository, or when the repository that actually
 holds it both ignores it and does not track it — never merely for being
 untracked, since an ordinary new brief or plan a session links before its
 first `git add` is untracked and not ignored, and must keep passing. The
-target is resolved (symlinks and any `..` segments collapsed) before either
-question is asked: an unresolved relative link that climbs out of its own
-repository through `..` would otherwise walk the wrong chain of lexical
-parents looking for the nearest `.git`, since lexical `..` is not the real
-parent directory, and could resolve to the wrong repository, or to none,
-instead of correctly landing outside every repository. The repository that
-holds a (resolved) target is found by walking upward from the target's
-own path for a `.git` entry, never the outer repository's: a target inside a
-nested repository — a gitignored sub-repo in meta mode — is judged against
-that sub-repo's own ignore rules. One batched `git check-ignore --stdin`
-call per repository, not one per link, reports every target that repository
-both ignores and does not track; Git's own `check-ignore` already excludes a
-tracked path from that output "since they are not subject to exclude rules"
-(its own documentation), even one a later `.gitignore` pattern would
-otherwise match, so no separate `git ls-files` query is needed. A
-`check-ignore` call that itself fails — for example on a pathspec outside the
-repository — is reported rather than read as "nothing ignored". Existing on disk is not enough on its own, because
-a stray gitignored file passes that check only in the one working tree that
-happens to hold it and fails in every fresh clone; being actually ignored,
-not merely unstaged, is the question a clone actually faces. When the checked
+target's PARENT directory is resolved (symlinks and any `..` segments
+collapsed) before either question is asked, but its own final component
+never is: an unresolved relative link that climbs out of its own repository
+through `..` would otherwise walk the wrong chain of lexical parents looking
+for the nearest `.git`, since lexical `..` is not the real parent directory,
+and could resolve to the wrong repository, or to none, instead of correctly
+landing outside every repository — resolving the parent fixes that. Leaving
+the final component unresolved matters when the target itself is a tracked
+symlink: a fresh clone gets that exact symlink entry, unchanged, regardless
+of where it currently resolves on this machine, so it is judged by its own
+tracked status, never by fully following it to wherever it happens to point
+today. The repository that holds a target is found by walking upward from
+the target's own (parent-resolved) path for a `.git` entry, never the outer
+repository's: a target inside a nested repository — a gitignored sub-repo in
+meta mode — is judged against that sub-repo's own ignore rules. One batched
+`git check-ignore --stdin` call per repository, not one per link, reports
+every target that repository both ignores and does not track; Git's own
+`check-ignore` already excludes a tracked path from that output "since they
+are not subject to exclude rules" (its own documentation), even one a later
+`.gitignore` pattern would otherwise match, so no separate `git ls-files`
+query is needed. A `check-ignore` call that itself fails — for example on a
+pathspec outside the repository — is reported rather than read as "nothing
+ignored". Existing on disk is not enough on its own, because a stray
+gitignored file passes that check only in the one working tree that happens
+to hold it and fails in every fresh clone; being actually ignored, not
+merely unstaged, is the question a clone actually faces. When the checked
 repository itself has no `.git` at all, none of this is available, and the
 check falls back to existence alone. A reference to something that will
 never be in any Git repository — machine-local evidence, a generated
 artifact under the maintainer's home directory — is written as a plain path,
 not a Markdown link, so the gate never evaluates it.
+
+Migration staging (`doc-migrate.py`'s `validate_stage`) runs this same check
+against its staged proxy, which stands for the real repository, not a
+separate one: the proxy is created as a real sibling of the repository being
+migrated (`root.parent`), so a relative sibling link — the case the fixture
+brief ([`2026-11-06-migration-sibling-links.md`](briefs/2026-11-06-migration-sibling-links.md))
+exists to preserve, mrcall-cs's own links to sibling HB docs and cs-kernel —
+resolves through the staged proxy to the exact same real target it resolves
+to from the repository itself, which in practice is itself a Git repository
+that tracks the referenced file, judged against that real sibling
+repository's own state either way. No special-casing is needed for this: the
+rule stands exactly as stated, for a staged check and an ordinary one alike —
+a target in no Git repository at all is reported either way, matching a
+sibling reference that is genuinely not in any workspace repository (a
+maintainer's-machine-only path, the case the gate exists to catch).
 
 Required scope declarations remain in AGENTS, docs/README, and active-context:
 

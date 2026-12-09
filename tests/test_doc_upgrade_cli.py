@@ -41,6 +41,9 @@ class UpgradeCLI(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, text=True, capture_output=True, check=True)
 
+    def git_in(self, cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=True)
+
     def tree(self):
         result = {}
         for base, directories, files in os.walk(self.root):
@@ -190,11 +193,20 @@ class UpgradeCLI(unittest.TestCase):
         self.assertEqual(before, self.tree())
 
     def test_sibling_links_survive_cli_migration_and_rollback(self):
+        """A real workspace sibling — the case the brief
+        `docs/briefs/2026-11-06-migration-sibling-links.md` exists to support
+        (mrcall-cs's own links to sibling HB docs and cs-kernel) — is itself a
+        Git repository that tracks the referenced file; staging must present
+        that real repository state, not the staging mirror's own, so the gate
+        stays clean through inspect/dry-run/apply/rollback."""
         sibling = self.base / "shared"
         sibling.mkdir()
         target = sibling / "guide.md"
         target.write_text("Sibling documentation must stay unchanged.\n")
         target.chmod(0o640)
+        self.git_in(sibling, "init", "-b", "main")
+        self.git_in(sibling, "add", "guide.md")
+        self.git_in(sibling, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "sibling fixture")
         (self.root / "README.md").write_text("[Guide](../shared/guide.md)\n")
         (self.root / "docs/README.md").write_text(SCOPE + "[Guide](../../shared/guide.md)\n")
         before = self.tree()
@@ -210,6 +222,32 @@ class UpgradeCLI(unittest.TestCase):
         self.assertEqual(before, self.tree())
         self.assertEqual(sibling_before, (target.read_bytes(), target.stat().st_mode))
         self.assertEqual(list(self.base.glob(".doc-migrate-stage-*")), [])
+
+    def test_sibling_outside_any_git_repository_is_reported_by_gate_and_inspection(self):
+        """A sibling that is NOT itself a Git repository — unlike the
+        realistic case above — is the maintainer's-machine-only reference
+        the rule exists to catch, whether read through the plain gate or
+        through migration's own inspection, with a message a user can act on
+        (name the broken link and its target)."""
+        sibling = self.base / "shared"
+        sibling.mkdir()
+        target = sibling / "guide.md"
+        target.write_text("Sibling documentation with no Git repository of its own.\n")
+        (self.root / "README.md").write_text("[Guide](../shared/guide.md)\n")
+        gate = subprocess.run([sys.executable, str(SCRIPTS / "doc-check.py"), "--repo", str(self.root), "--json"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(gate.returncode, 1, gate.stdout + gate.stderr)
+        gate_result = json.loads(gate.stdout)
+        self.assertEqual(
+            gate_result["violations"]["DEAD LINKS"],
+            ["README.md → link target is not tracked by Git: (../shared/guide.md)"],
+        )
+        inspection = self.invoke("inspect", expected=1)
+        self.assertFalse(inspection["ready"])
+        self.assertEqual(
+            inspection["mechanical_validation"]["violations"]["DEAD LINKS"],
+            ["README.md → link target is not tracked by Git: (../shared/guide.md)"],
+        )
+        self.assertEqual(inspection["next_action"]["operation"], "repair-target-documentation")
 
     def test_missing_sibling_refuses_without_mutation(self):
         (self.root / "README.md").write_text("[Missing](../shared/absent.md)\n")

@@ -342,6 +342,47 @@ class DocCheckTests(unittest.TestCase):
         self.assertIsNone(checker.ignored_and_untracked(self.root, ["../outside-the-repo.txt"]))
         self.assertEqual(checker.ignored_and_untracked(self.root, []), set())
 
+    def test_tracked_symlink_target_passes_even_though_it_resolves_outside_the_repo(self) -> None:
+        """A fresh clone gets the tracked symlink entry itself, unchanged,
+        whatever it currently resolves to on this machine — so a link whose
+        target is a symlink is judged by the symlink entry's own tracked
+        status, never by fully following it to wherever it happens to point
+        today."""
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        external = Path(outside.name) / "external.md"
+        external.write_text("outside any repository\n", encoding="utf-8")
+        link_path = self.root / "docs" / "symlink.md"
+        link_path.symlink_to(external)
+        self.git("add", "docs/symlink.md")
+        self.git("commit", "-m", "track the symlink entry")
+        (self.root / "docs" / "doc.md").write_text("[sym](symlink.md)\n", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_ignored_symlink_entry_is_reported_even_though_an_untracked_one_passes(self) -> None:
+        """The symlink entry's own tracked status, not its resolved target,
+        decides this — so an untracked-but-not-ignored symlink passes like
+        any other unstaged new path (same rule the first fix established for
+        ordinary files), while the same symlink, gitignored, is reported."""
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        external = Path(outside.name) / "external.md"
+        external.write_text("outside any repository\n", encoding="utf-8")
+        link_path = self.root / "docs" / "symlink.md"
+        link_path.symlink_to(external)
+        (self.root / "docs" / "doc.md").write_text("[sym](symlink.md)\n", encoding="utf-8")
+        passing = self.check()
+        self.assertEqual(passing.returncode, 0, passing.stdout)
+
+        (self.root / ".gitignore").write_text("docs/symlink.md\n", encoding="utf-8")
+        reported = self.check()
+        self.assertEqual(reported.returncode, 1, reported.stdout)
+        self.assertIn(
+            "docs/doc.md → link target is not tracked by Git: (symlink.md)",
+            reported.stdout,
+        )
+
     def test_link_into_a_nested_repository_is_checked_against_its_own_index(self) -> None:
         """Meta mode holds gitignored sub-repos; a link target inside one is
         checked against that sub-repo's own Git ignore rules, not the outer

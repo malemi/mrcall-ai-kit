@@ -227,9 +227,11 @@ def enclosing_git_repo(path: Path) -> Path | None:
     the outer one, so the walk has to start at `path` itself. `.git` may be the
     ordinary directory or, inside a linked worktree, the file Git replaces it
     with; `Path.exists()` covers both. `None` means `path` is not inside any
-    Git repository at all.
+    Git repository at all. A `path` that is itself a symlink is never entered
+    (even one pointing at a directory): the walk starts at its own parent, so
+    the symlink is judged where it actually sits, not where it points.
     """
-    current = path if path.is_dir() else path.parent
+    current = path if path.is_dir() and not path.is_symlink() else path.parent
     while True:
         if (current / ".git").exists():
             return current
@@ -284,16 +286,23 @@ def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str
     session links before its first commit — is none of those and passes,
     exactly as it did before this check existed.
 
-    The target is resolved (symlinks and any `..` segments collapsed) before
-    its enclosing repository is looked up or its path is made relative to
-    that repository's root. A relative link that climbs out of its own
-    repository through `..` carries those `..` segments into its unresolved
-    path; walking that path's lexical parents to find the nearest `.git` then
+    The target's PARENT directory is resolved (symlinks and any `..` segments
+    collapsed) before its enclosing repository is looked up or its path is
+    made relative to that repository's root; the target's own final component
+    is never resolved. A relative link that climbs out of its own repository
+    through `..` carries those `..` segments into its unresolved path;
+    walking that path's lexical parents to find the nearest `.git` then
     climbs the wrong chain of directories (lexical `..` is not the real
     parent directory), so an escaping link could land back inside the very
     repository it left, or inside the wrong one, instead of correctly
-    resolving to no repository at all. Resolving first makes the walk match
-    the filesystem it is actually walking.
+    resolving to no repository at all. Resolving the parent makes that walk
+    match the filesystem it is actually walking. Not resolving the final
+    component matters when the target itself is a tracked symlink: following
+    it all the way through would judge whatever it happens to point at today
+    (possibly nothing a fresh clone's symlink would reach, if it is absolute
+    or machine-specific) instead of the symlink entry itself — and a tracked
+    symlink is exactly what a fresh clone gets, unchanged, regardless of
+    where it currently resolves on this machine.
 
     When `root` itself is not a Git repository at all, every one of those
     distinctions is unavailable (there is no repository to ask), so this falls
@@ -315,7 +324,8 @@ def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str
             if not candidate.exists():
                 errors.append(f"{doc.relative_to(root)} → dead link: ({m.group(1)})")
             elif root_is_repo:
-                pending.append((doc, m.group(1), candidate.resolve()))
+                effective = candidate.parent.resolve() / candidate.name
+                pending.append((doc, m.group(1), effective))
 
     groups: dict[Path | None, list[tuple[Path, str, Path]]] = {}
     for item in pending:

@@ -30,13 +30,18 @@ Release, after an optional first line naming the commit.
   existence-only check. `docs/briefs/2026-11-13-supervision-completion-
   failure.md`'s fourteen links into the maintainer's home directory are now
   plain paths instead of Markdown links the gate would otherwise have to
-  follow. The target is resolved (`..` collapsed, symlinks followed) before
-  that upward walk and before `git check-ignore` runs, and a `check-ignore`
+  follow. The target's parent directory is resolved (`..` collapsed,
+  symlinks followed) before that upward walk and before `git check-ignore`
+  runs, but the target's own final component never is, and a `check-ignore`
   call that itself fails (for example on a pathspec outside the repository)
   is now reported, not read as "nothing ignored" — a relative link that
   climbed out of its own repository through `..` used to walk the wrong
   lexical parent chain and pass silently even though the identical absolute
-  link to the same file was already reported.
+  link to the same file was already reported. Leaving the final component
+  unresolved means a link to a tracked symlink is judged by that symlink
+  entry's own tracked status, not by fully following it to wherever it
+  happens to resolve on this machine today; a fresh clone gets the same
+  tracked symlink entry regardless.
 - Codex supervision's `_scan_workers` now lists a worker's rollout under both
   its live `rollout-*.jsonl` name and its compressed, rotated `rollout-*.jsonl.zst`
   one, and reads either through the local `zstd` decompress `shared/memory/
