@@ -403,7 +403,7 @@ serve` process each cross a lowered threshold, block or inject exactly
 once, and record one valid checkpoint that answers the request; check 1 on
 Claude Code, where a below-threshold run adds no checkpoint and no turn;
 check 6 on OpenCode, where the off switch suppresses the request, and in the
-deterministic suite for the other two; check 7, the 47-case deterministic suite
+deterministic suite for the other two; check 7, the 49-case deterministic suite
 (`tests/test_memory_checkpoint.py`), including the re-arming rule, a
 compaction's own baseline reset, and a patched-out `subprocess`/`socket` to
 confirm the decision touches neither; `recall status --audit` read and

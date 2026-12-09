@@ -651,7 +651,7 @@ def _emit_checkpoint_request_if_due(client, event, session_id, root, payload):
     if event not in ("Stop", "PostToolUse"):
         return
     # Lead decision, 2026-12-09 (docs/memory.md, "Real-model compliance"): Codex's own checkpoint
-    # request is opt-in, off by default, because five real trials recorded zero compliance --
+    # request is opt-in, off by default, because no real trial recorded a hand-off there --
     # asking anyway would cost the operator a real extra turn for nothing. `checkpoint.decide_
     # from_store` is never even called for Codex here unless the opt-in is set.
     if client == "codex" and not checkpoint.codex_checkpoint_enabled():

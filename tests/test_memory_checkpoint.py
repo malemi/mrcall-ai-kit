@@ -157,7 +157,7 @@ class CheckpointOffTests(unittest.TestCase):
 
 class CodexCheckpointOptInTests(unittest.TestCase):
     """Lead decision, 2026-12-09: Codex's own checkpoint request is opt-in, off by default,
-    after five real trials recorded zero compliance (docs/memory.md, "Real-model compliance")."""
+    after the real trials recorded no hand-off (docs/memory.md, "Real-model compliance")."""
 
     def test_disabled_unless_explicitly_on(self):
         self.assertFalse(checkpoint.codex_checkpoint_enabled({}))
@@ -592,6 +592,50 @@ class ClaudeHeadlessGateIntegrationTests(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(old_environ)
+
+    def _off_switch_suppresses(self, client, session_id, extra_env):
+        import io
+        import contextlib
+        fired = io.StringIO()
+        with contextlib.redirect_stdout(fired):
+            self._call_client(dict(self.env, **extra_env), client, session_id)
+        self.assertIn('checkpoint-request', fired.getvalue())
+        conn = store.open_project_db(self.root, self.env)
+        conn.execute('DELETE FROM checkpoint_requests')
+        conn.commit()
+        conn.close()
+        silent = io.StringIO()
+        with contextlib.redirect_stdout(silent):
+            self._call_client(dict(self.env, MRCALL_KIT_SESSION_MEMORY_CHECKPOINT='off', **extra_env),
+                              client, session_id)
+        self.assertEqual(silent.getvalue(), '')
+        conn = store.open_project_db(self.root, self.env)
+        try:
+            self.assertEqual(conn.execute('SELECT count(*) AS n FROM checkpoint_requests').fetchone()['n'], 0)
+        finally:
+            conn.close()
+
+    def _call_client(self, env, client, session_id):
+        old_environ = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(env)
+        try:
+            session_recall._emit_checkpoint_request_if_due(client, 'Stop', session_id, self.root, {})
+        finally:
+            os.environ.clear()
+            os.environ.update(old_environ)
+
+    def test_off_switch_suppresses_a_due_request_on_claude(self):
+        self._off_switch_suppresses('claude', 'sess-tui-gate', {})
+
+    def test_off_switch_suppresses_a_due_request_on_codex(self):
+        conn = store.open_project_db(self.root, self.env)
+        store.upsert_session(conn, 'codex', 'sess-codex-off', '/tmp/x', 'codex-tui', 'fixture-model',
+                             1.0, 2.0, last_context_tokens=5000, last_context_window=200000)
+        conn.commit()
+        conn.close()
+        self._off_switch_suppresses('codex', 'sess-codex-off',
+                                    {'MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT': 'on'})
 
     def test_headless_session_gets_no_request_by_default(self):
         import io
