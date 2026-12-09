@@ -87,14 +87,26 @@ def tool_calls(content):
     return found
 
 
-def _count(state, item, at, keep):
-    """Add one model message's tokens to the cumulative counter; its records repeat the same usage."""
+def _count(state, item, at, keep, memory=False):
+    """Add one model message's tokens to the cumulative counter; its records repeat the same usage.
+
+    `memory=True` (task M3) also sets `state['last_context_tokens']`: this one request's own
+    prompt size (input + cache creation + cache read, never cumulative, never including this
+    same response's own output) -- the live occupancy `shared/memory/checkpoint.py`'s threshold
+    arithmetic needs. Read directly from `usage`, not from the cumulative `_[fresh, creation,
+    cached, output]` delta `state['recent']` already tracks for supervision's own running total,
+    because a delta can be zero on a record this function has already counted once (a line
+    rewritten with the same usage, or a later record repeating an earlier one's totals) while the
+    occupancy itself is still exactly what the last real request actually carried.
+    """
     message = item.get('message') if isinstance(item.get('message'), dict) else {}
     usage = message.get('usage') if isinstance(message.get('usage'), dict) else None
     if usage is None:
         return
     number = lambda key: usage[key] if type(usage.get(key)) is int and usage[key] > 0 else 0
     read = [number('input_tokens'), number('cache_creation_input_tokens'), number('cache_read_input_tokens'), number('output_tokens')]
+    if memory:
+        state['last_context_tokens'] = read[0] + read[1] + read[2]
     ident = message.get('id') if isinstance(message.get('id'), str) else item.get('uuid')
     counted = state['recent'].get(ident) or [0, 0, 0, 0]
     fresh, creation, cached, output = (max(0, new - old) for new, old in zip(read, counted))
@@ -301,7 +313,7 @@ def scan_claude_session(path, state, light=False, deadline=None, memory=False):
         if at is not None and kind != 'attachment':
             state['clock'] = at if read_at is None else max(read_at, at)
         if kind == 'assistant':
-            _count(state, item, at, 4 if light else 32)
+            _count(state, item, at, 4 if light else 32, memory=memory)
         if light or item.get('isSidechain'):
             continue
         turn = state['turn']
@@ -436,6 +448,23 @@ def scan_claude_session(path, state, light=False, deadline=None, memory=False):
     # ever looks at lines it has not seen before (an earlier call's findings are already a
     # catalog row by the time `claude_reader.read_session` reports them; see store.record_finding's
     # own de-duplication for why re-reporting an old one, if it ever happened, would be harmless).
+    # M3, memory-only: a turn this call leaves open (`state['turn']`) is otherwise never reported
+    # at all until some LATER turn starts and closes it (`close_turn` is called only from the
+    # mid-loop "a new turn starts" branch above) -- harmless for a turn still genuinely in
+    # progress (no `stop_reason` seen yet, `evidence` still `None`), but it means the single most
+    # important turn for this milestone's own checkpoint request -- the session's OWN LAST turn,
+    # the one a `Stop` hook fires right after -- would never be stored until some future turn
+    # happened to follow it, which a session the operator simply closes afterward never provides.
+    # Flushed here only when this read reached a genuine stopping point for it: `evidence` is set
+    # (a complete `stop_reason` of `end_turn`/`stop_sequence` was already seen -- never a
+    # tool-use turn still awaiting its result) and this call was not cut short by its own
+    # `deadline` (`incomplete`, task item 7) -- an incomplete read genuinely might still hold more
+    # of this same turn just past where it stopped. `main`'s own non-memory callers (supervision)
+    # never take this branch at all, so their own turn-closing timing is unchanged; `state['turn']`
+    # is cleared so neither this flush nor a later one reports it twice.
+    if memory and not incomplete and state.get('turn') is not None and state['turn'].get('evidence'):
+        ended.append(close_turn(state['turn'], 'completed', memory=memory))
+        state['turn'] = None
     # Both keys are memory-only (task B1): `main`'s own `_scan` returned a state dict with
     # neither, and supervision's own call never sets a `deadline` that could make `incomplete`
     # true anyway -- the key itself, not just its value, must stay out of what it receives.

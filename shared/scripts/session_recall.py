@@ -410,12 +410,64 @@ def cmd_reconcile(args, importer, mpaths, mstore):
         conn.close()
 
 
+def _checkpoint_audit(conn):
+    """M3, `recall status --audit`: every compaction with no VALID checkpoint recorded between
+    it and the previous one (or the session's own first message, for the first compaction) --
+    "compactions with no checkpoint since the previous one" (design contract). One row per such
+    gap: client, session, the compaction's own time and model."""
+    compactions = conn.execute(
+        "SELECT client, session_id, at, model FROM compactions ORDER BY client, session_id, at").fetchall()
+    gaps = []
+    previous_at = {}
+    for row in compactions:
+        key = (row["client"], row["session_id"])
+        lower = previous_at.get(key, 0) or 0
+        has_checkpoint = conn.execute(
+            "SELECT 1 FROM checkpoints WHERE client=? AND session_id=? AND at>? AND at<=? LIMIT 1",
+            (row["client"], row["session_id"], lower, row["at"])).fetchone() is not None
+        if not has_checkpoint:
+            gaps.append({"client": row["client"], "session_id": row["session_id"], "at": row["at"],
+                        "model": row["model"]})
+        previous_at[key] = row["at"]
+    return gaps
+
+
+def _resolved_thresholds(conn):
+    """M3, `recall status`: the threshold `checkpoint.py` resolves right now for each client this
+    project has a session for, with the most recently observed window where one exists (Codex),
+    so the reported number matches what the next hook call would actually use."""
+    import memory.checkpoint as checkpoint
+    result = {}
+    for client in ("claude", "codex", "opencode"):
+        row = conn.execute(
+            "SELECT last_context_window FROM sessions WHERE client=? AND last_context_window IS NOT NULL "
+            "ORDER BY last_at DESC LIMIT 1", (client,)).fetchone()
+        window = row["last_context_window"] if row else None
+        result[client] = checkpoint.resolve_threshold(client, model_context_window=window)
+    return result
+
+
+def _pending_checkpoint_requests(conn):
+    rows = conn.execute(
+        "SELECT client, session_id, at, context_tokens, threshold FROM checkpoint_requests "
+        "WHERE answered_at IS NULL ORDER BY at DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
 def cmd_status(args, importer, mpaths, mstore):
     root = _resolve_project(args, mpaths)
     _refresh(root, importer)
     conn = mstore.open_project_db(root)
     catalog = mstore.open_catalog_db()
     try:
+        if getattr(args, "audit", False):
+            gaps = _checkpoint_audit(conn)
+            print(json.dumps(gaps) if args.json else
+                  (f"{len(gaps)} compaction(s) with no checkpoint since the previous one." if gaps
+                   else "No compaction without a checkpoint since the previous one."))
+            for gap in ([] if args.json else gaps):
+                print(f"  {gap['client']}/{gap['session_id']} at {gap['at']} ({gap['model']})")
+            return
         counts = {}
         for row in conn.execute("SELECT client, origin, state, count(*) AS n FROM messages GROUP BY client, origin, state"):
             counts.setdefault(row["client"], {}).setdefault(row["origin"], {})[row["state"] or "n/a"] = row["n"]
@@ -447,15 +499,26 @@ def cmd_status(args, importer, mpaths, mstore):
         except OSError:
             hook_log_lines = []
         hook_log = {"failure_count": len(hook_log_lines), "recent": hook_log_lines[-5:]}
+        # M3 (a plan deliverable): the threshold the resolver would use right now for each
+        # client, the count of valid checkpoints recorded, and any request still unanswered.
+        checkpoint_counts = {}
+        for row in conn.execute("SELECT client, count(*) AS n FROM checkpoints GROUP BY client"):
+            checkpoint_counts[row["client"]] = row["n"]
+        thresholds = _resolved_thresholds(conn)
+        pending_requests = _pending_checkpoint_requests(conn)
         result = {"store": str(db_path), "size_bytes": db_path.stat().st_size if db_path.exists() else 0,
                   "counts": counts, "findings": findings, "compactions": compactions,
                   "after_compaction_deliveries": after_compaction_deliveries, "activation": activation,
-                  "last_import_at": last_import_at, "hook_log": hook_log}
+                  "last_import_at": last_import_at, "hook_log": hook_log,
+                  "checkpoints": checkpoint_counts, "checkpoint_thresholds": thresholds,
+                  "checkpoint_requests_pending": pending_requests}
         print(json.dumps(result, indent=2) if args.json else
               f"Store: {result['store']} ({result['size_bytes']} bytes)\nCounts: {counts}\n"
               f"Findings: {len(findings)}\nCompactions recorded: {len(compactions)}\n"
               f"After-compaction deliveries: {after_compaction_deliveries}\nActivation: {activation}\n"
-              f"Last import: {last_import_at}\nHook log: {hook_log}")
+              f"Last import: {last_import_at}\nHook log: {hook_log}\n"
+              f"Checkpoints: {checkpoint_counts}\nResolved thresholds: {thresholds}\n"
+              f"Pending checkpoint requests: {pending_requests}")
     finally:
         conn.close()
         catalog.close()
@@ -559,6 +622,43 @@ def _hook_log(mpaths, client, event, detail):
         pass  # the hook entry itself must never fail because its own logging did.
 
 
+def _emit_checkpoint_request_if_due(client, event, session_id, root, payload):
+    """M3: at a turn boundary (`Stop`) or mid-turn where the client allows it (`PostToolUse`),
+    ask arithmetic alone whether this session's own checkpoint is due, and if so print the one
+    JSON form Claude Code's and Codex's generic hooks already share (`{"decision": "block",
+    "reason": ...}` for `Stop`, continuing the turn once -- the same technique `claude/scripts/
+    reread-hook.py` and the retired `shared/scripts/auto_av.py` demonstrate; `checkpoint.py`'s own
+    docstring records why the new logic lives here instead of in either of those two files;
+    `{"hookSpecificOutput": {...,"additionalContext": ...}}` for `PostToolUse`, Claude's own
+    documented mid-turn channel).
+
+    Never loops: `payload.get("stop_hook_active")` (Claude's own replay flag on the second of the
+    two calls a block produces) is an unconditional "never block again" guard, belt-and-braces
+    over the arithmetic's own self-limiting re-arming rule (`checkpoint._latest_mark`: a still-
+    pending request already becomes the next baseline, so the ordinary one-response lag this
+    design accepts elsewhere never produces a second request for the same crossing on its own).
+    """
+    import memory.checkpoint as checkpoint
+    if checkpoint.memory_off() or not session_id:
+        return
+    if event == "Stop" and payload.get("stop_hook_active"):
+        return
+    if event not in ("Stop", "PostToolUse"):
+        return
+    decision = checkpoint.decide_from_store(root, client, session_id)
+    if not decision["due"]:
+        return
+    checkpoint.record_request(root, client, session_id, decision["current_tokens"], decision)
+    if event == "Stop":
+        print(json.dumps({"decision": "block", "reason": checkpoint.REQUEST_TEXT}))
+    elif event == "PostToolUse" and client == "claude":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                 "additionalContext": checkpoint.REQUEST_TEXT}}))
+    # Codex's own PostToolUse output field is not confirmed native (docs/memory.md, "Inside a
+    # turn"); its row there reads "turn boundary only" until that is observed, so no output is
+    # printed for client == "codex" here -- the Stop branch above still covers it at the boundary.
+
+
 def _do_hook(client, event, payload, importer, mpaths, slices):
     """The hook's actual work, independent of how `client`/`event`/`payload` were obtained
     (argparse's own `hook` subcommand, or the tolerant entry point below that bypasses it)."""
@@ -587,6 +687,11 @@ def _do_hook(client, event, payload, importer, mpaths, slices):
     elif event == "PreCompact" and client == "claude":
         print("<mrcall-kit-memory kind=\"after-compaction\">The session's own operator messages and latest "
               "checkpoint are restored after this compaction; summarize accordingly.</mrcall-kit-memory>")
+    elif event in ("Stop", "PostToolUse") and client in ("claude", "codex"):
+        try:
+            _emit_checkpoint_request_if_due(client, event, session_id, root, payload)
+        except Exception as exc:
+            _hook_log(mpaths, client, event, exc)
 
 
 def cmd_hook(args, importer, mpaths, mstore):
@@ -679,6 +784,31 @@ def cmd_slice(args, importer, mpaths, mstore):
         root = _resolve_project(args, mpaths)
         result = {"compacted": slices.has_compaction(root, args.client, args.session)}
         print(json.dumps(result) if args.json else str(result))
+    elif args.kind == "checkpoint-request":
+        # M3, OpenCode's own entry point: the plugin's `context` hook calls this before every
+        # request (the same hook already used for after-compaction delivery) and, on a due
+        # answer, adds `text` as a system part the SAME way -- this process never calls
+        # `ctx.client` itself, so it cannot inject anything on its own. `--opencode-model-limit`
+        # is the one input only the plugin can supply: the model's own configured context size,
+        # which this process has no file or socket to read live (`checkpoint.resolve_threshold`'s
+        # own docstring).
+        root = _resolve_project(args, mpaths)
+        if not args.session or not _store_creation_allowed(root, mpaths):
+            print(json.dumps({"text": ""}) if args.json else "")
+            return
+        try:
+            importer.import_session(root, "opencode", args.session, budget=AFTER_COMPACTION_IMPORT_BUDGET)
+        except Exception as exc:
+            sys.stderr.write(f"recall: import before checkpoint-request slice did not complete: {exc}\n")
+        import memory.checkpoint as checkpoint
+        text = ""
+        if not checkpoint.memory_off():
+            decision = checkpoint.decide_from_store(root, "opencode", args.session,
+                                                     opencode_model_limit=args.opencode_model_limit)
+            if decision["due"]:
+                checkpoint.record_request(root, "opencode", args.session, decision["current_tokens"], decision)
+                text = checkpoint.REQUEST_TEXT
+        print(json.dumps({"text": text}) if args.json else text)
     else:
         root = _resolve_project(args, mpaths)
         # The same store-creation gate as cmd_import's --client branch above, now for every
@@ -747,7 +877,8 @@ def recall_main(argv):
     reconcile_p.add_argument("--to")
     reconcile_p.add_argument("--nothing", action="store_true")
 
-    sub.add_parser("status", parents=[common_sub])
+    status_p = sub.add_parser("status", parents=[common_sub])
+    status_p.add_argument("--audit", action="store_true")
 
     import_p = sub.add_parser("import", parents=[common_sub])
     import_p.add_argument("--rebuild", action="store_true")
@@ -765,9 +896,10 @@ def recall_main(argv):
     hook_p.add_argument("--client", required=True, choices=("claude", "codex"))
 
     slice_p = sub.add_parser("slice", parents=[common_sub])
-    slice_p.add_argument("kind", choices=("startup", "after-compaction", "compacted"))
+    slice_p.add_argument("kind", choices=("startup", "after-compaction", "compacted", "checkpoint-request"))
     slice_p.add_argument("--client")
     slice_p.add_argument("--session")
+    slice_p.add_argument("--opencode-model-limit", type=int)
 
     for name in ("on", "off"):
         on_off_p = sub.add_parser(name, parents=[common_sub])

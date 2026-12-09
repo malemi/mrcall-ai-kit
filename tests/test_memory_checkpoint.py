@@ -1,0 +1,341 @@
+"""M3 deterministic suite: the checkpoint request, its threshold, and its extraction.
+
+Verification 7 of docs/execution-plans/2026-12-06-session-recall.md's M3: "A deterministic suite
+drives the decision with counters shaped as each client writes them, including growth past a
+second threshold and a compaction; the decision starts no process and opens no socket." Every
+fixture below is invented; none comes from a real session.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'shared'))
+
+from memory import checkpoint, store, importer, paths  # noqa: E402
+
+
+class ExtractCheckpointTests(unittest.TestCase):
+    def test_no_delimiters_returns_none(self):
+        self.assertEqual(checkpoint.extract_checkpoint('just an ordinary answer'), (None, None))
+
+    def test_well_formed_block_has_no_missing_fields(self):
+        text = (
+            'Here is my answer.\n\n<<<MRCALL-CHECKPOINT\n## Hand-off\n'
+            '- Goal: fixture goal\n- Constraints: fixture constraint\n- Decided: fixture decision\n'
+            '- Rejected: fixture rejection\n- State: fixture state\n- Next: fixture next\n'
+            '- Ask: fixture ask\nMRCALL-CHECKPOINT>>>\n\nback to the answer.'
+        )
+        body, missing = checkpoint.extract_checkpoint(text)
+        self.assertIn('fixture goal', body)
+        self.assertEqual(missing, [])
+
+    def test_missing_fields_are_named_not_discarded(self):
+        text = '<<<MRCALL-CHECKPOINT\n## Hand-off\n- Goal: fixture goal\nMRCALL-CHECKPOINT>>>'
+        body, missing = checkpoint.extract_checkpoint(text)
+        self.assertIsNotNone(body)
+        self.assertIn('Constraints', missing)
+        self.assertIn('Ask', missing)
+        self.assertNotIn('Goal', missing)
+
+    def test_open_without_close_is_not_a_block(self):
+        text = '<<<MRCALL-CHECKPOINT\n## Hand-off\n- Goal: fixture'
+        self.assertEqual(checkpoint.extract_checkpoint(text), (None, None))
+
+    def test_non_string_input(self):
+        self.assertEqual(checkpoint.extract_checkpoint(None), (None, None))
+
+
+class ResolveThresholdTests(unittest.TestCase):
+    def test_override_env_wins_over_everything(self):
+        env = {checkpoint.OVERRIDE_ENV: '12345'}
+        resolved = checkpoint.resolve_threshold('claude', env=env)
+        self.assertEqual(resolved['threshold'], 12345)
+        self.assertTrue(resolved['source'].startswith('override-'))
+        # Same override resolves identically for every client.
+        self.assertEqual(checkpoint.resolve_threshold('codex', env=env)['threshold'], 12345)
+        self.assertEqual(checkpoint.resolve_threshold('opencode', env=env)['threshold'], 12345)
+
+    def test_claude_env_window_within_bounds(self):
+        env = {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '200000'}
+        resolved = checkpoint.resolve_threshold('claude', env=env)
+        self.assertEqual(resolved['window'], 200000)
+        self.assertEqual(resolved['threshold'], 100000)
+        self.assertEqual(resolved['source'], 'env-CLAUDE_CODE_AUTO_COMPACT_WINDOW')
+
+    def test_claude_env_window_out_of_bounds_falls_back_to_default(self):
+        env = {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '50'}  # below CLAUDE_WINDOW_MIN
+        resolved = checkpoint.resolve_threshold('claude', env=env)
+        self.assertEqual(resolved['window'], checkpoint.CLAUDE_DEFAULT_WINDOW)
+        self.assertEqual(resolved['source'], 'default-unconfirmed')
+
+    def test_claude_settings_json_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp) / 'claude-home'
+            config_dir.mkdir()
+            (config_dir / 'settings.json').write_text(json.dumps({'autoCompactWindow': 300000}))
+            env = {'CLAUDE_CONFIG_DIR': str(config_dir)}
+            resolved = checkpoint.resolve_threshold('claude', env=env)
+            self.assertEqual(resolved['window'], 300000)
+            self.assertEqual(resolved['source'], 'settings.autoCompactWindow')
+
+    def test_claude_default_when_nothing_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {'CLAUDE_CONFIG_DIR': str(Path(tmp) / 'no-such-home')}
+            resolved = checkpoint.resolve_threshold('claude', env=env)
+            self.assertEqual(resolved['window'], checkpoint.CLAUDE_DEFAULT_WINDOW)
+            self.assertEqual(resolved['threshold'], checkpoint.CLAUDE_DEFAULT_WINDOW // 2)
+
+    def test_codex_observed_window_times_default_percent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {'CODEX_HOME': str(Path(tmp) / 'no-such-codex-home')}
+            resolved = checkpoint.resolve_threshold('codex', env=env, model_context_window=200000)
+            self.assertEqual(resolved['window'], int(200000 * checkpoint.CODEX_DEFAULT_PERCENT))
+            self.assertEqual(resolved['source'], 'observed-window*default-90pct')
+
+    def test_codex_no_observed_window_is_unresolved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {'CODEX_HOME': str(Path(tmp) / 'no-such-codex-home')}
+            resolved = checkpoint.resolve_threshold('codex', env=env)
+            self.assertIsNone(resolved['threshold'])
+            self.assertEqual(resolved['source'], 'unresolved-no-observed-window')
+
+    def test_codex_config_toml_absolute_limit_wins_over_observed_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            codex_home = Path(tmp) / 'codex-home'
+            codex_home.mkdir()
+            (codex_home / 'config.toml').write_text('model_auto_compact_token_limit = 150000\n')
+            env = {'CODEX_HOME': str(codex_home)}
+            resolved = checkpoint.resolve_threshold('codex', env=env, model_context_window=900000)
+            self.assertEqual(resolved['window'], 150000)
+            self.assertEqual(resolved['source'], 'config.model_auto_compact_token_limit')
+
+    def test_codex_config_toml_percent_overrides_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            codex_home = Path(tmp) / 'codex-home'
+            codex_home.mkdir()
+            (codex_home / 'config.toml').write_text('model_post_turn_compact_threshold_percent = 50\n')
+            env = {'CODEX_HOME': str(codex_home)}
+            resolved = checkpoint.resolve_threshold('codex', env=env, model_context_window=100000)
+            self.assertEqual(resolved['window'], 50000)
+            self.assertEqual(resolved['source'], 'observed-window*config-percent')
+
+    def test_opencode_model_limit_minus_buffer(self):
+        resolved = checkpoint.resolve_threshold('opencode', env={}, opencode_model_limit=100000)
+        self.assertEqual(resolved['window'], int(100000 * (1 - checkpoint.OPENCODE_DEFAULT_BUFFER)))
+        self.assertEqual(resolved['source'], 'model-limit-minus-10pct')
+
+    def test_opencode_no_limit_is_unresolved(self):
+        resolved = checkpoint.resolve_threshold('opencode', env={})
+        self.assertIsNone(resolved['threshold'])
+        self.assertEqual(resolved['source'], 'unresolved-no-model-limit')
+
+    def test_unknown_client_raises(self):
+        with self.assertRaises(ValueError):
+            checkpoint.resolve_threshold('unknown-client', env={})
+
+
+class MemoryOffTests(unittest.TestCase):
+    def test_off_flag(self):
+        self.assertTrue(checkpoint.memory_off({checkpoint.OFF_ENV: 'off'}))
+        self.assertTrue(checkpoint.memory_off({checkpoint.OFF_ENV: 'OFF'}))
+        self.assertFalse(checkpoint.memory_off({checkpoint.OFF_ENV: 'on'}))
+        self.assertFalse(checkpoint.memory_off({}))
+
+
+class DecideNoProcessTests(unittest.TestCase):
+    """`decide` itself starts no process and opens no socket: a plain SQLite file read plus
+    arithmetic, driven by invented counters shaped as each client's own reader would hand them
+    in (`current_tokens`, `model_context_window`/`opencode_model_limit`), with no client file,
+    no subprocess and no network socket touched anywhere in this class."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store')}
+        # Touching the store once, same as a real import would, so `decide` finds a project db.
+        conn = store.open_project_db(self.root, self.env)
+        conn.commit()
+        conn.close()
+
+    def test_below_threshold_is_not_due(self):
+        decision = checkpoint.decide(self.root, 'claude', 'sess-1', 10000, env=self.env,
+                                     model_context_window=None)
+        self.assertFalse(decision['due'])
+
+    def test_no_current_tokens_is_not_due(self):
+        decision = checkpoint.decide(self.root, 'claude', 'sess-1', None, env=self.env)
+        self.assertFalse(decision['due'])
+
+    def test_crossing_raw_occupancy_is_due(self):
+        # No compaction, no checkpoint, no pending request yet: judged against raw occupancy.
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        decision = checkpoint.decide(self.root, 'claude', 'sess-1', 1500, env=env)
+        self.assertTrue(decision['due'])
+        self.assertEqual(decision['baseline'], 0)
+
+    def test_pending_unanswered_request_becomes_the_new_baseline(self):
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        first = checkpoint.decide(self.root, 'codex', 'sess-2', 1500, env=env)
+        self.assertTrue(first['due'])
+        checkpoint.record_request(self.root, 'codex', 'sess-2', first['current_tokens'], first, env=env)
+        # A small extra turn (growth 1550 -> 1500 = +50) must NOT re-trigger: this is the
+        # exact-one-checkpoint-per-crossing guarantee, with no replay-flag needed at all.
+        second = checkpoint.decide(self.root, 'codex', 'sess-2', 1550, env=env)
+        self.assertFalse(second['due'])
+        self.assertEqual(second['baseline'], 1500)
+        # Growth past a SECOND full threshold from that same pending mark re-arms it.
+        third = checkpoint.decide(self.root, 'codex', 'sess-2', 2600, env=env)
+        self.assertTrue(third['due'])
+
+    def test_compaction_post_tokens_resets_the_baseline(self):
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        conn = store.open_project_db(self.root, env)
+        from memory.reader import Compaction
+        store.insert_compaction(conn, 'opencode', 'sess-3', Compaction(100.0, 'auto', 5000, 200, 'fixture', None))
+        conn.commit()
+        conn.close()
+        # Occupancy now sits just above the post-compaction baseline (200) but far below the
+        # raw threshold, so a stale pre-compaction baseline would wrongly call this due.
+        decision = checkpoint.decide(self.root, 'opencode', 'sess-3', 700, env=env)
+        self.assertFalse(decision['due'])
+        self.assertEqual(decision['baseline'], 200)
+        decision2 = checkpoint.decide(self.root, 'opencode', 'sess-3', 1300, env=env)
+        self.assertTrue(decision2['due'])
+
+    def test_valid_checkpoint_answers_the_pending_request_and_becomes_the_new_baseline(self):
+        import time
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        first = checkpoint.decide(self.root, 'claude', 'sess-4', 1500, env=env)
+        checkpoint.record_request(self.root, 'claude', 'sess-4', first['current_tokens'], first, env=env)
+        conn = store.open_project_db(self.root, env)
+        # The checkpoint's own turn ends strictly after the request was recorded, as it always
+        # does in real use (the request is asked, the continuation turn happens, it ends).
+        store.insert_checkpoint(conn, 'claude', 'sess-4', 'turn-1', time.time() + 1, 'fixture body',
+                                1500, [])
+        conn.commit()
+        pending = conn.execute(
+            "SELECT answered_at FROM checkpoint_requests WHERE client='claude' AND session_id='sess-4'").fetchone()
+        self.assertIsNotNone(pending['answered_at'])
+        conn.close()
+        decision = checkpoint.decide(self.root, 'claude', 'sess-4', 1600, env=env)
+        self.assertFalse(decision['due'])
+        self.assertEqual(decision['baseline'], 1500)
+
+    def test_no_store_at_all_is_not_due(self):
+        root = str(Path(self.tmp.name) / 'no-store-repo')
+        Path(root).mkdir()
+        decision = checkpoint.decide(root, 'claude', 'sess-5', 999999999,
+                                     env={**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'})
+        self.assertTrue(decision['due'])  # baseline is 0 when the project has no store yet at all.
+
+    def test_decide_from_store_reads_live_occupancy(self):
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        conn = store.open_project_db(self.root, env)
+        store.upsert_session(conn, 'codex', 'sess-6', '/tmp/x', 'exec', 'fixture-model', 1.0, 2.0,
+                             last_context_tokens=1500, last_context_window=200000)
+        conn.commit()
+        conn.close()
+        decision = checkpoint.decide_from_store(self.root, 'codex', 'sess-6', env=env)
+        self.assertTrue(decision['due'])
+        self.assertEqual(decision['current_tokens'], 1500)
+
+    def test_no_subprocess_or_socket_touched(self):
+        """Verification 7's own wording, checked directly: patch out subprocess/socket
+        construction for the duration of a `decide` call and confirm it never reaches them."""
+        import socket
+        import unittest.mock as mock
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        with mock.patch.object(subprocess, 'Popen', side_effect=AssertionError('decide started a process')), \
+             mock.patch.object(subprocess, 'run', side_effect=AssertionError('decide started a process')), \
+             mock.patch.object(socket.socket, '__init__', side_effect=AssertionError('decide opened a socket')):
+            checkpoint.decide(self.root, 'claude', 'sess-7', 1500, env=env)
+
+
+class ImporterExtractsCheckpointTests(unittest.TestCase):
+    """End to end through the real importer: a turn's own final answer carrying the delimited
+    block is stored as a checkpoint, on a fixture shaped like a real Claude Code session file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fixture-project').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fixture-project/fixture-session-ckpt.jsonl'
+
+    def write_session(self, records):
+        with open(self.session_path, 'w') as handle:
+            for record in records:
+                handle.write(json.dumps(record) + '\n')
+
+    def test_valid_checkpoint_block_in_final_answer_is_recorded(self):
+        cwd = str(self.repo)
+        checkpoint_body = (
+            'FIXTURE-ANSWER before the block.\n\n<<<MRCALL-CHECKPOINT\n## Hand-off\n'
+            '- Goal: fixture goal\n- Constraints: fixture constraint\n- Decided: fixture decision\n'
+            '- Rejected: fixture rejection\n- State: fixture state\n- Next: fixture next\n'
+            '- Ask: fixture ask\nMRCALL-CHECKPOINT>>>\n\nFIXTURE continuing after.'
+        )
+        self.write_session([
+            {'type': 'user', 'uuid': 'op-ckpt-1', 'sessionId': 'fixture-session-ckpt',
+             'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd, 'entrypoint': 'cli',
+             'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FIXTURE-REQUEST please continue'}},
+            {'type': 'assistant', 'uuid': 'asst-ckpt-1', 'sessionId': 'fixture-session-ckpt',
+             'timestamp': '2026-01-01T00:00:05Z',
+             'message': {'role': 'assistant', 'model': 'fixture-model', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': checkpoint_body}],
+                         'usage': {'input_tokens': 10, 'cache_creation_input_tokens': 20,
+                                   'cache_read_input_tokens': 5, 'output_tokens': 7}}},
+        ])
+        stats = importer.import_project(self.repo, env=self.env, clients=['claude'])
+        self.assertEqual(stats['claude']['checkpoints_added'], 1)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute("SELECT * FROM checkpoints WHERE client='claude'").fetchone()
+        self.assertIn('fixture goal', row['text'])
+        self.assertEqual(json.loads(row['missing_fields_json']), [])
+        self.assertEqual(row['context_tokens'], 35)  # 10 + 20 + 5, never the output tokens.
+        session_row = conn.execute(
+            "SELECT last_context_tokens FROM sessions WHERE client='claude'").fetchone()
+        self.assertEqual(session_row['last_context_tokens'], 35)
+        conn.close()
+        # Re-importing with nothing new must not duplicate the one checkpoint already recorded.
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        self.assertEqual(conn.execute("SELECT count(*) AS n FROM checkpoints").fetchone()['n'], 1)
+        conn.close()
+
+    def test_answer_with_no_block_adds_no_checkpoint(self):
+        cwd = str(self.repo)
+        self.write_session([
+            {'type': 'user', 'uuid': 'op-plain-1', 'sessionId': 'fixture-session-ckpt',
+             'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd, 'entrypoint': 'cli',
+             'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FIXTURE-REQUEST plain'}},
+            {'type': 'assistant', 'uuid': 'asst-plain-1', 'sessionId': 'fixture-session-ckpt',
+             'timestamp': '2026-01-01T00:00:05Z',
+             'message': {'role': 'assistant', 'model': 'fixture-model', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': 'FIXTURE-PLAIN-ANSWER, nothing delimited here'}]}},
+        ])
+        stats = importer.import_project(self.repo, env=self.env, clients=['claude'])
+        self.assertEqual(stats['claude']['checkpoints_added'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

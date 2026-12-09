@@ -114,6 +114,39 @@ function importSession(ctx: any, sessionID: string): void {
   })
 }
 
+/**
+ * M3: the model's own configured context limit for this session, best-effort. Neither the
+ * `context` hook's own `input` nor `ctx.session.get` is confirmed to carry this directly in the
+ * installed version, so this tries the provider catalogue (`ctx.client.config.providers()`)
+ * against the session's own `model`/`providerID`; any failure, or a session whose model this
+ * catalogue does not name, leaves it `undefined` -- `checkpoint.resolve_threshold` then answers
+ * "unresolved-no-model-limit" and asks for nothing, rather than guessing a number.
+ */
+async function modelContextLimit(ctx: any, sessionID: string): Promise<number | undefined> {
+  try {
+    const info = await ctx.session.get({ sessionID })
+    const providerID = info?.model?.providerID ?? info?.providerID
+    const modelID = info?.model?.modelID ?? info?.modelID
+    if (!providerID || !modelID) return undefined
+    const providers = await ctx.client.config.providers()
+    const provider = (providers?.data?.providers ?? providers?.providers ?? []).find((p: any) => p.id === providerID)
+    const model = provider?.models?.[modelID]
+    const limit = model?.limit?.context
+    return typeof limit === "number" && limit > 0 ? limit : undefined
+  } catch (error) {
+    dbg("modelContextLimit-error", sessionID, String(error))
+    return undefined
+  }
+}
+
+async function checkpointRequestText(directory: string, sessionID: string, ctx: any): Promise<string> {
+  const limit = await modelContextLimit(ctx, sessionID)
+  const args = ["--project", directory, "slice", "checkpoint-request", "--client", "opencode", "--session", sessionID]
+  if (limit) args.push("--opencode-model-limit", String(limit))
+  const { status, stdout } = await run(args)
+  return status === 0 ? stdout.trim() : ""
+}
+
 async function checkStoreForCompaction(directory: string, sessionID: string): Promise<boolean> {
   const { status, stdout } = await run(
     ["--project", directory, "slice", "compacted", "--client", "opencode", "--session", sessionID, "--json"])
@@ -139,8 +172,8 @@ export default {
     ctx.session.hook("context", async (input: any) => {
       const sessionID = input.sessionID
       if (!sessionID) return
+      const directory = await sessionDirectory(ctx, sessionID)
       if (delivery.needsStoreCheck(sessionID) || delivery.needsRecompute(sessionID)) {
-        const directory = await sessionDirectory(ctx, sessionID)
         if (!directory) {
           dbg("context-hook-no-directory", sessionID)
           delivery.recordStoreChecked(sessionID, false)
@@ -162,6 +195,19 @@ export default {
       if (text) {
         input.system.push({ type: "text", text })
         dbg("delivery", sessionID, text.length)
+      }
+
+      // M3: the checkpoint request, independent of the after-compaction text above and never
+      // cached the same way -- the Python-side arithmetic (`checkpoint.decide_from_store`)
+      // already answers "" on every call after the one that found a crossing due, until either
+      // the hand-off lands or growth crosses a fresh threshold, so no per-session state is kept
+      // here at all; asking again every request costs one cheap, idempotent subprocess call.
+      if (directory) {
+        const checkpointText = await checkpointRequestText(directory, sessionID, ctx)
+        if (checkpointText) {
+          input.system.push({ type: "text", text: checkpointText })
+          dbg("checkpoint-request", sessionID, checkpointText.length)
+        }
       }
     })
 

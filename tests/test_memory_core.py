@@ -174,7 +174,16 @@ class ImporterFixtureTests(unittest.TestCase):
             }) + '\n')
         stats2 = importer.import_project(self.repo, env=self.env, clients=['claude'])
         self.assertEqual(stats2['claude']['messages_added'], 1)
-        self.assertEqual(stats2['claude']['turns_added'], 1)
+        # M3: this call closes TWO genuinely new turns, never a duplicate -- the fixture's own
+        # trailing turn from the first call (sdk-1, index 3, still open when that call ended) is
+        # closed here as before, by op-2 starting; op-2's OWN turn is now ALSO flushed within
+        # this same call, because this read reaches real completion evidence for it (asst-2's
+        # `stop_reason: end_turn`) before stopping -- `session_scan.py`'s own EOF-flush, gated to
+        # `memory=True`, added so the session's actual LAST turn is never left unstored until
+        # some future turn happens to follow it (the case the M3 checkpoint request depends on:
+        # the turn a `Stop` hook fires right after). Gap F's own property -- "report only what
+        # actually arrived" -- still holds: both are new, neither is counted twice.
+        self.assertEqual(stats2['claude']['turns_added'], 2)
         self.assertEqual(stats2['claude']['compactions_added'], 1)
 
         # A third import, nothing new since the second, adds nothing at all.
@@ -929,8 +938,11 @@ class StartupAndAfterCompactionSliceTests(unittest.TestCase):
         importer.import_project(self.repo, env=self.env, clients=['claude'])
         conn = store.open_project_db(self.repo, self.env)
         try:
-            conn.execute('INSERT INTO checkpoints(client, session_id, at, text, state) VALUES(?,?,?,?,?)',
-                         ('claude', 'sckp', 2000.0, 'FXCKPHEAD ' + ('漢' * 6000), None))
+            # M3: `turn_id` is NOT NULL (the dedup key `importer.py`'s own checkpoint extraction
+            # always supplies); this fixture only cares about `after_compaction_slice`'s own
+            # bound, not about which turn produced the checkpoint, so any value satisfies it.
+            conn.execute('INSERT INTO checkpoints(client, session_id, at, text, state, turn_id) VALUES(?,?,?,?,?,?)',
+                         ('claude', 'sckp', 2000.0, 'FXCKPHEAD ' + ('漢' * 6000), None, 'fixture-turn'))
             conn.commit()
         finally:
             conn.close()

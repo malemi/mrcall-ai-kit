@@ -10,9 +10,14 @@ from . import paths
 
 PROJECT_SCHEMA = """
 PRAGMA journal_mode=WAL;
+-- M3: `last_context_tokens` is this session's own live occupancy, as of the most recent read --
+-- a reader's own cursor carries it opportunistically (Codex and OpenCode already tracked it for
+-- their own compaction records; Claude's `session_scan.py` now does too), never recomputed from
+-- the client file again just to answer a threshold question.
 CREATE TABLE IF NOT EXISTS sessions(
     client TEXT NOT NULL, session_id TEXT NOT NULL, working_dir TEXT, front_end TEXT, model TEXT,
-    first_at REAL, last_at REAL, PRIMARY KEY(client, session_id));
+    first_at REAL, last_at REAL, last_context_tokens INTEGER, last_context_window INTEGER,
+    PRIMARY KEY(client, session_id));
 CREATE TABLE IF NOT EXISTS turns(
     client TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
     started_at REAL, ended_at REAL, final_answer TEXT, files_json TEXT, commands_json TEXT,
@@ -36,8 +41,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS compactions_idx ON compactions(client, session
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     text, locator UNINDEXED, client UNINDEXED, session_id UNINDEXED, at UNINDEXED,
     origin UNINDEXED, is_operator UNINDEXED, reference UNINDEXED);
+-- M3: one row per VALID hand-off `shared/memory/checkpoint.py` extracted from a turn's own
+-- final answer. `turn_id` is the dedup key (a reader that re-emits an already-seen turn, or a
+-- turn whose final answer this call only now completed, must not duplicate the one checkpoint
+-- that turn's own answer carries); `context_tokens` is this session's own live occupancy at
+-- request time, carried through so a LATER session's re-arming arithmetic
+-- (`checkpoint._latest_mark`) never has to re-read a client file to find it again.
+-- `turn_id` defaults to '' rather than staying NULL for a checkpoint this module itself always
+-- supplies one for (`importer.py`'s own call never omits it): SQLite's UPSERT target must name a
+-- real UNIQUE/PRIMARY KEY constraint, and a UNIQUE index still lets any number of NULLs through
+-- unconflicted, which would have silently let a second checkpoint for the same turn duplicate.
 CREATE TABLE IF NOT EXISTS checkpoints(
-    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT);
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, text TEXT, state TEXT,
+    turn_id TEXT NOT NULL, context_tokens INTEGER, missing_fields_json TEXT,
+    UNIQUE(client, session_id, turn_id));
+-- M3: one row per time the checkpoint request was actually issued (the Stop-block reason text,
+-- or the OpenCode system part); `answered_at` is set once a later VALID checkpoint lands for
+-- this session, so `recall status` can show "any request left unanswered" (design contract) and
+-- so the re-arming arithmetic treats a still-pending request's own `context_tokens` as the
+-- current baseline (never re-requesting on bare repetition, only on further growth).
+CREATE TABLE IF NOT EXISTS checkpoint_requests(
+    client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, context_tokens INTEGER,
+    threshold INTEGER, window_size INTEGER, source TEXT, answered_at REAL);
 -- D13 (native, round 2): one row per delivery of the after-compaction text. On a client with no
 -- hook after a compaction at all (none of the three, today) and on OpenCode specifically -- the
 -- client itself stores the `context` hook's own text nowhere -- this row and the plugin's own
@@ -59,10 +84,10 @@ CREATE TABLE IF NOT EXISTS incomplete_imports(
 # column failed with a raw database error (task item 4: a store built by an earlier commit hit
 # "table search has no column named reference" on every `import`/`search`). `PRAGMA
 # user_version` records which shape a given project database was last written in.
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 3
 
 _PROJECT_TABLES = ('sessions', 'turns', 'messages', 'compactions', 'search', 'checkpoints',
-                   'after_compaction_deliveries')
+                   'after_compaction_deliveries', 'checkpoint_requests')
 
 
 class LayoutMismatch(ValueError):
@@ -253,17 +278,30 @@ def set_message_state(conn, client, session_id, msg_id, state):
                 (state, client, session_id, msg_id))
 
 
-def upsert_session(conn, client, session_id, working_dir, front_end, model, first_at, last_at):
+def upsert_session(conn, client, session_id, working_dir, front_end, model, first_at, last_at,
+                   last_context_tokens=None, last_context_window=None):
     conn.execute("""
-        INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at)
-        VALUES(?,?,?,?,?,?,?)
+        INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at,
+                             last_context_tokens, last_context_window)
+        VALUES(?,?,?,?,?,?,?,?,?)
         ON CONFLICT(client, session_id) DO UPDATE SET
             working_dir=COALESCE(excluded.working_dir, working_dir),
             front_end=COALESCE(excluded.front_end, front_end),
             model=COALESCE(excluded.model, model),
             first_at=MIN(COALESCE(first_at, excluded.first_at), COALESCE(excluded.first_at, first_at)),
-            last_at=MAX(COALESCE(last_at, excluded.last_at), COALESCE(excluded.last_at, last_at))
-    """, (client, session_id, working_dir, front_end, model, first_at, last_at))
+            last_at=MAX(COALESCE(last_at, excluded.last_at), COALESCE(excluded.last_at, last_at)),
+            last_context_tokens=COALESCE(excluded.last_context_tokens, last_context_tokens),
+            last_context_window=COALESCE(excluded.last_context_window, last_context_window)
+    """, (client, session_id, working_dir, front_end, model, first_at, last_at,
+          last_context_tokens, last_context_window))
+
+
+def session_live_occupancy(conn, client, session_id):
+    """`(last_context_tokens, last_context_window)` for `checkpoint.py`'s own threshold
+    arithmetic; `(None, None)` for a session not yet recorded."""
+    row = conn.execute('SELECT last_context_tokens, last_context_window FROM sessions WHERE client=? AND session_id=?',
+                       (client, session_id)).fetchone()
+    return (row['last_context_tokens'], row['last_context_window']) if row else (None, None)
 
 
 def get_turn(conn, client, session_id, turn_id):
@@ -358,6 +396,33 @@ def insert_compaction(conn, client, session_id, compaction):
     """, (compaction.trigger, compaction.pre_tokens, compaction.post_tokens, compaction.model, compaction.window,
           client, session_id, compaction.at))
     return False
+
+
+def insert_checkpoint(conn, client, session_id, turn_id, at, text, context_tokens, missing_fields):
+    """One VALID hand-off per turn (M3). Returns True for a genuinely new row; a repeat of an
+    already-recorded turn's own checkpoint (a reader that re-emits a turn it has already
+    reported) is a no-op, never a duplicate. Marks every still-unanswered request of this
+    session as answered as of `at` -- the task names no finer correlation than "a later valid
+    checkpoint answers whatever was still open", and a session asks for at most one at a time
+    (`checkpoint._latest_mark`'s own baseline rule)."""
+    cursor = conn.execute("""
+        INSERT INTO checkpoints(client, session_id, at, text, state, turn_id, context_tokens, missing_fields_json)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(client, session_id, turn_id) DO NOTHING
+    """, (client, session_id, at, text, 'received', turn_id, context_tokens, json.dumps(list(missing_fields or []))))
+    if cursor.rowcount == 0:
+        return False
+    conn.execute(
+        'UPDATE checkpoint_requests SET answered_at=? WHERE client=? AND session_id=? AND answered_at IS NULL AND at<=?',
+        (at, client, session_id, at))
+    return True
+
+
+def insert_checkpoint_request(conn, client, session_id, at, context_tokens, threshold, window_size, source):
+    conn.execute(
+        'INSERT INTO checkpoint_requests(client, session_id, at, context_tokens, threshold, window_size, source, '
+        'answered_at) VALUES(?,?,?,?,?,?,?,NULL)',
+        (client, session_id, at, context_tokens, threshold, window_size, source))
 
 
 def insert_after_compaction_delivery(conn, client, session_id, at, num_bytes, compaction_at=None):

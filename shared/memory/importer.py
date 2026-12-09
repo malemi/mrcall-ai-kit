@@ -18,7 +18,7 @@ import sqlite3
 import sys
 import time
 
-from . import store, paths, origin, match
+from . import store, paths, origin, match, checkpoint
 from .reader import ReaderError
 
 CLIENT_MODULES = {'claude': 'claude_reader', 'codex': 'codex_reader', 'opencode': 'opencode'}
@@ -312,7 +312,7 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
     except ReaderError as error:
         store.record_finding(catalog, client, entry.path, 'unreadable', str(error), time.time())
         return {'files_unreadable': 1}
-    stats = {'files_scanned': 1, 'messages_added': 0, 'turns_added': 0, 'compactions_added': 0}
+    stats = {'files_scanned': 1, 'messages_added': 0, 'turns_added': 0, 'compactions_added': 0, 'checkpoints_added': 0}
     working_dir = model = front_end = None
     if hasattr(reader, 'session_meta'):
         working_dir, model, front_end = reader.session_meta(result.cursor)
@@ -350,7 +350,13 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
         ats += [turn.started_at for turn in turns if turn.started_at is not None]
         first_at = min(ats) if ats else None
         last_at = max(ats) if ats else None
-        store.upsert_session(project_db, client, session_id, working_dir, front_end, model, first_at, last_at)
+        # M3: opportunistic, never a reason to fail the import -- not every reader's cursor
+        # carries these keys yet, and `result.cursor` can be a plain dict with no such entry at all.
+        cursor_dict = result.cursor if isinstance(result.cursor, dict) else {}
+        last_context_tokens = cursor_dict.get('last_context_tokens')
+        last_context_window = cursor_dict.get('last_context_window')
+        store.upsert_session(project_db, client, session_id, working_dir, front_end, model, first_at, last_at,
+                             last_context_tokens=last_context_tokens, last_context_window=last_context_window)
         # A client's history can be complete only for one front end (OpenCode's TUI): a session
         # from another front end on that client gets rule 4, not rule 5, even though the client
         # as a whole has no complete history.
@@ -428,6 +434,22 @@ def _import_entry(reader, client, project_db, catalog, root, entry, history_by_s
             for compaction in result.compactions:
                 if store.insert_compaction(project_db, client, session_id, compaction):
                     stats['compactions_added'] += 1
+            # M3: every turn's own final answer is checked for the delimited hand-off -- scoped
+            # to `own_belongs`, like compactions just above, because a checkpoint is the SESSION's
+            # own account, which belongs to the project that is its own working directory, never
+            # to a project it only happened to touch a file in. Checked on every client alike,
+            # whether the hand-off arrived as a continuation turn the Stop-block asked for
+            # (Claude, Codex) or inside the model's ordinary reply to an injected system part
+            # (OpenCode); `insert_checkpoint` itself is the only guard against re-recording an
+            # already-seen turn, exactly as `insert_compaction` already guards a re-emitted
+            # compaction.
+            for turn in result.turns:
+                body, missing = checkpoint.extract_checkpoint(turn.final_answer)
+                if body is not None:
+                    if store.insert_checkpoint(project_db, client, session_id, turn.id,
+                                               turn.ended_at or turn.started_at, body,
+                                               last_context_tokens, missing):
+                        stats['checkpoints_added'] += 1
         # Scoped to `belongs` (own session or one it only touched), matching every other record
         # this block writes for this session: the after-compaction text asks this same store for
         # the same session id regardless of which made it belong here (task item 7).

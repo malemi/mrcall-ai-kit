@@ -36,7 +36,13 @@ NAMED_ONLY = ("codex",)
 # Per section 5a of the M2 design contract: Claude Code also gets StopFailure
 # and PreCompact; Codex needs neither (no comparable after-compaction need and
 # no failed-turn event observed in the probes).
-CLAUDE_EVENTS = ("Stop", "StopFailure", "SessionEnd", "SessionStart", "PreCompact")
+# M3 adds PostToolUse to Claude only: the one client whose `additionalContext` output this
+# milestone confirmed (docs/memory.md, "Inside a turn"), for the checkpoint request mid-turn
+# where the Stop boundary alone would wait too long. Codex is not given this event: its own
+# PostToolUse output field for a mid-turn addition is not yet observed natively, so registering
+# it would only cost a hook call per tool use for no effect; its checkpoint request still reaches
+# it at the Stop boundary, already registered below.
+CLAUDE_EVENTS = ("Stop", "StopFailure", "SessionEnd", "SessionStart", "PreCompact", "PostToolUse")
 CODEX_EVENTS = ("Stop", "SessionEnd", "SessionStart")
 
 

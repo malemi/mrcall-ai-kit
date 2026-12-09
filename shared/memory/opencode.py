@@ -221,6 +221,32 @@ def _v1_rows(conn, session_id):
             yield row['id'], role or 'system', at, data, parts
 
 
+def _v2_assistant_parts(conn, session_id, message_id):
+    """The real parts of a v2 assistant message, oldest first: its own `session_message.data`
+    carries an empty `content: []` in the installed schema (native: every assistant row of a
+    real conversation), and its actual text and tool-call parts live in `session_part`, keyed by
+    `(message_id, ordinal)` -- never read by this module before M3 (the gap that left
+    `read_session`'s own `turn.final_answer` -- and so every checkpoint block it could ever
+    carry -- `None` for a v2 session, M2's own native checks never having asserted on it
+    directly: they read the live `/api/session/:id/context` endpoint instead of this store)."""
+    try:
+        rows = conn.execute(
+            'SELECT data FROM session_part WHERE session_id=? AND message_id=? ORDER BY ordinal',
+            (session_id, message_id)).fetchall()
+    except sqlite3.OperationalError:
+        # A fixture or an older schema with no `session_part` table at all: treated the same as
+        # one that exists but holds no row for this message, never a crash (same tolerance
+        # `_v1_rows` already gives the legacy `message`/`part` pair for a database missing those).
+        return []
+    parts = []
+    for row in rows:
+        try:
+            parts.append(json.loads(row['data']))
+        except ValueError:
+            continue
+    return parts
+
+
 def _v2_rows(conn, session_id, since_seq=-1):
     for row in conn.execute(
             'SELECT id, type, seq, time_created, data FROM session_message WHERE session_id=? AND seq > ? ORDER BY seq',
@@ -229,6 +255,19 @@ def _v2_rows(conn, session_id, since_seq=-1):
             data = json.loads(row['data'])
         except ValueError:
             continue
+        if row['type'] == 'assistant':
+            parts = _v2_assistant_parts(conn, session_id, row['id'])
+            if parts:
+                # Mirrors `_v1_rows`'s own reconstruction for the legacy schema, over the real
+                # v2 parts instead of the legacy `part` table: a text part is normalised to its
+                # minimal shape and a synthetic (auto-continue) one is dropped, exactly as the
+                # legacy path already does; a tool part passes through raw, which is what
+                # `_tool_activity` below already expects.
+                data = dict(data, content=[
+                    {'type': 'text', 'text': part.get('text', '')}
+                    for part in parts if isinstance(part, dict) and part.get('type') == 'text'
+                    and not part.get('synthetic')
+                ] + [part for part in parts if isinstance(part, dict) and part.get('type') == 'tool'])
         yield row['id'], row['type'], row['seq'], row['time_created'] / 1000.0, data
 
 
@@ -535,7 +574,12 @@ def read_session(entry, cursor, env=None, deadline=None, handle=None):
                               current['files'], current['commands']))
 
         new_cursor = {'v1_seen': sorted(new_v1_seen), 'v2_seq': max_seq,
-                      'cwd': working_dir, 'model': model, 'front_end': 'tui' if viewed else None}
+                      'cwd': working_dir, 'model': model, 'front_end': 'tui' if viewed else None,
+                      # M3: this session's own live occupancy as of the last assistant message
+                      # this call saw -- read opportunistically by `importer.py`, the same way it
+                      # already reads `last_context_tokens` from Codex's own cursor; `None` when
+                      # no assistant message with a usable `tokens` field has been seen yet.
+                      'last_context_tokens': _token_size(last_assistant_tokens)}
         return ScanResult(new_cursor, messages, turns, compactions, [])
     finally:
         if owns_conn:
