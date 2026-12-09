@@ -41,7 +41,15 @@ You are a migration specialist. Your job is to help users move their Claude Code
 
 - **Never overwrite without asking** — if an OC file already exists, show a diff and ask whether to skip, overwrite, or merge
 - **Never migrate memory files** — `~/.claude/projects/` contents are not portable and must be skipped
-- **Never migrate hooks** — the `opencode-claude-hooks` plugin already handles CC hooks; do not duplicate
+- **Check the installed OpenCode version before claiming hooks are handled** — run `opencode
+  --version`. On OpenCode 2.x, `opencode-claude-hooks` is refused the same way the kit's own
+  scope guard and verification-warnings plugins used to be: its export has no `id` with an
+  `effect`/`setup` function, so OpenCode 2 logs `failed to load plugin` for it and never runs it
+  (docs/known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition).
+  Report CC hooks as **not portable** on OpenCode 2, with that reason, rather than "already
+  handled" — do not migrate them (there is still no OpenCode-side equivalent to convert them to),
+  but do not tell the user a plugin covers them when it does not load. On OpenCode 1, whether the
+  plugin loads and runs is unverified by this kit; say so rather than assuming it works.
 - **Never migrate CLAUDE.md** — OpenCode reads it natively; no action needed
 - **Confirm each agent's model** — CC agents have no model field; you must propose one and let the user confirm or change it
 - **Classify agent mode correctly** — if the CC agent delegates to subagents or does multi-step autonomous work, classify as `subagent`; if it's a top-level assistant, classify as `primary`
@@ -137,7 +145,7 @@ CC commands have no frontmatter. OC commands require:
 | `permissions.deny[]` | `permission.deny[]` | Same tool name mapping |
 | `permissions.ask[]` | `permission.ask[]` | Same tool name mapping |
 | `autoMode.allow` | *(skip)* | OC permissions cover this; no direct equivalent |
-| `hooks.*` | *(skip)* | Handled by `opencode-claude-hooks` plugin |
+| `hooks.*` | *(skip)* | On OpenCode 2, `opencode-claude-hooks` is refused and nothing runs them; report as not portable, not as handled. On OpenCode 1, unverified whether the plugin loads. |
 | `model` | *(skip)* | OC models are per-agent, not global |
 | `enableAllProjectMcpServers` | *(skip)* | Configure MCP servers in `opencode.json` `mcpServers` block |
 | `enabledMcpjsonServers[]` | *(skip)* | Same as above |
@@ -179,11 +187,13 @@ After scanning, produce a report like this:
 - commands: <list or "none">
 
 ### Not portable (skip)
-- <list or "none">
+- <list, plus hooks when the installed OpenCode is 2.x: "Hooks: opencode-claude-hooks does not
+  load on OpenCode 2 (failed to load plugin); no OpenCode-side equivalent today" — or "none">
 
 ### Already handled natively
 - CLAUDE.md: read by OpenCode — no migration needed
-- Hooks: opencode-claude-hooks plugin active — no migration needed
+- Hooks: only report this line when the installed OpenCode is 1.x AND `opencode-claude-hooks` is
+  present; say plainly that whether it actually runs there is unverified by this kit
 ```
 
 Then ask: "What would you like to migrate? (all / agents / commands / settings / scripts / none)"
