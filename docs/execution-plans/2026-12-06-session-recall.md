@@ -1744,6 +1744,52 @@ The memory, checkpoint, reader and CLI suites, the zero-spend native
 checkpoint scripts and the mechanical gate all pass with every change
 above in place; see the repair report for the exact commands and output.
 
+### Startup health advisory
+
+Added, by `execute`: `memory.slices.startup_health`, called from inside
+`startup_slice` so `recall slice startup` carries a `"health"` list (never
+left in the member once `doc-check.py`'s `check_memory_startup` moves it into
+`advisories.memory`) whenever a recent `hook.log` failure, a client's own
+hook/plugin registration gone missing since the kit's activation flag was
+set, or a session-file finding that means a record was actually lost applies;
+silent otherwise. Two designs were tried and rejected before the one that
+shipped, both from running the check against the maintainer's own real
+stores read-only: windowing the findings check on the catalog row's own `at`
+(when it was recorded) read 24 months-old, already-inert findings from the
+first-ever historical import of Codex's whole history as "recent" for a
+week; windowing instead on a live `stat` of the session file itself then
+misread a currently-growing file (one old, already-consumed bad line, file
+still being appended to today) and a Codex rollout Codex's own retention had
+just recompressed (resetting its mtime) as "recent" too. The shipped design
+keeps the catalog `at` window but excludes the one finding kind
+(`unparsable-line`) every real instance on the maintainer's machine traced to
+either cause, keeping `unreadable` (minus its own benign `vanished before
+read` detail) and `unfamiliar-record-type`, the one a client's own format
+change would actually produce.
+
+Real evidence, read-only, against the maintainer's own stores (2026-12-09):
+`python3 shared/scripts/doc-check.py --repo /home/mal/hb/mrcall-ai-kit
+--startup --json` and the same for `/home/mal/hb` both carry no
+`advisories.memory` key at all; `memory.slices.startup_health` called
+directly against both projects' real stores, with `MRCALL_KIT_HOME` set to
+the real installed kit so `register.state()` reads the real client
+configuration, answers `[]` for both, in under 3ms each. Timing the full
+`recall slice startup --json` call and `doc-check.py --startup --json`
+before (a copy of `main`'s own `shared/scripts/session_recall.py` and
+`shared/memory/slices.py`, with every other sibling file unchanged) and
+after this change, five runs each against the real `mrcall-ai-kit` store:
+both land at 0.8-1.1s, the budget-bounded prompt-history import this call
+already paid before this change; the health check itself added nothing
+measurable. The 22 new `StartupHealthTests` cases in `tests/test_memory_
+core.py` cover each condition and silence directly; a new end-to-end test in
+`shared/scripts/tests/test_doc_check.py`, through the real `recall` entry
+point (not the fake stand-in the rest of that test class uses) with a
+temporary home and store, shows the hook-failure advisory appear once a
+failure lands inside the 24-hour window and stay absent for one 48 hours
+old. `python3 -m pytest tests -q` passes in full with every change above in
+place: 654 passed, 28 skipped (the real-spend/native scripts this suite
+already skips without their own separate opt-in), 0 failed.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

@@ -991,6 +991,16 @@ def check_memory_startup(root: Path) -> tuple[dict | None, list[str]]:
     feature is not installed, the repository has no store, or the call
     failed. A failure (nonzero exit, malformed output, or a timeout) is
     reported only as an advisory: this never fails the mechanical gate.
+
+    The slice's own `"health"` list (`memory.slices.startup_health`), when
+    present, is moved here into the second, advisory half of the return and
+    never left in `member`: a session already reads every advisory this
+    function returns unchanged (`doc-start`), so there is exactly one place
+    a health warning is shown, not two. A `member` left with nothing else in
+    it once `"health"` is removed (no store yet, nothing else to say) comes
+    back as `None` instead of an empty object — the healthy, no-store case
+    then adds no key to the startup facts at all, same as before this
+    health check existed.
     """
     entry = Path(os.environ.get("MRCALL_KIT_HOME", str(Path.home() / ".config" / "mrcall-ai-kit"))) / "recall"
     if not entry.exists():
@@ -1022,7 +1032,9 @@ def check_memory_startup(root: Path) -> tuple[dict | None, list[str]]:
         return None, []
     if not isinstance(value, dict):
         return None, ["memory: `recall slice startup` returned an unexpected shape"]
-    return value, []
+    health = value.pop("health", None)
+    advisories = [str(item) for item in health] if isinstance(health, list) else []
+    return (value or None), advisories
 
 
 def startup_facts(root: Path, prof: dict[str, str]) -> dict:

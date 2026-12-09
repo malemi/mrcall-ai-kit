@@ -8,6 +8,13 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+- The `memory` feature's startup orientation gains a health advisory: a recent hook-log failure,
+  a client whose hook or plugin registration has gone missing since the kit's own activation, or
+  a session file the readers could not fully read, each becomes one plain sentence naming
+  `recall status` in `doc-check.py --startup`'s own `advisories.memory`, silent when none applies.
+  `recall status` also reports the hook log's own recent-failure count alongside its existing
+  fields.
+
 ## v9.10.0 — 2026-12-09
 
 - The Codex reader gives a message that carries no id, as rollouts of older

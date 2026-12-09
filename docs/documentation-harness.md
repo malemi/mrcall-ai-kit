@@ -113,7 +113,11 @@ separate staged/unstaged/untracked state, every open plan and open or malformed
 issue status, violations, and advisories. Unknown metadata is reported rather
 than silently treated as closed. With the memory feature installed and a store
 for the repository, they also carry a bounded `memory` member
-([contract](memory.md)); a slow or failing call becomes an advisory.
+([contract](memory.md)); a slow or failing call becomes an advisory. The
+feature's own health — a recent hook failure, a client's registration gone
+missing, or a session file the readers could not fully read — becomes one or
+more plain-English lines in `advisories.memory`, silent when none applies and
+never left inside the `memory` member itself.
 
 The helper owns recursive integrity work and status scans. Its compact output
 does not mean total filesystem work is constant. The lead consumes the result

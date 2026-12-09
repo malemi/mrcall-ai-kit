@@ -1,6 +1,7 @@
 """End-to-end stdlib tests for doc-check.py."""
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import json
 import os
@@ -1485,6 +1486,51 @@ class DocCheckMemoryStartupTests(DocCheckTests):
         self.assertEqual(facts["memory"], payload)
         self.assertNotIn("memory", facts["advisories"])
 
+    def test_health_warnings_move_into_advisories_and_out_of_the_member(self) -> None:
+        """The slice's own `"health"` list (`memory.slices.startup_health`) is relayed through
+        `advisories["memory"]`, the existing channel every other failure here already uses, and
+        is never left inside `facts["memory"]` itself -- a session already sees every advisory
+        unchanged, so a health warning repeated inside the member too would just be the same
+        sentence shown twice."""
+        payload = {
+            "text": '<mrcall-kit-memory kind="startup">CANARY-HEALTH</mrcall-kit-memory>',
+            "bytes": 42, "bound": 4096, "open_total": 1, "open_shown": 1, "remaining_bytes": 0,
+            "health": ["memory: 2 hook failure(s) were logged in the last 24 hours; "
+                       "run `recall status` to see them."],
+        }
+        self.write_recall(f"import json\nprint(json.dumps({payload!r}))\n")
+        result, facts = self.startup_with_recall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("health", facts["memory"])
+        self.assertEqual(facts["memory"]["text"], payload["text"])
+        self.assertEqual(facts["advisories"]["memory"], payload["health"])
+
+    def test_health_only_payload_with_no_store_adds_no_memory_member(self) -> None:
+        """`memory.slices.startup_slice` answers `{"health": [...]}` alone when this repository
+        has no store of its own but health still has something to say (the three signals health
+        reads are machine-wide, never project-scoped). `facts["memory"]` must then stay absent
+        entirely -- not an empty object -- exactly as when there is no store and nothing to warn
+        about either."""
+        payload = {"health": ["memory: the startup health check itself failed; "
+                               "run `recall status` to check by hand."]}
+        self.write_recall(f"import json\nprint(json.dumps({payload!r}))\n")
+        result, facts = self.startup_with_recall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("memory", facts)
+        self.assertEqual(facts["advisories"]["memory"], payload["health"])
+
+    def test_empty_health_list_is_silent_like_no_health_key_at_all(self) -> None:
+        payload = {
+            "text": '<mrcall-kit-memory kind="startup">CANARY-EMPTY-HEALTH</mrcall-kit-memory>',
+            "bytes": 48, "bound": 4096, "open_total": 1, "open_shown": 1, "remaining_bytes": 0,
+            "health": [],
+        }
+        self.write_recall(f"import json\nprint(json.dumps({payload!r}))\n")
+        result, facts = self.startup_with_recall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("health", facts["memory"])
+        self.assertNotIn("memory", facts["advisories"])
+
     def test_failing_recall_is_an_advisory_never_a_gate_failure(self) -> None:
         (self.root / "docs" / "execution-plans" / "broken.md").write_text(
             "---\nstatus: nonsense\n---\n# Attempt\n", encoding="utf-8"
@@ -1534,6 +1580,50 @@ class DocCheckMemoryStartupTests(DocCheckTests):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("memory", result.stdout)
+
+    def test_health_advisory_appears_and_disappears_through_the_real_recall_entry_point(self) -> None:
+        """End to end through the REAL `recall` entry point (`session_recall.py` itself, not the
+        fake stand-in the other tests in this class write): a hook failure outside
+        `memory.slices.HOOK_FAILURE_RECENT_SECONDS` stays silent, and the identical real
+        mechanism, with one failure now inside the window, reports it in
+        `advisories["memory"]` and leaves no `"memory"` member behind (this throwaway repo has
+        no store of its own, and health is the only thing there was to say)."""
+        real_recall = Path(__file__).parents[1] / "session_recall.py"
+        self.recall.symlink_to(real_recall)
+        store_root = self.kit_home / "store"
+        store_root.mkdir()
+        hook_log = store_root / "hook.log"
+        old_stamp = (datetime.datetime.now(datetime.timezone.utc)
+                     - datetime.timedelta(hours=48)).isoformat(timespec="seconds")
+        hook_log.write_text(f"{old_stamp} claude Stop CANARY-OLD-FAILURE\n", encoding="utf-8")
+        env = dict(os.environ)
+        env["MRCALL_KIT_HOME"] = str(self.kit_home)
+        env["MRCALL_KIT_MEMORY_HOME"] = str(store_root)
+
+        quiet = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(quiet.returncode, 0, quiet.stdout + quiet.stderr)
+        quiet_facts = json.loads(quiet.stdout)
+        self.assertNotIn("memory", quiet_facts.get("advisories", {}),
+                         "a 48h-old failure is outside the 24h recency window and must stay silent")
+        self.assertNotIn("memory", quiet_facts)
+
+        fresh_stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        with open(hook_log, "a", encoding="utf-8") as handle:
+            handle.write(f"{fresh_stamp} claude Stop CANARY-FRESH-FAILURE\n")
+        loud = subprocess.run(
+            ["python3", str(CHECKER), "--repo", str(self.root), "--startup", "--json"],
+            text=True, capture_output=True, env=env,
+        )
+        self.assertEqual(loud.returncode, 0, loud.stdout + loud.stderr)
+        loud_facts = json.loads(loud.stdout)
+        self.assertIn("memory", loud_facts["advisories"])
+        self.assertEqual(len(loud_facts["advisories"]["memory"]), 1, loud_facts["advisories"]["memory"])
+        self.assertIn("recall status", loud_facts["advisories"]["memory"][0])
+        self.assertNotIn("memory", loud_facts,
+                         "this repo has no store of its own; only the health advisory applies")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 Fixtures below are invented (text, identifiers, paths); none come from a real session.
 """
+import datetime
 import json
 import os
 from pathlib import Path
@@ -3053,6 +3054,239 @@ class ConcurrentMigrationTests(unittest.TestCase):
                         f'the one real message must survive the migration intact: {results}')
         self.assertEqual(len({r['turn_id'] for r in results}), 1,
                          'every process must see the SAME synthetic turn_id, not a fresh one each time')
+
+
+class StartupHealthTests(unittest.TestCase):
+    """`memory.slices`' own health advisory for doc-check's startup orientation (health
+    advisory task, 2026-12-09): recent hook failures, lost-recording findings, and a client's
+    own registration gone missing after the kit's own activation. Every condition is silent by
+    default; each test below turns exactly one on and checks the others stay quiet."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.store_root = self.base / 'memory-store'
+        self.env = dict(os.environ, MRCALL_KIT_MEMORY_HOME=str(self.store_root),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'))
+        # `register.state()` always reads the real os.environ, never an `env=` dict passed
+        # around in-process (same reason every other register-focused test in this file
+        # restores it): isolate every variable it consults so this class never reads this
+        # machine's own real client configuration.
+        self._previous_env = {name: os.environ.get(name) for name in ('HOME', 'MRCALL_KIT_HOME', 'CODEX_HOME')}
+        self.kit_home = self.base / 'kit'
+        self.kit_home.mkdir()
+        self.fake_home = self.base / 'fake-home'
+        self.fake_home.mkdir()
+        self.fake_codex_home = self.base / 'fake-codex-home'
+        self.fake_codex_home.mkdir()
+        os.environ['HOME'] = str(self.fake_home)
+        os.environ['MRCALL_KIT_HOME'] = str(self.kit_home)
+        os.environ['CODEX_HOME'] = str(self.fake_codex_home)
+        self.addCleanup(self._restore_env)
+
+    def _restore_env(self):
+        for name, value in self._previous_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def write_hook_log(self, lines):
+        self.store_root.mkdir(parents=True, exist_ok=True)
+        text = ''.join(line + '\n' for line in lines)
+        (self.store_root / 'hook.log').write_text(text, encoding='utf-8')
+
+    def mark_installed(self, *clients):
+        (self.kit_home / 'recall').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        if 'opencode' in clients:
+            adapter = self.kit_home / 'memory-opencode' / 'memory.ts'
+            adapter.parent.mkdir(parents=True, exist_ok=True)
+            adapter.write_text('// fixture adapter\n', encoding='utf-8')
+
+    # --- recent_hook_failures --------------------------------------------------------------
+
+    def test_no_hook_log_is_silent_and_creates_nothing(self):
+        self.assertEqual(slices.recent_hook_failures(self.env), 0)
+        self.assertFalse(self.store_root.exists())
+
+    def test_a_fresh_failure_counts_an_old_one_does_not(self):
+        now = time.time()
+        old = datetime.datetime.fromtimestamp(now - 48 * 3600, tz=datetime.timezone.utc).isoformat(timespec='seconds')
+        fresh = datetime.datetime.fromtimestamp(now - 60, tz=datetime.timezone.utc).isoformat(timespec='seconds')
+        self.write_hook_log([f'{old} claude Stop old-failure', f'{fresh} codex Stop fresh-failure'])
+        self.assertEqual(slices.recent_hook_failures(self.env, now=now), 1)
+
+    def test_a_pre_existing_line_with_no_timestamp_is_never_counted_but_stays_readable(self):
+        self.write_hook_log(['claude Stop legacy-failure-with-no-timestamp'])
+        self.assertEqual(slices.recent_hook_failures(self.env), 0)
+        self.assertIn('legacy-failure-with-no-timestamp',
+                     (self.store_root / 'hook.log').read_text(encoding='utf-8'))
+
+    def test_startup_health_names_recall_status_for_a_recent_failure(self):
+        now = time.time()
+        fresh = datetime.datetime.fromtimestamp(now - 60, tz=datetime.timezone.utc).isoformat(timespec='seconds')
+        self.write_hook_log([f'{fresh} claude Stop fresh-failure'])
+        warnings = slices.startup_health(self.repo, self.env)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn('recall status', warnings[0])
+        self.assertIn('1 hook failure', warnings[0])
+
+    # --- findings ----------------------------------------------------------------------------
+
+    def test_no_catalog_is_silent_and_creates_nothing(self):
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+        self.assertFalse(Path(paths.catalog_db_path(self.env, ensure=False)).exists())
+
+    def _seed_finding(self, kind, detail, age_seconds, path='/fx/session.jsonl'):
+        catalog = store.open_catalog_db(self.env)
+        try:
+            store.record_finding(catalog, 'claude', path, kind, detail, time.time() - age_seconds)
+            catalog.commit()
+        finally:
+            catalog.close()
+
+    def test_a_recent_unfamiliar_record_type_counts(self):
+        self._seed_finding('unfamiliar-record-type', 'type made-up-fixture-kind', age_seconds=60)
+        self.assertEqual(slices._recent_lost_findings(self.env), 1)
+
+    def test_an_old_unfamiliar_record_type_outside_the_window_does_not_count(self):
+        self._seed_finding('unfamiliar-record-type', 'type made-up-fixture-kind',
+                           age_seconds=slices.FINDING_RECENT_SECONDS + 3600)
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+
+    def test_vanished_before_read_is_benign_and_never_counts(self):
+        self._seed_finding('unreadable', 'vanished before read', age_seconds=60)
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+
+    def test_a_genuinely_unreadable_file_counts(self):
+        self._seed_finding('unreadable', 'Permission denied', age_seconds=60)
+        self.assertEqual(slices._recent_lost_findings(self.env), 1)
+
+    def test_a_recent_unparsable_line_never_counts(self):
+        """Real evidence on the maintainer's own machine (`FINDING_RECENT_SECONDS`'s own
+        comment): every `unparsable-line` found there traced to a historical file nobody will
+        reopen or a one-off write race in a still-growing one, never a sign of ongoing, systemic
+        loss -- so this kind is excluded outright, recent or not, unlike the two above."""
+        self._seed_finding('unparsable-line', 'line 3', age_seconds=60)
+        self.assertEqual(slices._recent_lost_findings(self.env), 0)
+
+    def test_a_backfill_that_rediscovers_an_old_problem_still_counts_once(self):
+        """The one accepted residual cost of windowing on `at` rather than the session's own
+        time (documented in `FINDING_RECENT_SECONDS`'s own comment): a `recall import --rebuild`
+        stamps a genuinely old, already-known problem with a fresh `at`, and this check cannot
+        tell that apart from a new one -- accepted because the two kinds left after excluding
+        `unparsable-line` are rare enough on the maintainer's own real machine (zero of either,
+        2026-12-09) that the cost of one `recall status` after an occasional rebuild is worth
+        staying this simple."""
+        self._seed_finding('unfamiliar-record-type', 'type made-up-fixture-kind', age_seconds=60,
+                           path='/fx/an-old-historical-session.jsonl')
+        self.assertEqual(slices._recent_lost_findings(self.env), 1)
+
+    # --- registration loss --------------------------------------------------------------------
+
+    def test_silent_with_no_activation_flag_at_all(self):
+        self.mark_installed('claude', 'opencode')
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [])
+
+    def test_claude_never_registered_at_all_is_silent(self):
+        """An empty registration is also the ordinary state of a client nobody has activated by
+        name yet; it must never read as a loss on its own."""
+        self.mark_installed('claude')
+        register.write_flag(dry_run=False)
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [])
+
+    def test_claude_partially_registered_then_wiped_warns(self):
+        self.mark_installed('claude')
+        register.write_flag(dry_run=False)
+        register.mutate_json('claude', enable=True, dry_run=False)
+        # Simulate a client update dropping one of the kit's own event groups by hand, leaving a
+        # non-empty but now-incomplete registration -- the one shape `recall on` itself never
+        # produces, and so the one unambiguous signal this check relies on.
+        settings_path = register.settings_path('claude')
+        value = json.loads(settings_path.read_text(encoding='utf-8'))
+        value['hooks'].pop('PreCompact', None)
+        settings_path.write_text(json.dumps(value), encoding='utf-8')
+        losses = slices._registration_losses(self.repo, self.env)
+        self.assertEqual(losses, [('claude', 'hook')])
+        warnings = slices.startup_health(self.repo, self.env)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn('claude hook registration is missing', warnings[0])
+        self.assertIn('recall status', warnings[0])
+
+    def test_codex_never_named_activated_is_silent_even_with_the_flag_set(self):
+        self.mark_installed('codex')
+        register.write_flag(dry_run=False)  # set by activating some OTHER client
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [])
+
+    def test_codex_partially_registered_then_wiped_warns(self):
+        self.mark_installed('codex')
+        register.write_flag(dry_run=False)
+        register.mutate_json('codex', enable=True, dry_run=False)
+        hooks_path = register.settings_path('codex')
+        value = json.loads(hooks_path.read_text(encoding='utf-8'))
+        value['hooks'].pop('SessionStart', None)
+        hooks_path.write_text(json.dumps(value), encoding='utf-8')
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [('codex', 'hook')])
+
+    def test_opencode_never_seen_in_this_project_is_silent(self):
+        self.mark_installed('opencode')
+        register.write_flag(dry_run=False)
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [])
+
+    def test_opencode_seen_before_then_disabled_warns(self):
+        self.mark_installed('opencode')
+        register.write_flag(dry_run=False)
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            store.upsert_session(conn, 'opencode', 'sess-fx', None, None, None, 1.0, 1.0)
+            conn.commit()
+        finally:
+            conn.close()
+        # `register.state()['opencode']['enabled']` is False here (no plugin symlink was ever
+        # created), the one boolean OpenCode has in place of claude/codex's partial-event signal.
+        self.assertEqual(slices._registration_losses(self.repo, self.env), [('opencode', 'plugin')])
+
+    # --- the whole thing together ---------------------------------------------------------
+
+    def test_silent_by_default(self):
+        self.mark_installed('claude', 'opencode')
+        self.assertEqual(slices.startup_health(self.repo, self.env), [])
+
+    def test_an_internal_error_becomes_one_advisory_line_never_an_exception(self):
+        self.store_root.mkdir(parents=True)
+        catalog_path = paths.catalog_db_path(self.env, ensure=False)
+        catalog_path.write_bytes(b'not a sqlite database at all')
+        warnings = slices.startup_health(self.repo, self.env)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn('recall status', warnings[0])
+
+    def test_startup_slice_carries_health_even_with_no_store_for_this_project(self):
+        now = time.time()
+        fresh = datetime.datetime.fromtimestamp(now - 60, tz=datetime.timezone.utc).isoformat(timespec='seconds')
+        self.write_hook_log([f'{fresh} claude Stop fresh-failure'])
+        result = slices.startup_slice(self.repo, self.env)
+        self.assertIsNotNone(result)
+        self.assertEqual(list(result.keys()), ['health'])
+        self.assertEqual(len(result['health']), 1)
+        self.assertFalse(paths.project_db_path(self.repo, self.env, ensure=False).exists(),
+                         'health must never create a store for this project')
+
+    def test_startup_slice_carries_health_even_when_the_startup_text_itself_is_empty(self):
+        # A store exists but is otherwise empty (no open messages, no closing exchange): `text`
+        # stays `None`, and health must still ride along on the same dict.
+        store.open_project_db(self.repo, self.env).close()
+        now = time.time()
+        fresh = datetime.datetime.fromtimestamp(now - 60, tz=datetime.timezone.utc).isoformat(timespec='seconds')
+        self.write_hook_log([f'{fresh} claude Stop fresh-failure'])
+        result = slices.startup_slice(self.repo, self.env)
+        self.assertIsNotNone(result)
+        self.assertIsNone(result['text'])
+        self.assertEqual(len(result['health']), 1)
 
 
 if __name__ == '__main__':

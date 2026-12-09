@@ -149,7 +149,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 | `recall show REF` | One operator message with its turn, by its `op-` reference. A hit that is not an operator message has no reference; `--context N` on the search shows its turn. |
 | `recall open` | This project's open operator messages. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable; needs exactly one of `--to`/`--nothing`. Refuses a reference that is not an operator message of this project, and changes nothing at all when it does. |
-| `recall status [--audit]` | Store path and size, counts by client/origin/state, the number of compactions recorded (with `--json`, each one's context size and model), after-compaction deliveries by client, each client's registration and retention of session files, time of the last import, findings, the hook log's own failure count with its most recent lines, the resolved checkpoint threshold per client, the count of valid checkpoints, and any request still unanswered. `--audit` instead lists every compaction with no valid checkpoint since the previous one. |
+| `recall status [--audit]` | Store path and size, counts by client/origin/state, the number of compactions recorded (with `--json`, each one's context size and model), after-compaction deliveries by client, each client's registration and retention of session files, time of the last import, findings, the hook log's own failure count with its most recent lines and the count still inside the startup health check's own 24-hour window, the resolved checkpoint threshold per client, the count of valid checkpoints, and any request still unanswered. `--audit` instead lists every compaction with no valid checkpoint since the previous one. |
 | `recall import [--rebuild]` | Brings the store up to date; first use creates it. `--rebuild` drops and re-derives every record. |
 | `recall forget` | Removes this project's store, after confirmation (`--yes`). A later `recall import` then starts genuinely from scratch. |
 | `recall on [CLIENT...]` / `recall off [CLIENT...]` | Activation, described above. |
@@ -192,6 +192,20 @@ not fit is counted. A missing feature or store adds nothing; a slow or failing c
 advisory and never fails the mechanical gate. `doc-start` shows the member and names `recall` for
 the rest. Without the feature, a doc-harness installation behaves exactly as if it had never been
 installed.
+
+The same `recall slice startup` call also carries a **health** check (`memory.slices.
+startup_health`), independent of whether this repository has a store of its own: a recent `hook.log`
+failure (any line inside the last 24 hours), a client whose hook or plugin registration is gone
+even though the kit's own activation flag is set, and a session file the readers could not fully
+read (a whole file `recall status` already lists as a finding, or an unfamiliar record type —
+never a single malformed line on its own, which real evidence ties to a historical file nobody
+will reopen or a one-off write race in one still being written to, not to ongoing loss; never the
+one benign `unreadable` detail, `vanished before read`, which is a client's own retention deleting
+a file between its discovery and its read). Each condition becomes one plain sentence naming
+`recall status` as the next step, moved into `doc-check.py`'s own `advisories.memory` list — never
+left inside the `memory` member — and silent, adding nothing at all, when none applies. An error
+computing health becomes one more such sentence rather than a raised exception. `doc-start`
+reproduces this advisory unchanged, the same as every other one.
 
 **After a compaction.** The session is given its own operator messages back, verbatim, with its
 latest checkpoint when one exists, bounded to a hard 8,192 UTF-8 bytes, with the same cut-and-count
@@ -661,3 +675,11 @@ installed binary is.
   plugins/memory.ts`'s own `RUN_TIMEOUT_MS`, matching `shared/scripts/doc-check.py`'s own
   `MEMORY_SLICE_TIMEOUT`), after which the process is killed and the call resolves as if it had
   failed outright (empty text, nothing injected) rather than hanging the turn.
+- The startup health check warns only inside a harness repository: `doc-check.py --startup` is
+  the one caller, and a repository without `docs/.doc-profile` never runs it at all, so a client
+  or finding problem on the maintainer's machine gets no warning through a repository that lacks
+  the profile, even though the three signals it reads are themselves machine-wide.
+- Whether the operator has trusted the kit's own hook definitions inside Codex is not covered:
+  Codex keeps no readable record of that trust (the same limit `recall status`'s own `todo` line
+  already names), so a Codex hook or plugin registration going missing is the one condition the
+  health check can still see there -- an untrusted-but-registered Codex hook reads as healthy.

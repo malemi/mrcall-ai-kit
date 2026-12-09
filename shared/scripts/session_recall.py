@@ -503,7 +503,12 @@ def cmd_status(args, importer, mpaths, mstore):
             hook_log_lines = hook_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             hook_log_lines = []
-        hook_log = {"failure_count": len(hook_log_lines), "recent": hook_log_lines[-5:]}
+        hook_log = {"failure_count": len(hook_log_lines), "recent": hook_log_lines[-5:],
+                    # The same recency window the startup health advisory uses
+                    # (`memory.slices.HOOK_FAILURE_RECENT_SECONDS`): how many of the lines above
+                    # are still inside it, alongside the existing total and sample rather than in
+                    # place of them.
+                    "recent_failures": slices.recent_hook_failures()}
         # M3 (a plan deliverable): the threshold the resolver would use right now for each
         # client, the count of valid checkpoints recorded, and any request still unanswered.
         checkpoint_counts = {}
@@ -617,11 +622,18 @@ def _hook_log(mpaths, client, event, detail):
     # store's own files already force this explicitly (`store._busy_connect`'s own
     # `paths.ensure_private_dir`/`ensure_private_file_mode`); this reuses the exact same helpers
     # rather than depending on any umask at all.
+    #
+    # Each line opens with an ISO-8601 UTC timestamp (health advisory task, 2026-12-09):
+    # `memory.slices.recent_hook_failures` needs one to tell a failure that just happened from
+    # one long fixed, and a bare prefix keeps every line just as readable as the old
+    # `"{client} {event} {detail}"` shape -- `recall status`'s own `hook_log['recent']` still
+    # prints the raw line either way, timestamp and all.
     try:
         log_path = mpaths.store_root() / "hook.log"
         mpaths.ensure_private_dir(log_path.parent)
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
         with open(log_path, "a") as handle:
-            handle.write(f"{client} {event} {detail}\n")
+            handle.write(f"{stamp} {client} {event} {detail}\n")
         mpaths.ensure_private_file_mode(log_path)
     except Exception:
         pass  # the hook entry itself must never fail because its own logging did.
@@ -833,7 +845,14 @@ def cmd_slice(args, importer, mpaths, mstore):
         existed = mpaths.project_db_path(root, ensure=False).exists()
         refreshed = _refresh(root, importer, budget=STARTUP_REFRESH_BUDGET) if existed else None
         result = slices.startup_slice(root)
-        if result is not None:
+        # `import_incomplete` answers "did the import behind this text finish" -- meaningless,
+        # and left off, when there was no store to import at all: `existed` is exactly when
+        # `result` can be the real member rather than a health-only `{"health": [...]}` (health
+        # advisory task, 2026-12-09: `startup_slice` now answers that shape even with no store,
+        # since all three signals it reads are machine-wide; setting this key unconditionally
+        # here used to add it to that shape too, the one bit of "new key noise" a healthy-but-
+        # storeless repository must not get).
+        if result is not None and existed:
             result["import_incomplete"] = bool(refreshed and refreshed.get("timed_out"))
         print(json.dumps(result) if result else "null")
     elif args.kind == "compacted":
