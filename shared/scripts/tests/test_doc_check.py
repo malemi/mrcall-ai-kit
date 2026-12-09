@@ -314,6 +314,34 @@ class DocCheckTests(unittest.TestCase):
             result.stdout,
         )
 
+    def test_relative_link_escaping_the_repo_through_dotdot_is_reported(self) -> None:
+        """The same existing file outside every Git repository must be
+        reported whether the link reaches it by an absolute path or by a
+        relative `..` path. Before the target was resolved first, the `..`
+        path walked the wrong lexical parent chain and passed silently."""
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        external = Path(outside.name) / "evidence.txt"
+        external.write_text("outside any repository\n", encoding="utf-8")
+        relative = os.path.relpath(external, self.root / "docs")
+        (self.root / "docs" / "link.md").write_text(f"[rel]({relative})\n", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(
+            f"docs/link.md → link target is not tracked by Git: ({relative})",
+            result.stdout,
+        )
+
+    def test_failing_check_ignore_is_reported_not_passed(self) -> None:
+        """A `git check-ignore` call that exits with neither 0 nor 1 (for
+        example 128, on a pathspec outside the repository) must not be read
+        as "nothing is ignored" — that silent reading is the other half of
+        the `..` bug: it is what let the escaping link's relative path pass
+        once `check-ignore` choked on it."""
+        checker = load_checker()
+        self.assertIsNone(checker.ignored_and_untracked(self.root, ["../outside-the-repo.txt"]))
+        self.assertEqual(checker.ignored_and_untracked(self.root, []), set())
+
     def test_link_into_a_nested_repository_is_checked_against_its_own_index(self) -> None:
         """Meta mode holds gitignored sub-repos; a link target inside one is
         checked against that sub-repo's own Git ignore rules, not the outer

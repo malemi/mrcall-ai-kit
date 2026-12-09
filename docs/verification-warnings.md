@@ -27,22 +27,28 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/verification-warnings/r
 ```
 
 Use `claude` or `opencode` for those clients. `status` reports what the kit
-registered — its own link or hook entry — not whether the client's last
-launch actually ran the plugin; no static check from outside the client can
-tell a registered plugin from a loaded one without starting that client, and
-`status` does not start one. Only a native trial that starts the real client
-and reads its own log (`tests/opencode_plugins_native.py`, for `failed to load
-plugin`) can tell the two apart. Codex registration still requires its native
-hook trust review; registration alone does not establish activation.
-On OpenCode 2.0.32 the plugin now loads (2026-12-09 port to the default
-definition the engine requires;
-[known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition))
-and evaluates the same advisory on every tool call, but registering `opencode`
-there still delivers no visible notification: the client's own toast channel
-(`client.tui.showToast`, the OpenCode 1 delivery path) does not exist in the
-API a loaded plugin gets on OpenCode 2, and no other channel reaches the
-interactive session from there. The direct check does not depend on the
-client.
+registered — its own link or hook entry, now said in its own printed output —
+not whether the client's last launch actually ran the plugin; no static check
+from outside the client can tell a registered plugin from a loaded one
+without starting that client, and `status` does not start one. Two native
+trials in this kit start the real client and read its own log instead:
+`tests/opencode_plugins_native.py`, which checks that the plugin's path is at
+least attempted and that no `failed to load plugin` line appears for it, and
+`tests/memory_opencode_native.py`, which also reads the log for a `loading
+plugin` line. Codex registration still requires its native hook trust review;
+registration alone does not establish activation.
+On the installed OpenCode 2 client (2.5.0) the plugin loads and evaluates the
+same advisory on every tool call
+([known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)),
+but registering `opencode` there still delivers no visible notification. An
+isolated probe of the actual `ctx` object a `setup` plugin receives found no
+`ui`, `tui`, or `client` key at all — the client's own toast channel
+(`client.tui.showToast`, the OpenCode 1 delivery path) has no equivalent
+there — and found that its `event` key exposes only `subscribe`, never
+`publish`, so this plugin kind has no way to raise the client's own
+`tui.toast.show` notice either. No channel this plugin can reach puts text in
+front of the operator inside the client. The direct check does not depend on
+the client.
 
 Each native session needs an explicit binding to its actual runtime identifier,
 canonical repository, worktree Git directory and existing task:

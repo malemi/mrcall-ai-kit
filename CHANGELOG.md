@@ -28,34 +28,46 @@ Release, after an optional first line naming the commit.
   existence-only check. `docs/briefs/2026-11-13-supervision-completion-
   failure.md`'s fourteen links into the maintainer's home directory are now
   plain paths instead of Markdown links the gate would otherwise have to
-  follow.
+  follow. The target is resolved (`..` collapsed, symlinks followed) before
+  that upward walk and before `git check-ignore` runs, and a `check-ignore`
+  call that itself fails (for example on a pathspec outside the repository)
+  is now reported, not read as "nothing ignored" — a relative link that
+  climbed out of its own repository through `..` used to walk the wrong
+  lexical parent chain and pass silently even though the identical absolute
+  link to the same file was already reported.
 - Codex supervision's `_scan_workers` now lists a worker's rollout under both
   its live `rollout-*.jsonl` name and its compressed, rotated `rollout-*.jsonl.zst`
   one, and reads either through the local `zstd` decompress `shared/memory/
   codex_reader.py` already uses, so a worker first looked for after its
   rollout was compressed is still found and still contributes its usage to the
   task's spend.
-- OpenCode scope guard and verification-warnings now load on OpenCode 2.0.32:
-  both plugins export the default `{id, setup}` definition the engine
-  requires, instead of the named export it refused
+- OpenCode scope guard and verification-warnings now load on OpenCode 2
+  (confirmed against the installed 2.5.0 client): both plugins export the
+  default `{id, setup}` definition the engine requires, instead of the named
+  export it refused
   ([known issue](docs/known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)).
   A native probe found that OpenCode 2 gives a `setup` plugin a point before a
   file mutation through `ctx.tool.hook("execute.before", handler)`, and that
   throwing from it blocks the mutation; the ported scope guard uses it, and
-  the same probe found the real `write`/`edit` tools name their target `path`,
-  not `filePath` as the bridge previously assumed. `status` for both features
-  now says plainly that it reports what the kit registered, not what the
+  the same probe found the real `write` and `edit` tools name their target
+  `path`, not `filePath` as the bridge previously assumed (confirmed for each
+  tool separately). `status` for both features now says plainly, in its own
+  printed output, that it reports what the kit registered, not what the
   client loaded, since no check outside the client can tell the two apart.
   `tests/opencode_plugins_native.py` is a new native trial that loads all
   three standalone OpenCode plugins in the installed client and fails on a
   `failed to load plugin` log line, and drives a real denied write through the
   ported scope guard. Verification-warnings loads too but still delivers no
-  visible notification there: the OpenCode 1 toast channel it used
-  (`client.tui.showToast`) does not exist in the API a `setup` plugin gets.
-  The migrate-from-cc skill and `/migrate-check` now check the installed
-  OpenCode version before reporting Claude Code hooks as handled: on OpenCode
-  2, the third-party `opencode-claude-hooks` plugin is refused the same way
-  and hooks are reported as not portable instead.
+  visible notification there: an isolated probe of the real `ctx` a `setup`
+  plugin receives found no `ui`, `tui`, or `client` key at all, and an
+  `event` key whose only method is `subscribe`, never `publish` — so this
+  plugin kind has no way to raise the client's `tui.toast.show` notice and no
+  other channel reaches the interactive session either. The migrate-from-cc
+  skill and `/migrate-check` now check the installed OpenCode version before
+  reporting Claude Code hooks as handled: on OpenCode 2, a plugin shaped like
+  the third-party `opencode-claude-hooks` is refused the same way (reconfirmed
+  against 2.5.0; the package itself is not installed locally) and hooks are
+  reported as not portable instead.
 
 ## v9.8.0 — 2026-12-08
 

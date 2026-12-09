@@ -249,8 +249,12 @@ that one session on each turn; the multi-file chain the reader's own code antici
 `_<segment>` filename suffix chained by a `history_base` reference, was not produced by either
 resume, so a native run still has not shown it. The Codex rollout reader is a separate question,
 verified against real rollout files independent of the hook question. A bare `recall on` still
-leaves Codex out, pending the addendum's own review; without its hooks the Codex record fills when
-a command reads it, and a Codex session receives no text after a compaction.
+leaves Codex out by design (`register.py`'s `NAMED_ONLY`); Codex is activated only by naming it,
+`recall on codex`, which the addendum's review approved on its fourth pass and which has now run
+on the maintainer's own machine — `recall status` shows Codex `enabled`, with only the operator's
+one-time trust of the kit's hook definitions inside the Codex client still open. Without a bare
+`recall on` also reaching it, a project that only ever ran that form still has its Codex record
+fill when a command reads it, and a Codex session still receives no text after a compaction.
 
 A capability a client cannot support is recorded as unsupported for that client; it is never
 replaced by an instruction and reported as equivalent.

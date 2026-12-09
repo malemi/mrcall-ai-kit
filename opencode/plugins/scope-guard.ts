@@ -1,11 +1,11 @@
 /**
  * mrcall-ai-kit scope guard plugin for OpenCode 2 (default definition: `{id, setup}`, the shape
- * 2.0.32 requires to load a plugin at all — the earlier `({directory}) => ({...})` export this
+ * OpenCode 2 requires to load a plugin at all — the earlier `({directory}) => ({...})` export this
  * file used to carry never loads there,
  * docs/known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition).
  *
- * A native probe (2026-12-09, opencode 2.0.32, isolated home, local fixture provider, no model
- * spend) answered the open question in docs/harness-backlog.md: does OpenCode 2 give a plugin a
+ * A native probe (2026-12-09, against the installed 2.5.0 binary, isolated home, local fixture
+ * provider, no model spend) answered the open question in docs/harness-backlog.md: does OpenCode 2 give a plugin a
  * point before a file mutation? It does. A `setup`-based plugin gets `ctx.tool.hook` from the
  * Promise plugin API, and `ctx.tool.hook("execute.before", handler)` runs the handler before the
  * engine's own `Tool.execute`; throwing from it blocks the mutation. The probe drove a real
@@ -33,11 +33,13 @@
  * against the plugin's own load-time directory can silently be wrong for a session from another
  * project the same process also serves.
  *
- * `ctx.tui` does not exist in this API: it is absent from the context object the engine builds
- * for a `setup` plugin (confirmed against the object literal the engine constructs for it), and
- * neither `showToast` nor `toast` appears anywhere in the installed 2.0.32 binary. Unlike the
- * OpenCode 1 plugin this file used to be, an allowed mutation cannot carry follow-up model
- * context through that channel; the first denial remains in conversation context, same as before.
+ * `ctx.tui` does not exist in this API: an isolated probe that dumped the actual `ctx` object a
+ * `setup` plugin receives on the installed 2.5.0 binary found no `ui`, `tui`, or `client` key at
+ * all, and found that its `event` key exposes only `subscribe`, never `publish` — so this plugin
+ * kind has no way to raise the client's `tui.toast.show` notice either, even though that event
+ * type and its handler both exist in the binary. Unlike the OpenCode 1 plugin this file used to
+ * be, an allowed mutation cannot carry follow-up model context through any such channel; the
+ * first denial remains in conversation context, same as before.
  *
  * OpenCode 1 compatibility: unverified, not kept. The installed OpenCode 1.17.18 binary
  * (`~/.opencode/bin/opencode.bin`) was probed the same way, isolated home; `opencode run` hung

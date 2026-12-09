@@ -191,15 +191,16 @@ def main() -> int:
     try:
         enabled = opencode_enabled() if args.runtime == "opencode" else json_enabled(args.runtime)
         if args.action == "status":
+            note = "reports what the kit registered, not what the client loaded"
             if enabled:
                 if args.runtime == "codex":
-                    print(f"scope guard for codex: registered; trust unverified (confirm in /hooks) ({IDENTITY})")
+                    print(f"scope guard for codex: registered; trust unverified (confirm in /hooks) ({IDENTITY}) [{note}]")
                 else:
-                    print(f"scope guard for {args.runtime}: enabled ({IDENTITY})")
+                    print(f"scope guard for {args.runtime}: enabled ({IDENTITY}) [{note}]")
             elif installed(args.runtime):
-                print(f"scope guard for {args.runtime}: installed, dormant")
+                print(f"scope guard for {args.runtime}: installed, dormant [{note}]")
             else:
-                print(f"scope guard for {args.runtime}: not installed")
+                print(f"scope guard for {args.runtime}: not installed [{note}]")
             return 0
         if args.action == "on" and not installed(args.runtime):
             raise RuntimeError(f"scope guard for {args.runtime} is not installed")

@@ -107,7 +107,7 @@ installed user-facing client.
 |---|---|---|---|
 | Claude Code | Native `Write` and `Edit` pre-tool events | Partially verified: v2.1.252 main-session `Edit` under `-p` | Interactive and `Write` coverage, scope transition, resume, and subagent write |
 | Codex | Native `apply_patch` pre-tool events, including every target in a multi-file patch | Unverified | Trust/activation, single and multi-file patches, system-message visibility, resume, code-mode call, and subagent write |
-| OpenCode | `write`, `edit`, and `apply_patch` through `ctx.tool.hook("execute.before", ...)` | Loads and denies on 2.0.32: a native probe drove a real `write` tool call through the installed engine and observed the hook fire with the real call arguments before the file existed, and the target file stay absent when the handler threw (`tests/opencode_plugins_native.py` repeats this for a scoped document); unverified on OpenCode 1 (native probe did not reach plugin loading; see [known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)) | Visible-reason retry ordering (the capability-level distinction below), `edit` and `apply_patch` individually through the native engine, error/context visibility, resume, subagent write, and all of OpenCode 1 |
+| OpenCode | `write`, `edit`, and `apply_patch` through `ctx.tool.hook("execute.before", ...)` | Loads and denies on the installed OpenCode 2 client (2.5.0): a native probe drove a real `write` tool call through the installed engine and observed the hook fire with the real call arguments before the file existed, and the target file stay absent when the handler threw (`tests/opencode_plugins_native.py` repeats this for a scoped document); unverified on OpenCode 1 (native probe did not reach plugin loading; see [known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)) | Visible-reason retry ordering (the capability-level distinction below), `edit` and `apply_patch` individually through the native engine, error/context visibility, resume, subagent write, and all of OpenCode 1 |
 
 Exact runtime versions and observed capability labels are recorded here only
 after those tests run. Until then, this matrix deliberately makes no claim that
@@ -154,18 +154,19 @@ coverage.
 
 Activation also depends on each runtime loading and trusting its registered
 hook or plugin. `status` reports what the kit registered — whether its own
-link or hook entry is in place — not whether the client actually ran the
-plugin on its last launch: `not installed`, `installed, dormant`, `enabled`,
-and for Codex `registered; trust unverified`. This is unchanged by the
-2026-12-09 port: `status` is a static check of what the kit placed, and no
-static check from outside the client can tell a registered plugin from a
-loaded one without starting that client, which `status` does not do. A native
-trial (`tests/opencode_plugins_native.py`) is the only check in this kit that
-starts the real client and reads its own log for `failed to load plugin`, or
-for `loading plugin` with no matching refusal, which `status` cannot report in
-real time. OpenCode 2.0.32 no longer refuses either kit plugin as of that port; see the
+link or hook entry is in place, now said in its own printed output — not
+whether the client actually ran the plugin on its last launch: `not
+installed`, `installed, dormant`, `enabled`, and for Codex `registered; trust
+unverified`. No static check from outside the client can tell a registered
+plugin from a loaded one without starting that client, which `status` does
+not do. Two native trials in this kit start the real client and read its own
+log for a load failure: `tests/opencode_plugins_native.py`, which checks that
+each standalone plugin's path is at least attempted and that no `failed to
+load plugin` line appears for it, and `tests/memory_opencode_native.py`,
+which also reads the log for a `loading plugin` line. Neither kit plugin is
+refused on the installed OpenCode 2 client (2.5.0); see the
 [known issue](known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition)
-for the version this entry originally described and the fix.
+for the version that refused them and the fix.
 
 ## Harness migration
 

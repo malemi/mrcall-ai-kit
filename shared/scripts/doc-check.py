@@ -239,7 +239,7 @@ def enclosing_git_repo(path: Path) -> Path | None:
         current = parent
 
 
-def ignored_and_untracked(repo_root: Path, relatives: list[str]) -> set[str]:
+def ignored_and_untracked(repo_root: Path, relatives: list[str]) -> set[str] | None:
     """The subset of `relatives` (POSIX paths relative to `repo_root`) that
     `repo_root`'s own Git both ignores and does not track.
 
@@ -248,9 +248,16 @@ def ignored_and_untracked(repo_root: Path, relatives: list[str]) -> set[str]:
     not subject to exclude rules", even when a later `.gitignore` pattern
     would otherwise match it — exactly the "tracked wins" rule a link target
     needs, and already true of every path in one batched call, so nothing
-    here queries `git ls-files` at all. A git failure (an unreadable repo, a
-    missing `git`) is reported as nothing ignored: a result this function
-    cannot establish must never manufacture a new dead-link violation.
+    here queries `git ls-files` at all.
+
+    Returns `None`, not an empty set, when the call itself could not answer
+    the question: `git` is missing (`OSError`), or `check-ignore` exited with
+    neither 0 (some matched) nor 1 (none matched) — for example 128, which it
+    raises on a malformed or out-of-repository pathspec. `None` must never be
+    read as "nothing is ignored": that reading is exactly what let a `..`
+    relative link past this check once, because the failed call's silence
+    looked identical to a clean answer. The caller treats `None` as it treats
+    `repo_root is None` below — reported, not passed.
     """
     if not relatives:
         return set()
@@ -261,20 +268,32 @@ def ignored_and_untracked(repo_root: Path, relatives: list[str]) -> set[str]:
             input=payload, capture_output=True,
         )
     except OSError:
-        return set()
+        return None
     if result.returncode not in (0, 1):
-        return set()
+        return None
     return {part.decode("utf-8", "replace") for part in result.stdout.split(b"\0") if part}
 
 
 def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str]:
     """A link is reported when its target does not exist; when it exists but is
     outside every Git repository (for example a path under the maintainer's
-    home directory that is not a checkout); or when it exists, is inside a
-    repository, and that repository both ignores it and does not track it. A
-    target that merely has not been `git add`ed yet — an ordinary new brief or
-    plan a session links before its first commit — is neither of those and
-    passes, exactly as it did before this check existed.
+    home directory that is not a checkout); when it exists, is inside a
+    repository, and that repository both ignores it and does not track it; or
+    when Git itself could not answer whether the target is tracked. A target
+    that merely has not been `git add`ed yet — an ordinary new brief or plan a
+    session links before its first commit — is none of those and passes,
+    exactly as it did before this check existed.
+
+    The target is resolved (symlinks and any `..` segments collapsed) before
+    its enclosing repository is looked up or its path is made relative to
+    that repository's root. A relative link that climbs out of its own
+    repository through `..` carries those `..` segments into its unresolved
+    path; walking that path's lexical parents to find the nearest `.git` then
+    climbs the wrong chain of directories (lexical `..` is not the real
+    parent directory), so an escaping link could land back inside the very
+    repository it left, or inside the wrong one, instead of correctly
+    resolving to no repository at all. Resolving first makes the walk match
+    the filesystem it is actually walking.
 
     When `root` itself is not a Git repository at all, every one of those
     distinctions is unavailable (there is no repository to ask), so this falls
@@ -296,7 +315,7 @@ def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str
             if not candidate.exists():
                 errors.append(f"{doc.relative_to(root)} → dead link: ({m.group(1)})")
             elif root_is_repo:
-                pending.append((doc, m.group(1), candidate))
+                pending.append((doc, m.group(1), candidate.resolve()))
 
     groups: dict[Path | None, list[tuple[Path, str, Path]]] = {}
     for item in pending:
@@ -315,7 +334,7 @@ def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str
                 relatives.append(None)
         ignored = ignored_and_untracked(repo_root, [rel for rel in relatives if rel is not None])
         for (doc, original, _candidate), rel in zip(items, relatives):
-            if rel is None or rel in ignored:
+            if rel is None or ignored is None or rel in ignored:
                 errors.append(f"{doc.relative_to(root)} → link target is not tracked by Git: ({original})")
     return errors
 

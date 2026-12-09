@@ -657,8 +657,12 @@ they ran under its thread id) and for the reader session
 requests is not established.
 Its evidence is kept under
 `~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/codex-addendum/`.
-`recall on codex` has still not been run on the maintainer's own machine; that
-step waits for this addendum's own review.
+The addendum's review approved on its fourth pass (`review-4.txt`,
+2026-12-09); `recall on codex` was then run on the maintainer's own machine,
+the same day. `~/.codex/hooks.json` now holds the kit's `Stop`, `SessionEnd`
+and `SessionStart` hooks, and `recall status` shows Codex `enabled`; the only
+remaining step is the operator's one-time trust of the kit's hook
+definitions inside the Codex client itself.
 
 The native sessions of this milestone used about 7.4 million input-side tokens
 by the clients' own counters, 6.1 million in Claude Code and 1.3 million in

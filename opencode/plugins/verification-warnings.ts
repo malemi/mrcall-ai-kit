@@ -1,25 +1,27 @@
 /**
  * mrcall-ai-kit verification-warnings plugin for OpenCode 2 (default definition: `{id, setup}`,
- * the shape 2.0.32 requires to load a plugin at all — the earlier `({client, directory}) =>
+ * the shape OpenCode 2 requires to load a plugin at all — the earlier `({client, directory}) =>
  * ({...})` export this file used to carry never loads there,
  * docs/known-issues-and-solutions.md#opencode-2-refuses-a-plugin-that-has-no-default-definition).
  *
  * Detection reuses the same pre-mutation point opencode/plugins/scope-guard.ts ported first:
- * `ctx.tool.hook("execute.before", handler)`, confirmed by native probe (2026-12-09, opencode
- * 2.0.32) to run before every tool call, file-mutating or not.
+ * `ctx.tool.hook("execute.before", handler)`, confirmed by native probe (2026-12-09, against the
+ * installed 2.5.0 binary) to run before every tool call, file-mutating or not.
  *
  * Delivery is a real, stated limit, not a silent one. The OpenCode 1 version of this file called
  * `client.tui.showToast(...)` to surface a warning in the terminal UI. That call has no
- * equivalent here: `tui` is absent from the context object the engine builds for a `setup`
- * plugin (confirmed against the object literal the engine constructs for it), and neither
- * `showToast` nor `toast` appears anywhere in the installed 2.0.32 binary. No channel this
- * plugin can reach puts text in front of the operator inside the client — writing to the
+ * equivalent here: an isolated probe that dumped the actual `ctx` object a `setup` plugin
+ * receives on the installed 2.5.0 binary found no `ui`, `tui`, or `client` key at all, and found
+ * that its `event` key exposes only `subscribe`, never `publish` — the binary still contains a
+ * `tui.toast.show` bus event and the terminal client's own handler for it, but neither is
+ * reachable from this plugin kind. No channel this plugin can reach puts text in front of the
+ * operator inside the client — writing to the
  * process's own stdout/stderr only reaches the background service's own log file, never the
  * interactive session. So after this port the plugin loads and evaluates the same advisory on
- * every tool call, but on 2.0.32 it still delivers no visible notification; the difference from
- * before is why (no client-side channel, not a refused plugin) and that `status` can now say the
- * plugin loaded (see the backend's own distinction below) rather than describing a plugin the
- * client never ran at all.
+ * every tool call, but it still delivers no visible notification; the difference from before is
+ * why (no client-side channel, not a refused plugin). `status` (see the backend's own distinction
+ * below) never reported whether the client loaded the plugin either way — only that the kit's own
+ * registration is in place — and that stays true after this port.
  *
  * OpenCode 1 compatibility: unverified, not kept, for the same reason recorded in
  * opencode/plugins/scope-guard.ts: a native probe against the installed OpenCode 1.17.18 binary

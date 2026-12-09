@@ -166,27 +166,57 @@ handler blocks the mutation — confirmed by driving a real `write` tool call
 through the engine and observing the target file stay absent. The ported
 scope guard uses that point; `tests/opencode_plugins_native.py` also drives a
 real denied write against a scoped document and a real allowed write against
-an unscoped one through the installed 2.0.32 binary. The same probe found that
-the real `write` and `edit` tools name the target file's argument `path`, not
-`filePath` as the ported bridge previously assumed for both (the engine's own
+an unscoped one. All of this — the native probe behind this fix, that trial,
+and the `write`/`edit` argument finding below — ran against the installed
+OpenCode binary, which was 2.5.0 throughout 2026-12-09 (installed 10:42 UTC
+that day, before the probe, the port commit, and every rerun); none of it ran
+on 2.0.32. Rerun again on 2026-12-09 for this record, both
+`tests/opencode_plugins_native.py` and `tests/memory_opencode_native.py` still
+pass against the installed 2.5.0 client. The same probe found that the real
+`write` tool names its target file's argument `path`, not `filePath` as the
+ported bridge previously assumed for both `write` and `edit` (the engine's own
 validation error for a call missing it: `Invalid arguments for tool "write":
-- path: Missing key`); the port corrects this.
+- path: Missing key`); the port corrects this. A separate native round trip
+against `edit` with the same wrong key (`filePath`) got the matching real
+error, `Invalid arguments for tool "edit": - path: Missing key`, confirming
+`edit` also names its target argument `path`.
 
 **Not covered**: `ctx.tui` — the channel the OpenCode 1 version of
-verification-warnings.ts used to show a toast — does not exist in this API
-(absent from the context object the engine builds for a `setup` plugin, and
-neither `showToast` nor `toast` appears anywhere in the installed 2.0.32
-binary), so after the port the plugin loads and evaluates the same advisory on
-every tool call but still delivers no visible notification on OpenCode 2; see
+verification-warnings.ts used to show a toast — does not exist in this API. An
+isolated probe (2026-12-09, against the installed 2.5.0 binary, headless
+`opencode serve`, no interactive client, no model spend) dumped the actual
+`ctx` object a `setup` plugin receives: it has no `ui`, `tui`, or `client` key
+at all, and its `ctx.event` exposes only `subscribe`, never `publish`. So a
+`setup` plugin has no way to raise the `tui.toast.show` bus event the
+interactive terminal client's own handler subscribes to (that event type and
+its handler both exist in the 2.5.0 binary — `toast` occurs well over a dozen
+times there — but neither is reachable from this plugin kind), nor any other
+channel that puts text in front of the operator inside the client. The binary
+also contains a *second*, separate "tui" plugin runtime with its own
+`ui.toast.show` API, but shipping one requires a package-style plugin with a
+`tui` entry point, not the bare file this kit drops into a client's plugin
+directory; building and verifying one was out of scope for this probe. So
+after the port the plugin loads and evaluates the same advisory on every tool
+call but still delivers no visible notification on OpenCode 2; see
 [`verification-warnings.md`](verification-warnings.md). Whether either ported
 plugin loads or runs correctly on OpenCode 1 is unverified: a native probe
 against the installed 1.17.18 binary did not reach plugin loading before
-`opencode run` hung, for a cause unrelated to either file. The third-party
-`opencode-claude-hooks` is still refused the same way on OpenCode 2 and this
-kit does not patch a third-party package; the migration skill and
-`/migrate-check` now say so instead of claiming it handles Claude Code hooks
-there (`opencode/skills/migrate-from-cc/SKILL.md`,
-`opencode/commands/migrate-check.md`).
+`opencode run` hung, for a cause unrelated to either file; this was not
+re-tried on 2.5.0. The third-party `opencode-claude-hooks` was refused the
+same way on OpenCode 2.0.32 on 2026-12-08. Re-established on 2.5.0, 2026-12-09:
+an isolated probe (headless `opencode serve`, local fixture provider, no model
+spend) dropped a plugin in the same pre-port shape — a named export, no
+default `{id, setup}` — into a fresh project's plugin directory and drove one
+real turn through it; the engine's log still carries `failed to load plugin`
+for it, with the same cause, `Plugin must export a default definition with an
+id and an effect or setup function`. So the refusal mechanism itself is
+confirmed still active on 2.5.0. The `opencode-claude-hooks` package itself is
+not installed locally, so whether that specific package still exports the
+refused shape on 2.5.0 is unverified; its own refusal on 2.0.32 is only
+historical evidence for it by extension. This kit does not patch a third-party
+package regardless; the migration skill and `/migrate-check` say so instead
+of claiming it handles Claude Code hooks there
+(`opencode/skills/migrate-from-cc/SKILL.md`, `opencode/commands/migrate-check.md`).
 
 ## The OpenCode 2 background service cannot start while a leftover one holds its port
 

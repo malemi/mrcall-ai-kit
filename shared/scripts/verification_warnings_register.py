@@ -120,7 +120,8 @@ def main():
             state = 'registered' if enabled(args.runtime) else 'installed, dormant' if installed else 'not installed'
             if args.runtime == 'codex' and state == 'registered':
                 state += '; trust unverified (confirm in /hooks)'
-            print('verification warnings for ' + args.runtime + ': ' + state)
+            note = 'reports what the kit registered, not what the client loaded'
+            print('verification warnings for ' + args.runtime + ': ' + state + ' [' + note + ']')
             return 0
         if args.action == 'on' and not installed:
             raise ValueError('adapter not installed')
