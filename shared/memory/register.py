@@ -38,10 +38,14 @@ NAMED_ONLY = ("codex",)
 # no failed-turn event observed in the probes).
 # M3 adds PostToolUse to Claude only: the one client whose `additionalContext` output this
 # milestone confirmed (docs/memory.md, "Inside a turn"), for the checkpoint request mid-turn
-# where the Stop boundary alone would wait too long. Codex is not given this event: its own
-# PostToolUse output field for a mid-turn addition is not yet observed natively, so registering
-# it would only cost a hook call per tool use for no effect; its checkpoint request still reaches
-# it at the Stop boundary, already registered below.
+# where the Stop boundary alone would wait too long. Milestone review of M3, finding B5: this
+# stays registered by default because its own per-call cost was cut to about 7ms when nothing is
+# due (`importer.peek_live_occupancy`, never the full `import_session`); the mid-turn REQUEST
+# itself is a separate, opt-in switch (`checkpoint.CLAUDE_POSTTOOLUSE_OPT_IN_ENV`, off by
+# default) after two real trials found the real API refusing the turn outright when it fired.
+# Codex is not given this event at all: its own PostToolUse output field for a mid-turn addition
+# is not yet observed native, so registering it would only cost a hook call per tool use for no
+# effect; its checkpoint request still reaches it at the Stop boundary, already registered below.
 CLAUDE_EVENTS = ("Stop", "StopFailure", "SessionEnd", "SessionStart", "PreCompact", "PostToolUse")
 CODEX_EVENTS = ("Stop", "SessionEnd", "SessionStart")
 
