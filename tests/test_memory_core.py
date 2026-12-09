@@ -1170,6 +1170,46 @@ class ActivationTimeTests(unittest.TestCase):
         self.assertFalse((self.base / 'kit' / 'memory.on').exists())
 
 
+class RegisterCodexHomeTests(unittest.TestCase):
+    """Milestone review of the M2 Codex addendum (2026-12-09): `register.settings_path("codex")`
+    read `$HOME/.codex/hooks.json` unconditionally, so `recall status` reported Codex
+    unregistered -- registered_events [] -- on any machine or test harness that sets CODEX_HOME,
+    even right after `recall on codex` had written the hooks there. `codex_home()` now resolves
+    the same way the real client and shared/memory/paths.py's own codex_home() do."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        (self.base / 'kit').mkdir()
+        self.codex_home = self.base / 'codex-home-isolated'
+        self.codex_home.mkdir()
+        # register.py's home()/kit_dir()/codex_home() all read the real os.environ directly, never
+        # an `env=` dict passed to a subprocess (same reason ActivationTimeTests restores it).
+        self._previous = {name: os.environ.get(name) for name in ('MRCALL_KIT_HOME', 'CODEX_HOME')}
+        os.environ['MRCALL_KIT_HOME'] = str(self.base / 'kit')
+        os.environ['CODEX_HOME'] = str(self.codex_home)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        for name, value in self._previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def test_settings_path_follows_codex_home_not_the_real_dollar_home_dot_codex(self):
+        self.assertEqual(register.settings_path('codex'), self.codex_home / 'hooks.json')
+
+    def test_mutate_json_writes_under_codex_home_and_state_then_reports_it_registered(self):
+        changed = register.mutate_json('codex', enable=True, dry_run=False)
+        self.assertTrue(changed)
+        self.assertTrue((self.codex_home / 'hooks.json').exists())
+        found = register.registered_events('codex')
+        self.assertEqual(found, set(register.CODEX_EVENTS))
+        self.assertEqual(register.state()['codex']['registered_events'], sorted(register.CODEX_EVENTS))
+
+
 class SearchOutputTests(unittest.TestCase):
     """D6: a search hit prints a citable `op-` reference (not a locator) and a readable time
     (not raw epoch seconds)."""

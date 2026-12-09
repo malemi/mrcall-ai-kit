@@ -52,6 +52,15 @@ def recall_entry() -> Path:
     return kit_dir() / "recall"
 
 
+def codex_home() -> Path:
+    # Same resolution as shared/memory/paths.py's codex_home(): the real Codex client reads
+    # CODEX_HOME when set, $HOME/.codex otherwise. register.py duplicates the one-line lookup
+    # rather than importing paths (its own home()/kit_dir() already duplicate paths.py's
+    # equivalents) because its docstring promises it also runs standalone, outside the package
+    # a relative import would need (`python3 register.py on claude`).
+    return Path(os.environ.get("CODEX_HOME", str(home() / ".codex")))
+
+
 def opencode_adapter() -> Path:
     # Kept outside kit_dir()/"memory": that whole directory is one installed
     # copy (or symlink) of the shared/memory/ Python package, and a second
@@ -80,7 +89,7 @@ def settings_path(runtime: str) -> Path:
     if runtime == "claude":
         return home() / ".claude" / "settings.json"
     if runtime == "codex":
-        return home() / ".codex" / "hooks.json"
+        return codex_home() / "hooks.json"
     raise ValueError(runtime)
 
 
