@@ -148,7 +148,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 | `recall show REF` | One operator message with its turn, by its `op-` reference. A hit that is not an operator message has no reference; `--context N` on the search shows its turn. |
 | `recall open` | This project's open operator messages. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable; needs exactly one of `--to`/`--nothing`. Refuses a reference that is not an operator message of this project, and changes nothing at all when it does. |
-| `recall status` | Store path and size, counts by client/origin/state, the number of compactions recorded (with `--json`, each one's context size and model), after-compaction deliveries by client, each client's registration and retention of session files, time of the last import, findings, and the hook log's own failure count with its most recent lines. |
+| `recall status [--audit]` | Store path and size, counts by client/origin/state, the number of compactions recorded (with `--json`, each one's context size and model), after-compaction deliveries by client, each client's registration and retention of session files, time of the last import, findings, the hook log's own failure count with its most recent lines, the resolved checkpoint threshold per client, the count of valid checkpoints, and any request still unanswered. `--audit` instead lists every compaction with no valid checkpoint since the previous one. |
 | `recall import [--rebuild]` | Brings the store up to date; first use creates it. `--rebuild` drops and re-derives every record. |
 | `recall forget` | Removes this project's store, after confirmation (`--yes`). A later `recall import` then starts genuinely from scratch. |
 | `recall on [CLIENT...]` / `recall off [CLIENT...]` | Activation, described above. |
@@ -159,8 +159,9 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 the same way. Exit status is 0 on success, including an empty result, 1 on a refusal or failure with one line
 on standard error, and 2 on a usage error.
 
-`recall hook EVENT --client claude|codex` and `recall slice startup|after-compaction|compacted` are
-internal entry points a hook or the OpenCode plugin calls; nobody types them by hand. A hook entry
+`recall hook EVENT --client claude|codex` (`EVENT` now also `PostToolUse`, Claude only) and
+`recall slice startup|after-compaction|compacted|checkpoint-request` are internal entry points a
+hook or the OpenCode plugin calls; nobody types them by hand. A hook entry
 always exits 0, whatever it is given, and writes its own failures to the store root's log instead,
 which `recall status` shows: a nonzero exit from a turn-end hook reads as "the turn is not
 finished" to Claude Code and Codex. A command a person runs (`recall import`, a search, `recall status`) creates the project's store
@@ -205,7 +206,94 @@ slice compacted`, whether a compaction already exists there, and arms a recomput
 answer.
 
 **Turn end and session end.** The hook imports only its own session's file. It adds no turn and
-prints nothing to the model, except the after-compaction and `PreCompact` text above.
+prints nothing to the model, except the after-compaction, `PreCompact` and checkpoint-request text.
+
+## The checkpoint
+
+When a live root session's context passes half of the point at which its client compacts
+automatically, the `Stop` hook (Claude Code, Codex) or the OpenCode plugin's `context` hook asks
+the session, once, for its own hand-off in the router's fixed format
+([`docs/model-router.md`](model-router.md), "The hand-off"), inside an exact delimited block:
+
+```
+<<<MRCALL-CHECKPOINT
+## Hand-off
+- Goal: ...
+- Constraints: ...
+- Decided: ...
+- Rejected: ...
+- State: ...
+- Next: ...
+- Ask: ...
+MRCALL-CHECKPOINT>>>
+```
+
+The request opens with the kit's own `checkpoint-request` envelope, so a client that stores it as
+a `user`-role record (Claude Code's and Codex's own Stop-continuation) is never read as the
+operator's message (origin rule 1). `shared/memory/checkpoint.py` holds the request text, the
+delimited-block reader, and the threshold arithmetic; `shared/memory/importer.py` runs that
+reader over every turn's own final answer, on every client alike, and records a VALID hand-off
+(every one of the seven fields present) in the `checkpoints` table, keyed by its own turn so a
+re-read of the same turn never duplicates it. A block missing one or more fields is still stored,
+with the missing ones named (`checkpoints.missing_fields_json`), never discarded.
+
+**Threshold.** Half of "the context size at which the client compacts automatically: the model's
+window, or the client's own automatic-compaction point when that is lower" (brief). Resolved per
+client:
+
+- **Claude Code**: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (environment) or `autoCompactWindow`
+  (`settings.json`), bounded 100,000–1,000,000 tokens (confirmed against the installed 2.1.323
+  CLI's own `--autocompact` help text); otherwise a documented default of 400,000 tokens, marked
+  `default-unconfirmed` until a native probe at the client's own default configuration settles it.
+- **Codex**: `model_auto_compact_token_limit` (`config.toml`) as an absolute override; otherwise
+  `model_post_turn_compact_threshold_percent` (`config.toml`, default 90%) of the model's own
+  context window, read live from the session's last `token_count` record (the same reading
+  `codex_reader.py` already uses for a compaction's own `pre_tokens`). Both key names are
+  confirmed present in the installed 0.175.0 binary's own strings.
+- **OpenCode**: the model's own configured `limit.context` minus a 10% buffer, read live by the
+  plugin (`ctx.client.config.providers()` against the session's own model) and passed to
+  `recall slice checkpoint-request --opencode-model-limit N`; unresolved, and so never due, when
+  the plugin cannot read it.
+- `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` (any client) overrides the resolution outright with
+  an explicit token value.
+
+**Re-arming.** A checkpoint is due again once the session's own live occupancy has grown by a full
+threshold past whichever of these is most recent: the last recorded compaction's own post-size,
+the last VALID checkpoint's own occupancy, or — immediately, with no need to wait for an answer —
+the last still-unanswered request's own occupancy. That last rule is what keeps a crossing to
+exactly one request: the ordinary one-response lag this design accepts everywhere (Claude Code's
+own session file does not yet hold the response that just ended when `Stop` fires) would otherwise
+let the very next `Stop` see the same old baseline and ask again before the first answer has had a
+chance to land. `shared/memory/checkpoint.py`'s own `decide`/`_latest_mark` hold this arithmetic,
+driven only by plain counters and a SQLite read — no process, no socket, no model call.
+
+**Inside a turn.** Claude Code's own `PostToolUse` hook additionally checks the same threshold
+after every tool call and, when due, adds the request as `additionalContext` (Claude's documented
+mid-turn channel) rather than waiting for the turn to end. Codex's own mid-turn output field for
+this is not yet confirmed native; its row below reads "turn boundary only" until it is. OpenCode's
+`context` hook runs before every request of a turn, including a mid-turn one, so it already covers
+this case the same way it covers the turn boundary.
+
+**Off switch.** `MRCALL_KIT_SESSION_MEMORY=off` in the process's own environment (inherited by a
+hook or the plugin from the client that started it) skips every request unconditionally; a
+headless or scheduled run sets it to opt out.
+
+**`recall status`** reports the threshold the resolver would use right now for each client (the
+most recently observed window for Codex), the count of valid checkpoints, and any request still
+waiting for an answer. `recall status --audit` lists every compaction with no valid checkpoint
+recorded since the previous one (or since the session began, for the first).
+
+**Real-model compliance.** One real native trial per client, each a single short exchange with
+the threshold lowered to cross on the first turn: Claude Code (`claude-opus-5-5`) produced a
+complete, correctly delimited hand-off on its one continuation turn, with its ordinary answer
+still delivered unchanged alongside it. Codex (`gpt-6.2-sol`) genuinely received the same
+continuation — confirmed in its own rollout, a second real exchange, not a repeat of the first —
+but answered it with no delimited block at all, so no checkpoint was recorded there. Codex wraps
+a `Stop` hook's own `reason` text in `<hook_prompt hook_run_id="...">`, HTML-escaped; the reader
+already marks that wrapper `client`-origin, never the operator's, but a model may read the escaped
+presentation as quoted reference text rather than a live instruction, one plausible reading of
+the miss. One trial per client settles reliability for neither; Codex's own compliance with the
+request stays open.
 
 ## Measured support
 
@@ -213,9 +301,11 @@ Observed against the versions named, on the maintainer's machine in December 202
 means exercised in a run of the client, "source" means read in that version's source, "not
 established" means neither.
 
-| Capability | Claude Code 2.1.323 | Codex 0.174.0 | OpenCode 2.0.32 |
+| Capability | Claude Code 2.1.323 | Codex 0.175.0 | OpenCode 2.5.0 |
 |---|---|---|---|
 | Turn-end hook | Native: `Stop` on success, `StopFailure` on a failed turn; both registered | Native (generic hooks): `Stop` fires in `exec`, the TUI and an app-server client; the kit's own registered hook, re-observed by the addendum, has run only from the TUI; the final answer is already in the rollout when it fires | Native: no turn-end hook exists; the plugin imports on `session.execution.succeeded` and `interrupted` (observed) and on `failed` (read in the source) instead |
+| Inside a turn (M3) | Native: `PostToolUse`'s own `additionalContext` output, confirmed against the installed CLI's documentation | Not yet confirmed native for a mid-turn output; the checkpoint request reaches it at the `Stop` boundary only | Native: the `context` hook already runs before every request of a turn, mid-turn included, so no separate mechanism is needed |
+| Resolved checkpoint threshold (M3) | Env `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `settings.json`'s `autoCompactWindow` (both confirmed present in the installed binary's own strings, bounded 100k–1M by its own `--autocompact` help text); otherwise a documented default, unconfirmed by a native probe at the default configuration | `config.toml`'s `model_auto_compact_token_limit` or `model_post_turn_compact_threshold_percent` (both confirmed present in the installed binary's own strings), otherwise 90% of the session's own last observed context window | The model's own configured `limit.context` minus a 10% buffer, read live by the plugin; unresolved (never due) when the plugin cannot read it |
 | Session-end hook | Native: fires on exit, SIGINT, SIGTERM, SIGHUP, never SIGKILL; about 1.4s to run | Native (generic hooks), not dependable: a background process sends it ~60s after the last client detaches, sometimes more than once, never after that process is killed; the kit relies on `Stop` and on import at read time instead | Native: not delivered for any session; killing the terminal client does not stop a turn, the background service finishes it |
 | After-compaction delivery | Native: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Native: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction (not re-observed by the addendum, no manual compaction ran there) and inside the same turn after an automatic one (re-observed by the addendum, through the kit's own corrected hook) | Native: the `context` hook's own system part, computed once per compaction and resent on every later request, including across the background service restarting |
 | Hook trust | Source: none required | Native (generic hooks): an untrusted definition is skipped silently; the operator trusts once per hooks-file path, event, group and handler, over a hash of the hook's definition: event, matcher, command, timeout and its other fields | Source: no trust step for a plugin |
@@ -258,6 +348,17 @@ command reads it, and a Codex session receives no text after a compaction.
 A capability a client cannot support is recorded as unsupported for that client; it is never
 replaced by an instruction and reported as equivalent.
 
+M3's own native probe found Codex and OpenCode upgraded to 0.175.0 and 2.5.0 respectively since
+M2's own rows above were measured (Claude Code stayed at 2.1.323). The OpenCode plugin's own
+events (`session.execution.succeeded`/`.failed`/`.interrupted`, `session.compaction.ended`) are
+absent from the version now published for `@opencode-ai/plugin`'s own typed `Hooks`/`Event`
+interfaces, which instead name `session.idle` and `session.compacted`; the installed 2.5.0
+binary still accepts and fires the OLDER names through `ctx.session.hook`/`ctx.event.subscribe`
+exactly as before (confirmed native, `tests/memory_opencode_native.py`, after a defect in that
+test's own fixture — a missing copy of `memory-delivery.js` — was fixed), so none of M2's rows
+needed correction. The published type package is therefore not a reliable source for what this
+plugin API still accepts; a native run against the actual installed binary is.
+
 ## Limits
 
 - The record is private and per-machine; it is never synchronised and never committed. A public
@@ -290,3 +391,15 @@ replaced by an instruction and reported as equivalent.
   delivery row even for a compaction already delivered before the restart: the plugin's in-memory
   state does not survive the restart, so it recomputes and redelivers once per session rather than
   once per compaction in that case.
+- Claude Code's own default auto-compact window (400,000 tokens, used only when neither the
+  environment nor `settings.json` sets one) is a documented assumption, not yet confirmed by a
+  native session run at that default configuration; `recall status` marks it
+  `default-unconfirmed` so this is visible rather than silent.
+- A checkpoint's own occupancy is read one response behind on Claude Code, the same lag the
+  after-compaction text already tolerates: at the `Stop` that first crosses the threshold, the
+  client's own session file does not yet hold the response that just ended, so the request can
+  fire up to one extra turn late. The re-arming rule keeps this to exactly one request per
+  crossing regardless.
+- OpenCode's checkpoint threshold is unresolved, and so never due, whenever the plugin's own
+  best-effort read of the model's configured context limit fails or the installed client's
+  provider catalogue does not carry it for the session's own model.

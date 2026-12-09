@@ -311,6 +311,88 @@ offers it.
    previous one; after a week of ordinary use on the maintainer's machine the
    list is reported.
 
+The deliverable departs from the letter of the design above in five places,
+each decided during the build and stated here with its reason.
+
+- The new arithmetic and request text live in `shared/memory/checkpoint.py`,
+  called from the existing hook entry `shared/scripts/session_recall.py`
+  already owns (`_do_hook`, registered for `Stop` on both Claude Code and
+  Codex), not inside `claude/scripts/reread-hook.py` or
+  `shared/scripts/auto_av.py` themselves. Both files still supplied the one
+  technique this milestone needed — a Stop hook that blocks once and never
+  twice — which the new code reuses; editing `reread-hook.py` would mix an
+  unrelated feature's own flags and docs with this one, and `auto_av.py` is
+  retired specifically because its decision was a model call reading free
+  text, the exact mechanism this milestone's own design rejects for the
+  checkpoint trigger. Reusing the technique, not the file, keeps the
+  rejection intact.
+- Re-arming never needs a client's own replay flag (Claude's
+  `stop_hook_active`) to avoid a second request for the same crossing: a
+  still-unanswered request's own occupancy becomes the next baseline the
+  moment it is recorded, so the ordinary one-response lag this design accepts
+  elsewhere resolves on its own. `stop_hook_active` is still read, as an
+  unconditional second guard, because wedging a session is worse than one
+  request too many.
+- Codex's own mid-turn output field for an addition after a tool call is not
+  confirmed native; its row stays "turn boundary only", exactly as the
+  deliverable's own fallback language allows. Claude Code's is confirmed
+  (`PostToolUse`'s own `additionalContext`), newly registered alongside the
+  events M2 already added.
+- OpenCode gets no separate turn-end hook. Its already-registered
+  `session.execution.succeeded` event and its `context` hook — the same two
+  M2 built for import and after-compaction delivery — turn out to cover the
+  turn boundary and inside a turn alike: the `context` hook runs before every
+  request of a turn, mid-turn ones included. The row this milestone's own
+  table named ("a turn-end hook only from 2.2.1") stays unconfirmed; it was
+  not needed once the already-proven path turned out to reach both cases.
+- The threshold resolver's sources are not guesses: `CLAUDE_CODE_AUTO_COMPACT_
+  WINDOW`/`autoCompactWindow` (bounded 100,000–1,000,000) and Codex's
+  `model_auto_compact_token_limit`/`model_post_turn_compact_threshold_percent`
+  are confirmed present as real settings in the installed binaries' own
+  strings and config files; OpenCode's is the model's own configured
+  `limit.context`, read live by the plugin. Claude's own default of 400,000
+  tokens, used only when neither setting is configured, stays
+  `default-unconfirmed`: verification 3's own native probe, the one that
+  would settle it, did not run (below).
+
+Building the checkpoint also exposed two defects in M2's own code that left
+it blocking this milestone, both fixed here as the root cause rather than
+worked around, both gated to memory's own code path so supervision and
+OpenCode's legacy (v1) schema are unaffected: Claude's session scanner never
+reported a session's own trailing turn at all until a later turn started,
+so the turn a `Stop` hook fires right after — the one this milestone's
+checkpoint depends on — was never stored for a session with nothing further
+after it; and OpenCode's v2 reader never read the real `session_part` table
+at all, so a v2 assistant's own final answer, and so every checkpoint it
+could ever carry, was always empty. The full memory, supervision and CLI
+suites pass with both fixes in place.
+
+Verified, natively, with no real model and no real spend (the same loopback-
+fixture technique `tests/completion_stop_native.py` and `tests/
+auto_av_command_native.py` already use for Codex and Claude Code, extended
+here with a controllable `usage`/token-size field): check 2 on all three
+clients — a real `claude --print`, `codex exec` and `opencode serve` process
+each cross a lowered threshold, block or inject exactly once, and record one
+valid checkpoint that answers the request; check 6, confirmed twice, once
+deliberately and once by the accident of this development shell's own
+`MRCALL_KIT_SESSION_MEMORY=off` silently disabling an early attempt until it
+was overridden; check 7, the full 29-case deterministic suite
+(`tests/test_memory_checkpoint.py`), including the re-arming rule, a
+compaction's own baseline reset, and a patched-out `subprocess`/`socket` to
+confirm the decision touches neither; `recall status --audit` read and
+written against a real native store, including a fixture gap it correctly
+named. Not run: check 1 as its own case (a crossing-only native run implies
+it, but no below-threshold native run was taken separately); check 3, which
+needs a client reaching its real default-configuration compaction point —
+costly on Claude Code's own 1M-token model and the one check this milestone
+deferred rather than spend on; check 4's own Codex half, unconfirmed for the
+reason stated above; check 5's full native pass across a real compaction
+(the deterministic suite covers its arithmetic; no native session was driven
+through an actual compaction to re-arm a second time). None of the loopback
+checks establishes that a real model, given the request text, reliably
+produces a well-formed delimited hand-off — only that the mechanics around
+whatever it sends do not wedge, misfire or duplicate.
+
 **Rollback.** Turn the flag off; `recall off` removes the registrations.
 
 ### M4 — Closure from the record and automatic closure
@@ -454,6 +536,16 @@ about 1.1 million in Codex, whose counter adds the whole context at every model
 request of a turn. That is six to seven times the 0.15 million assumed above,
 so the rows that count native sessions are low by that factor. They stay as the
 record of what was expected.
+
+M3 spent far below its own row. Its three native checks drive the real
+client binaries against a local loopback standing in for the model, as two
+of this milestone's own fixtures already did before it; none calls a real
+model, so none spent a real token. The 18 million the row estimates is the
+cost of the three verifications this milestone did not run (below, "Not
+run"), each of which needs a real model actually reaching a real
+compaction or following the request's own instruction — spend this
+milestone deferred rather than commit without the operator's own word on
+the budget it would use.
 
 ## Out of scope
 
@@ -687,6 +779,119 @@ disposable repository that carries the harness profile ended with a failed
 model call, on an expired key of the client's default provider; the plugin
 imported it at that end, with its prompt stored as `unknown`. No session with
 a model's answer has run in that home since the plugin was registered.
+
+### M3
+
+Built by `execute`, pending its own review. The versions installed during
+this milestone had moved past the ones M2 measured: Claude Code stayed at
+2.1.323, Codex at 0.175.0 (was 0.174.0), OpenCode at 2.5.0 (was 2.0.32).
+OpenCode's published plugin types no longer name the events the M2 plugin
+registers (`session.execution.*`, `session.compaction.ended`); a native
+rerun of the M2 plugin test, after a defect in the test's own fixture (a
+missing copy of `memory-delivery.js`) was fixed, found the installed binary
+still accepts and fires them through `ctx.session.hook`/`ctx.event.
+subscribe`, so none of M2's own rows needed correction — the published type
+package is not a reliable source for what this plugin API still accepts.
+
+The checkpoint request's threshold sources were resolved by reading the
+installed clients directly rather than by documentation alone: Claude
+Code's `--autocompact` help text gave the 100,000–1,000,000 bound, and the
+installed binary's own strings named `autoCompactWindow`/
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`; Codex's binary strings named
+`model_auto_compact_token_limit` and `model_post_turn_compact_threshold_
+percent` as flat `config.toml` keys, matching every other top-level key the
+maintainer's own file already uses. Claude's own default window (400,000,
+used only absent either setting) stays a documented assumption.
+
+Verification ran in three tiers. The 29-case deterministic suite
+(`tests/test_memory_checkpoint.py`) covers `resolve_threshold` per client
+and source, `extract_checkpoint`'s delimiter and field-validation, the
+re-arming rule against a compaction's own post-size, a valid checkpoint,
+and a still-pending request, and confirms `decide` itself touches no
+process or socket. Three native, zero-spend loopback checks — `tests/
+memory_checkpoint_claude_native.py`, `_codex_native.py`,
+`_opencode_native.py`, the same fixture-provider technique `tests/
+completion_stop_native.py` and `tests/auto_av_command_native.py` already
+use — each drive the real installed binary through a lowered-threshold
+crossing and confirm: the native process exits 0 (the Stop-block
+continuation never wedges the turn); exactly one continuation turn or
+injected request answers the crossing; the continuation's own delimited
+block is extracted and recorded as a valid checkpoint; the request is
+marked answered. Both native Claude Code and Codex checks needed their own
+fix to the reused fixture scaffolding first: Claude's `--mcp-config
+<configs...>` is variadic and swallowed the positional prompt once `--no-
+session-persistence` no longer sat between them as the boundary (fixed
+with a `--` separator); Codex's own `token_count` rollout record, which
+`codex_reader.py` reads for occupancy, is derived from the Responses API's
+`response.completed.response.usage.input_tokens`, a field `tests/
+completion_stop_native.py`'s own `serve()` hardcodes to zero regardless of
+its caller — a local copy of the same SSE cascade with that field actually
+wired was needed. Both fixes, and the `--ephemeral`/`--no-session-
+persistence` removal itself (needed because the importer's only source is
+the real session file on disk), are now part of the checked-in native
+tests, not a one-off workaround. `recall status --audit` was read and
+written against one of these real native stores, including a fixture gap
+it correctly listed. `recall status`'s own per-client threshold and pending-
+request fields were read back from that same store.
+
+None of the three native checks above spent a real token: all three use a
+local HTTP loopback standing in for the model, exactly as the two
+pre-existing fixtures they extend already do. They establish that the
+mechanics survive contact with the real client binaries — the hook fires,
+blocks once, extracts, records, and lets the turn end — not that a real
+model, given the request text, reliably produces the delimited block.
+
+That question was then checked once per client, for real, at real spend,
+each against a disposable repository and an isolated store but the
+maintainer's own real credentials (never the real home's client
+configuration: Claude Code's `--setting-sources local --settings <json>`
+adds the one hook without ever reading or writing `~/.claude/settings.json`;
+Codex's isolated `$CODEX_HOME` carries a copy of `auth.json` only, its own
+fresh `config.toml`/`hooks.json` beside it). One short real exchange on each,
+with the threshold lowered to cross on the first turn. Claude Code
+(`claude-opus-5-5`) complied on the one trial run: the continuation turn
+carried all seven fields, recorded as a valid checkpoint, with the model's
+own ordinary answer still delivered unchanged alongside it. Codex
+(`gpt-6.2-sol`) did not: the Stop-hook block genuinely produced a second
+real exchange (confirmed in the rollout — two `user`/`assistant` pairs, not
+one), but that second reply repeated the ordinary answer with no delimited
+block at all, so no checkpoint was recorded; the one pending request stayed
+unanswered. The rollout also showed that Codex wraps a Stop hook's own
+`reason` text in `<hook_prompt hook_run_id="...">`, HTML-escaped — read
+correctly by `codex_reader.py`'s own existing injected-content marking
+(stored as `client`/`client-mark`, confirmed never `operator`), but a
+presentation a model may read as quoted reference text rather than a live
+instruction, which is one plausible reading of why it did not act on it.
+One real trial each decides nothing about reliability; it only shows the
+mechanics work end to end on at least one real model and leaves Codex's own
+compliance, on its own default model, an open question for the milestone
+review to weigh — a stronger instruction, a retry, or accepting the gap are
+each a product decision, not a code defect this report found.
+
+Still unverified, and named rather than guessed at: check 1 as a standalone
+case (implied by the crossing check, not run separately); check 3, a
+session reaching its client's own real default-configuration compaction,
+deferred as the one costly check this milestone did not spend on; check 4's
+Codex half (no confirmed native mid-turn output field there); check 5's
+full native pass across an actual compaction (the deterministic suite
+covers the arithmetic
+alone); `recall status --audit`'s own report "after a week of ordinary use
+on the maintainer's machine," which needs that week to pass for real.
+
+Building the checkpoint also surfaced two defects already in M2's own
+code, both corrected as their root cause and both gated to memory's own
+code path (`memory=True`, or the v2-only branch already distinct from
+OpenCode's legacy v1 path), so neither supervision nor the v1 path changed
+behavior: `shared/session_scan.py` never reported a session's own trailing
+turn until a later one started, which left the turn a `Stop` hook fires
+right after permanently unstored for a session with nothing further after
+it; `shared/memory/opencode.py`'s v2 reader never read the real
+`session_part` table, leaving a v2 assistant's own final answer, and every
+checkpoint it could carry, always empty. `tests/test_memory_core.py`'s own
+fixed expectation (`turns_added`, one case) and raw `INSERT` (one case)
+were updated to the new, correct shape; the full memory, CLI and (176-case,
+one pre-existing, unrelated `ModuleNotFoundError` aside) supervision suites
+pass with both fixes in place.
 
 ## Completed: the recall experiment
 
