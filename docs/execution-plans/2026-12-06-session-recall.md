@@ -645,10 +645,11 @@ with the hook storing under that one session on each turn; the multi-file
 chain the reader's own code already anticipates, a `_<segment>` filename
 suffix chained by a `history_base` reference to the segment before it, was
 not produced by either resume tried here, so a native run still has not shown
-it. Each session's last `token_count` event carries two counters. By its
-`total_token_usage` the addendum used 323,449 input-side tokens on Codex,
-259,328 of them cache reads, and 8,724 output tokens; by its
-`thread_token_usage` it used 369,390, 305,152 and 9,009. The two agree for the
+it. Each session's rollout carries two counters: the last `token_count` event's
+`total_token_usage` and the last `token_usage_record`'s `thread_token_usage`.
+By the first the addendum used 323,449 input-side tokens on Codex,
+259,328 of them cache reads, and 8,724 output tokens; by the
+second it used 369,390, 305,152 and 9,009. The two agree for the
 killed session (94,786/82,304/111, the two resuming turns included, since
 they ran under its thread id) and for the reader session
 (171,677/139,776/547); they differ only for the session that compacted twice
