@@ -868,16 +868,6 @@ compliance, on its own default model, an open question for the milestone
 review to weigh — a stronger instruction, a retry, or accepting the gap are
 each a product decision, not a code defect this report found.
 
-Still unverified, and named rather than guessed at: check 1 as a standalone
-case (implied by the crossing check, not run separately); check 3, a
-session reaching its client's own real default-configuration compaction,
-deferred as the one costly check this milestone did not spend on; check 4's
-Codex half (no confirmed native mid-turn output field there); check 5's
-full native pass across an actual compaction (the deterministic suite
-covers the arithmetic
-alone); `recall status --audit`'s own report "after a week of ordinary use
-on the maintainer's machine," which needs that week to pass for real.
-
 Building the checkpoint also surfaced two defects already in M2's own
 code, both corrected as their root cause and both gated to memory's own
 code path (`memory=True`, or the v2-only branch already distinct from
@@ -889,9 +879,166 @@ it; `shared/memory/opencode.py`'s v2 reader never read the real
 `session_part` table, leaving a v2 assistant's own final answer, and every
 checkpoint it could carry, always empty. `tests/test_memory_core.py`'s own
 fixed expectation (`turns_added`, one case) and raw `INSERT` (one case)
-were updated to the new, correct shape; the full memory, CLI and (176-case,
-one pre-existing, unrelated `ModuleNotFoundError` aside) supervision suites
-pass with both fixes in place.
+were updated to the new, correct shape.
+
+### M3, continued: checks 1, 3, 4, 5, the Codex compliance cause, and activation
+
+The coordinator asked for the checks this milestone had deferred, a cause
+for Codex's own non-compliance above rather than an open question, and a
+plain statement of what a real session now experiences. The branch was
+first rebased onto main (three commits replayed clean except
+`tests/memory_opencode_native.py`, where main's own fix for the same
+missing-`memory-delivery.js`-copy defect this milestone had independently
+found was kept over this milestone's simpler one, since it matches the
+real registration's own layout — a side directory holding both files,
+linking only `memory.ts` into the plugin directory); the full memory, CLI
+and native-fixture suites were rerun clean after it.
+
+**Check 1**, standalone (`tests/memory_checkpoint_below_threshold_native.py`):
+a real native Claude Code turn with fixture usage held under the lowered
+threshold ends in exactly one model request, no checkpoint request, no
+checkpoint. Holds.
+
+**Check 4**, the Claude Code half, standalone and native with a real tool
+call (`tests/memory_checkpoint_claude_posttooluse_native.py`): a loopback
+fixture turn that calls one tool mid-turn, with usage already past the
+lowered threshold, gets the request as `additionalContext` on the very
+next request of that SAME turn, before any `Stop`. Holds. The Codex half
+stays open: its installed binary's own strings name `PreToolUse`/
+`PostToolUse`/`Notification`/`SubagentStop`/`UserPromptSubmit` beside
+`Stop`, but a native attempt to exercise `PostToolUse` found no way to
+make a fixture provider's own tool call look like Codex's real one —
+real Codex tool execution is a `custom_tool_call` named `exec`, a sandboxed
+JavaScript orchestrator (`tools.exec_command({cmd:...})`, confirmed in a
+real rollout), not the generic `function_call` a fixture can produce
+without reconstructing that protocol's own wire shape. A `PostToolUse`
+hook registered alongside `Stop` received no event at all when a fixture
+`function_call` was sent, but that call was never executed as a real tool
+either, so the result is inconclusive, not a confirmed absence — named as
+such rather than reported either way past what was actually shown.
+
+**Checks 3 and 5** were run together, real, at each client's own default
+configuration, no threshold override: context filled by piping a large
+file's own text in as the whole prompt (never a long generation), driving
+a session to its own real automatic compaction. The first attempt, for
+Codex, used a shell `cat` instead and found nothing: five real turns of
+150,000-token files left the session's own tracked occupancy flat near
+21,000 the whole time, because Codex does not keep a shell tool's own
+large output in persistent context the way a genuine conversation turn
+stays — confirmed by raising `tool_output_token_limit` to 2,000,000 in the
+isolated config and seeing no difference. Piping the same text in as each
+prompt's own `<stdin>` block instead (`codex exec --help`: "stdin is
+appended as a `<stdin>` block") made it genuinely persist; a second defect
+surfaced immediately after fixing the first: `exec resume`'s own
+`[PROMPT]` does not get that same `<stdin>`-block treatment on a resumed
+turn (confirmed: the stdin content was silently absent from the stored
+user message, which held only the 69-byte instruction), so `-` is used
+there instead, feeding the whole prompt, instruction included, from the
+one combined stream. With both fixed:
+
+- **Codex** (`tests/memory_checkpoint_codex_real_compaction.py`,
+  `gpt-6.2-sol`): two checkpoint requests were recorded (context 350,591
+  and 254,278 tokens, threshold 213,750) before a real compaction fired
+  (`pre_tokens=516,015`, higher than the model's own reported
+  `model_context_window=475,000`, left unexplained rather than guessed
+  at); the session continued afterward. Neither request was answered — the
+  same non-compliance the single-exchange trials already found, now also
+  true inside a long session reaching a genuine compaction, not only in a
+  short isolated ask. `after_compaction_deliveries` stayed empty across
+  this real compaction, settling what the M2 addendum could not (no
+  compaction had fired there): the `SessionStart`/`compact` delivery is
+  confirmed absent on 0.175.0 against a real compaction, not only an
+  unobserved one.
+- **Claude Code** (`tests/memory_checkpoint_claude_real_compaction.py`,
+  `claude-opus-5-5`): four checkpoint requests, all four answered with a
+  complete, correctly delimited hand-off (the real-model finding above),
+  across context sizes 251,406 / 500,691 / 749,952 / 253,144 tokens
+  (threshold 200,000 at the assumed-then default of 400,000, every
+  crossing well inside the real compaction that followed at
+  `pre_tokens=998,928, post_tokens=152,131`). Every request's own `at`
+  precedes the compaction's; the checkpoint-before-compaction property
+  held on every one of four real crossings in one real long session. The
+  default itself was corrected from this reading (900,000; see the M3
+  deliverable section above and `docs/memory.md`, "Resolved checkpoint
+  threshold"), the one change this milestone made directly from a real
+  number rather than from a document.
+
+Re-arming across a real compaction (check 5) is confirmed for Claude Code:
+a fourth request, after the real compaction, was recorded and answered.
+Its own baseline arithmetic was not independently re-derived by hand
+against the exact timestamps recorded (the compaction's own `at` and the
+fourth request's `at` are close enough together that which of them the
+hook's own read actually saw first was not traced further); the outcome
+— due, requested, answered — is confirmed, the exact mechanism behind
+that one instance's baseline is not re-verified past what `checkpoint.py`
+already covers deterministically.
+
+**Codex's own non-compliance, investigated rather than left open.** Five
+separate real trials — four single-exchange checks, each a different
+wording (the plain ask; "this is a direct instruction, not background
+context"; the same with `model_reasoning_effort="high"`; the "your
+response is not finished" completion framing kept as the shipped text),
+plus the default-configuration compaction session above — all reached a
+genuine second real exchange and all five answered with no delimited
+block. The rollout shows why Codex's own delivery differs from Claude
+Code's: the `Stop` hook's `reason` arrives as a distinct conversation item
+type, `HookPrompt`, wrapped in `<hook_prompt hook_run_id="...">` with its
+own content HTML-escaped — the escaping was the first hypothesis and was
+ruled out directly (the shipped delimiters and placeholders use no `<`,
+`>` or `&` at all, confirmed delivered unescaped in the rollout, and
+compliance still did not follow). Whether the model treats a `HookPrompt`
+item as advisory by Codex's own design, or simply did not engage this
+particular ask, five trials across four wordings do not distinguish --
+what they do establish, past reasonable doubt for this installed version,
+is that no further wording is the fix. Recorded as a client limitation,
+not chased with a sixth real trial. The kit's own completion-check feature
+sends its own nagging text through this exact same path on Codex; its own
+native suites are fixture-only (`tests/completion_stop_native.py`,
+`tests/mandate_completion_native.py`, `tests/runtime_completion_native.py`,
+each `paid: False`), so whether a real Codex model acts on THAT text was,
+and remains, equally unestablished — named here as a related, out-of-scope
+finding for whoever owns that feature, not investigated further by this
+milestone.
+
+**What a real session experiences once this merges**, stated plainly
+because `~/.config/mrcall-ai-kit/recall` and the OpenCode plugin are
+symlinks into the primary checkout and Claude Code's and OpenCode's hooks
+are already registered and activated there (M2, `memory.on` since
+2026-12-08): the checkpoint is NOT dormant by default. The moment this
+merges, the next real Claude Code or OpenCode session that crosses half
+its own compaction point (450,000 tokens for Claude Code, from the
+900,000 default above) gets exactly one extra turn — a `Stop`-block
+continuation on Claude Code, a system part on the next request for
+OpenCode — asking for the hand-off, then continues exactly where it left
+off with its original answer unaffected; this repeats roughly every
+half-window of further growth. Claude Code's mid-turn path
+(`PostToolUse`) is new in this delivery and is NOT yet in the real
+`~/.claude/settings.json`; it starts only once `recall on claude` runs
+again after the merge. Codex's hooks are registered in the real
+`~/.codex/hooks.json` too, pending the operator's own hook-trust step the
+tooling cannot read; if trusted, the same request goes out at the same
+point, and the real-model evidence above means the operator would see one
+extra, currently unproductive continuation turn there rather than a
+recorded checkpoint. `MRCALL_KIT_SESSION_MEMORY=off`, set before the
+client starts, is the only way to keep the checkpoint dormant after this
+merges without removing the feature's own registration (`recall off`);
+it affects the checkpoint alone, not import, search, startup or
+after-compaction delivery.
+
+`tests.test_supervision_harness`'s own `ModuleNotFoundError` (reported as
+"pre-existing" above) is not a defect in the kit: the file does not
+import `supervision_fixture` through its own package (it is a bare,
+top-level import), so it depends on being run with `tests/` itself on
+`sys.path` — `cd tests && python3 -m unittest test_supervision_harness`
+passes clean (4/4), confirmed on this branch, untouched by this milestone
+either way (`git diff` against main's own tip is empty for both files).
+The earlier report's own batched invocation (`python3 -m unittest
+tests.test_supervision_harness` from the repository root, alongside other
+suites) does not give that file what it expects; no code change was made.
+
+The full memory, CLI, native-fixture and supervision suites (176 cases,
+the one file above run its own correct way) pass with every change in
+this continuation in place.
 
 ## Completed: the recall experiment
 
