@@ -8,6 +8,8 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+## v9.9.0 — 2026-12-09
+
 - The import that precedes the startup text has 1.5 seconds instead of 0.3,
   so it completes for all three clients on a long history instead of stopping
   inside the first one.
