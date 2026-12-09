@@ -160,7 +160,8 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 the same way. Exit status is 0 on success, including an empty result, 1 on a refusal or failure with one line
 on standard error, and 2 on a usage error.
 
-`recall hook EVENT --client claude|codex` (`EVENT` now also `PostToolUse`, Claude only) and
+`recall hook EVENT --client claude|codex` (`EVENT` now also `PostToolUse`; only Claude Code's
+own hook is ever registered for it) and
 `recall slice startup|after-compaction|compacted|checkpoint-request` are internal entry points a
 hook or the OpenCode plugin calls; nobody types them by hand. A hook entry
 always exits 0, whatever it is given, and writes its own failures to the store root's log instead,
@@ -245,18 +246,15 @@ client:
 - **Claude Code**: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (environment) or `autoCompactWindow`
   (`settings.json`), bounded 100,000–1,000,000 tokens (confirmed against the installed 2.1.323
   CLI's own `--autocompact` help text); otherwise a default of 200,000 tokens (threshold
-  100,000). Milestone review of M3, finding B1: this default used to be 900,000, derived from a
-  single piped-growth real session whose coarse (~250,000-token) steps could not locate the real
-  trigger anywhere inside the last gap it observed, and which landed ABOVE roughly 30 of the 43
-  real automatic compactions this machine's own stores already held — failing the brief's own
-  rule outright for the common case. Read read-only (sqlite3 `mode=ro`) against the real stores
-  (`hb`: 27 automatic compactions, 20 below 450,000; `mrcall-ai-kit`: 15, 9 below 450,000;
-  `octopus`: 1, at 222,316), the smallest real automatic compaction on this machine is 202,575
-  tokens. No reader records a per-compaction window size, so there is no client-reported figure
-  to prefer; 200,000 is the largest round number still below that smallest real reading, giving a
-  threshold (100,000) with a 102,575-token margin to the smallest compaction itself — comfortably
-  below half of even that smallest reading (101,287), covering the one-response lag between the
-  hand-off firing and the model's own next turn landing.
+  100,000). No reader records a per-compaction window size, so there is no client-reported
+  figure to prefer; this default is derived read-only (sqlite3 `mode=ro`) from the automatic
+  Claude Code compactions this machine's own stores hold as of 2026-12-09 -- 63 across 12
+  sessions (`hb` 27, `mrcall-ai-kit` 15, `124-cs` 19, `octopus` 2; `mrcall-cs` and `sottocorno`
+  hold none) -- the smallest of which is 202,575 tokens. 200,000 is the largest round number
+  still below that smallest real reading, giving a threshold (100,000) with a 102,575-token
+  margin to the smallest compaction itself — comfortably below half of even that smallest
+  reading (101,287), covering the one-response lag between the hand-off firing and the model's
+  own next turn landing.
 - **Codex**: `model_auto_compact_token_limit` (`config.toml`) as an absolute override; otherwise
   `model_post_turn_compact_threshold_percent` (`config.toml`, default 90%) of the model's own
   context window, read live from the session's last `token_count` record (the same reading
@@ -267,24 +265,21 @@ client:
   every real trigger observed, which is the property that matters.
 - **OpenCode**: the model's own configured `limit.context` minus a 10% buffer, read live by the
   plugin and passed to `recall slice checkpoint-request --opencode-model-limit N`; unresolved,
-  and so never due, when the plugin cannot read it. Milestone review of M3, finding B3b: the
-  original method (`info.model.providerID`/`info.modelID` from `ctx.session.get()`, matched
-  against `ctx.client.config.providers()`) never actually worked on the installed 2.5.0 --
-  `GET /api/session/:id` carries no `model` field at all, and `ctx.client` itself does not exist
-  on this version's plugin `ctx`, so the threshold always resolved `unresolved-no-model-limit`
-  and no OpenCode session ever got a checkpoint request. Probed zero-spend against a local
-  fixture provider in an isolated home: the `context` hook's own `input.model` carries
-  `{id, providerID}` directly, and the top-level `ctx.model.list()` (a real, present method)
-  returns every configured model with its own `limit.context` -- matching `input.model` against
-  that list is the real source. Proven natively WITHOUT the threshold override
+  and so never due, when the plugin cannot read it. The `context` hook's own `input.model`
+  carries `{id, providerID}` directly, and the top-level `ctx.model.list()` returns every
+  configured model with its own `limit.context`; matching `input.model` against that list is
+  the source (an earlier method, `ctx.session.get()`'s `model` field matched against
+  `ctx.client.config.providers()`, does not work on the installed 2.5.0 at all: no `model` field
+  on `GET /api/session/:id`, and `ctx.client` itself does not exist on this version's plugin
+  `ctx`). Proven natively WITHOUT the threshold override
   (`tests/memory_checkpoint_opencode_default_native.py`): a fixture model configured with
-  `limit.context: 200000` resolves threshold 90,000 and fires for real. The same probe also found
-  this machine's own real default OpenCode model (`opencode/big-pickle`, from the real,
-  built-in `opencode` provider) already present in `ctx.model.list()`'s own real catalogue with
-  `limit.context: 200000` -- so a real OpenCode session under default configuration now resolves
-  a real threshold (90,000) instead of staying unresolved; a full real-spend round trip (an
-  actual OpenCode session reaching that threshold) was not separately run for OpenCode, unlike
-  the real-model trials run for Claude Code and Codex below.
+  `limit.context: 200000` resolves threshold 90,000 and fires for real. This machine's own real
+  default OpenCode model (`opencode/big-pickle`, the real, built-in `opencode` provider) is
+  present in `ctx.model.list()`'s own real catalogue with `limit.context: 200000`, so a real
+  OpenCode session under default configuration resolves a real threshold (90,000) instead of
+  staying unresolved; a full real-spend round trip (an actual OpenCode session reaching that
+  threshold) has not been separately run for OpenCode, unlike the real-model trials run for
+  Claude Code and Codex below.
 - `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` (any client) overrides the resolution outright with
   an explicit token value.
 
@@ -298,40 +293,36 @@ let the very next `Stop` see the same old baseline and ask again before the firs
 chance to land. `shared/memory/checkpoint.py`'s own `decide`/`_latest_mark` hold this arithmetic,
 driven only by plain counters and a SQLite read — no process, no socket, no model call.
 
-**Frequency.** Milestone review of M3, round 2: the lead asked to re-arm geometrically instead
-(after a request at growth X since the baseline, the next due at growth 2X, not a further fixed
-X) to cut how often a long session is asked, and asked that this be checked against the brief
-and plan first. It conflicts with both, and was not implemented. The brief ("The checkpoint")
-says plainly: "A checkpoint is due again whenever the context has grown by THE threshold since
-the last checkpoint or compaction" — a fixed quantity, used identically every time, not a
-doubling one; the plan's own check 5 ("a session that grows by TWICE the lowered threshold ...
-yields TWO checkpoints") assumes the same fixed step. A geometric step would make the SECOND
-crossing of a growing-by-twice-the-threshold session yield none. The nearest rule that stays
-inside the brief's own text, which the review itself names, is raising the fixed threshold
-itself (not its re-arming formula) toward the brief's own cap — half of the lowest size at which
-the client may compact — but the smallest real automatic compaction on this machine is 202,575
-tokens (B1 above), so there is barely any room above the current 100,000 before the one-response-
-lag margin the review already asked for starts to erode; the review's own illustrative reading
-(200,000) would leave only a 2,575-token margin to the smallest real compaction, which the review
-flagged as risky by the same reasoning B1 used to lower the default in the first place. No rule
-change is made here; the fixed-step fires as the brief and plan require, and M5 — which "decides
-which automatic behaviours stay on by default" — is where any threshold-value change belongs.
+**Frequency.** The re-arming step is fixed, never geometric (growth at a further multiple of
+the threshold, rather than a further fixed amount, would re-arm more slowly the longer a session
+runs). The brief ("The checkpoint") requires a checkpoint due again "whenever the context has
+grown by THE threshold since the last checkpoint or compaction" — a fixed quantity, used
+identically every time; the plan's own check 5 ("a session that grows by TWICE the lowered
+threshold ... yields TWO checkpoints") assumes the same fixed step, which a geometric one would
+not satisfy on its second crossing. M5, which "decides which automatic behaviours stay on by
+default", is where a change to the threshold VALUE itself (not the re-arming formula) belongs;
+no such change is made here.
 
-Replayed (read-only `sqlite3 mode=ro`) over the 44 real automatic Claude Code compactions across
-9 real sessions, the fixed-step rule shipped today gives 153 requests total, about 3.5 per
-growth cycle (a cycle runs from one compaction's own post-size, or session start, to the next
-compaction) — confirms the review's own count exactly. The heaviest real session alone: 41
-requests against 90 stored turns and 67 operator messages, roughly one extra continuation turn
-for every 2 operator turns; three others: 37/64 turns, 26/94, 21/48. Each extra turn re-sends
-the whole context, mostly a cache read. For comparison only (not implemented, since it would
-violate the brief as shown above): the same real cycles under the lead's geometric rule would
-have given 101 requests total (about 2.3 per cycle), the heaviest session 28 — roughly a third
-fewer, not the halving a doubling rule might suggest, because most real cycles only span two to
-four doublings of 100,000 tokens before the next real compaction.
-**Inside a turn.** Claude Code's own `PostToolUse` hook additionally checks the same threshold
-after every tool call and, when due, adds the request as `additionalContext` (Claude's documented
-mid-turn channel) rather than waiting for the turn to end; confirmed native, with a real tool
-call, loopback fixture (`tests/memory_checkpoint_claude_posttooluse_native.py`). Codex's own
+Replayed read-only (`sqlite3 mode=ro`; `replay_checkpoint_frequency.py`, kept under
+`~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/m3/frequency-replay/`) over the
+automatic Claude Code compactions this machine's own stores hold as of 2026-12-09 — 63 across
+12 sessions, the same figures "Threshold" above cites — the fixed-step rule shipped today gives
+202 requests total, about 3.2 per growth cycle (a cycle runs from one compaction's own
+post-size, or session start, to the next compaction). The heaviest session: 41 requests against
+90 stored turns and 67 operator messages, roughly one extra continuation turn for every 2
+operator turns; three others: 37 requests against 64 turns, 34 against 156, 26 against 94. Each
+extra turn re-sends the whole context, mostly a cache read. For comparison only (not
+implemented, since it would violate the brief and plan check 5 above): the same real cycles
+under a geometric rule (next request due at growth 2X since the one before, not a further fixed
+X) give 102 requests total, the heaviest session 19.
+
+**Inside a turn.** Claude Code's own `PostToolUse` hook can additionally check the same
+threshold after every tool call and, when due and opted in, add the request as
+`additionalContext` (Claude's documented mid-turn channel) rather than waiting for the turn to
+end; confirmed native, with a real tool call, loopback fixture
+(`tests/memory_checkpoint_claude_posttooluse_native.py`). The hook itself is registered only
+when the mid-turn opt-in is already on ("Claude's own mid-turn request is opt-in" below); a
+default installation registers nothing for `PostToolUse` and pays nothing per tool call. Codex's own
 installed binary contains the strings `PreToolUse`/`PostToolUse`/`Notification`/`SubagentStop`/
 `UserPromptSubmit` alongside `Stop`, but a native attempt to exercise one found no genuine way in:
 Codex's real tool calls go through a `custom_tool_call` named `exec` (a sandboxed JavaScript
@@ -343,135 +334,134 @@ the attempt is inconclusive rather than a confirmed absence. OpenCode's `context
 every request of a turn, including a mid-turn one, so it already covers this case the same way it
 covers the turn boundary.
 
-**Claude's own mid-turn request is opt-in, off by default.** Milestone review of M3: answering
-the review's own "unverified" question -- whether a real model's mid-turn hand-off actually lands
-where extraction looks -- found something more serious than a missing data point. Two real trials
-(`tests/memory_checkpoint_claude_real_posttooluse.py`), same prompt, same lowered threshold,
-driving a real `claude-opus-5-5` session through one tool call with the checkpoint request
-delivered through `PostToolUse` right after the tool result, both got the real API refusing the
-turn outright: `"Opus 5.5's safeguards flagged this message ... Details: [reasoning_extraction]"`
--- no reply was ever produced to classify as compliant or not. The Stop-based delivery has no
-such finding anywhere in this record (the four real crossings below triggered no safety refusal).
-Mirroring the Codex opt-in precedent: the mechanism stays, but the mid-turn request is never
-emitted unless `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on` is set; Stop's own
-delivery, including inside the same session, is unaffected. Milestone review of M3, round 2,
-finding R1: `recall on claude` now registers the `PostToolUse` hook itself only when that same
-variable is already on at the moment it runs ("Cost per tool call" below) -- a default
-installation, which never sets it, registers nothing for `PostToolUse` at all, so the client
-never calls the hook command for a tool call in the first place.
+**Claude's own mid-turn request is opt-in, off by default.** Whether a real model's mid-turn
+hand-off actually lands where extraction looks turns out to carry a more serious risk than a
+missing data point. Two real trials (`tests/memory_checkpoint_claude_real_posttooluse.py`), same
+prompt, same lowered threshold, driving a real `claude-opus-5-5` session through one tool call
+with the checkpoint request delivered through `PostToolUse` right after the tool result, both
+got the real API refusing the turn outright: `"Opus 5.5's safeguards flagged this message ...
+Details: [reasoning_extraction]"` -- no reply was ever produced to classify as compliant or not.
+The Stop-based delivery has no such finding anywhere in this record: the four real crossings
+below triggered no safety refusal, and two further real trials with the same prompt and request
+text, delivered at `Stop` instead of `PostToolUse` (the mid-turn opt-in off), both complied with
+no refusal, one valid checkpoint each. Mirroring the Codex opt-in precedent: the mechanism
+stays, but the mid-turn request is never emitted unless
+`MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on` is set; Stop's own delivery,
+including inside the same session, is unaffected. `recall on claude` registers the
+`PostToolUse` hook itself only when that same variable is already on at the moment it runs
+("Cost per tool call" below) -- a default installation, which never sets it, registers nothing
+for `PostToolUse` at all, so the client never calls the hook command for a tool call in the
+first place.
 
-**Cost per tool call.** The `PostToolUse` hook's own full import (`importer.import_session`)
-used to always load and normalize the client's WHOLE prompt history first, regardless of whether
-anything changed in the session file -- measured 0.28-0.81s per call against this machine's real
-~8,800-line `~/.claude/history.jsonl`, on every tool call. `PostToolUse`'s own arithmetic never
-needed message classification at all, only this session's live token occupancy, so it now takes
-a dedicated, cheap path (`importer.peek_live_occupancy`): the off-switches first, then a read of
-the session file alone, through the same incremental cursor the full import already uses, never
-the prompt history.
+**Cost per tool call.** `PostToolUse`'s own branch in `_do_hook` checks the off-switches first (a
+plain env read, no file opened at all when the checkpoint cannot fire anyway), then calls
+`importer.peek_live_occupancy`: a dedicated, cheap path that reads the session file alone,
+through the same incremental cursor the full import already uses, never the prompt history and
+never messages/turns/compactions -- `PostToolUse`'s own arithmetic needs only this session's
+live token occupancy, never message classification. Measured as a real subprocess, the way
+Claude Code actually runs the hook (a fresh `python3` process, same real 2.7 MB
+`~/.claude/history.jsonl`, six calls each): a bare `python3 -c pass`, about 0.03s; the hook
+command with the mid-turn opt-in off, about 0.09-0.11s; the hook command with the opt-in on and
+genuinely deciding, about 0.12-0.22s. The gap between a bare interpreter and this script even
+when it does nothing (about 0.06-0.08s) is this script's own module imports, which run
+unconditionally before the off-switch check.
 
-Milestone review of M3, round 2, finding R1: this module's own module imports cost real time the
-first version of this section's measurement left out (it measured only the work after those
-imports, in-process, around 7ms, and wrongly called that the per-call cost "the way the client
-runs it"). Measured again the way Claude Code actually runs the hook -- a fresh `python3`
-subprocess, same real 2.7 MB history file, six calls each -- the real wall time is: a bare
-`python3 -c pass`, about 0.03s; the hook command with the mid-turn opt-in off, about 0.09-0.11s;
-the hook command with the opt-in on and genuinely deciding, about 0.12-0.22s. The gap between a
-bare interpreter and this script even when it does nothing (about 0.06-0.08s) is this script's
-own module imports, which run unconditionally before the off-switch check and were never part of
-the earlier, in-process-only figure.
-
-Because of that real cost, `recall on claude` no longer registers `PostToolUse` unconditionally:
-`register.py`'s own `claude_events()` includes it only when
+`register.py`'s own `claude_events()` registers `PostToolUse` only when
 `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT` is already `on` at the moment `recall
 on claude` runs, so a default installation -- which never sets it -- never registers the hook at
 all, and Claude Code never calls it for a tool call: the real per-tool-call cost of a default
-installation is zero, not 0.09s and not 7ms. Turning the opt-in on and re-running `recall on
-claude` registers it, at the real ~0.09-0.22s per tool call measured above; turning it back off
-and re-running removes the stale registration again.
+installation is zero. Turning the opt-in on and re-running `recall on claude` registers it, at
+the real ~0.09-0.22s per tool call measured above; turning it back off and re-running removes the
+stale registration again.
 
 **Off switch.** `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off` in the process's own environment
 (inherited by a hook or the plugin from the client that started it) skips every checkpoint
-request unconditionally; a headless or scheduled run sets it to opt out. Milestone review of M3,
-finding B3a: this used to be `MRCALL_KIT_SESSION_MEMORY` -- the SAME variable the opt-in model
-router's own off-switch already uses for its own, unrelated shared-memory file
-([`docs/model-router.md`](model-router.md)), which the operator's real `~/.claude/settings.json`
-sets to `off` for the router's own reason. Every real Claude Code session inherited that, so the
-checkpoint was silently off everywhere on this machine for a reason that had nothing to do with
-it. The checkpoint now has its own, dedicated variable, read by nothing else in this repository;
-setting the router's own `MRCALL_KIT_SESSION_MEMORY=off` no longer has any effect on the
-checkpoint, and setting the checkpoint's own switch has no effect on the router. Either way, it
-affects the checkpoint only — import, search, startup and after-compaction delivery stay active
-under it.
+request unconditionally; a headless or scheduled run sets it to opt out. This is the
+checkpoint's own, dedicated variable, read by nothing else in this repository -- distinct from
+the opt-in model router's own, unrelated off-switch of its own shared-memory file
+([`docs/model-router.md`](model-router.md), `MRCALL_KIT_SESSION_MEMORY`), which the operator's
+real `~/.claude/settings.json` sets to `off` for the router's own reason: setting one has no
+effect on the other. Either way, the checkpoint's own switch affects the checkpoint only —
+import, search, startup and after-compaction delivery stay active under it.
 
-**Codex's own checkpoint request is opt-in, off by default.** The lead decided this directly from
-"Real-model compliance" below: of five real trials claimed across this milestone, two still have
-their evidence retained on disk (one single-exchange trial, one real-compaction run with two
-requests) and both recorded zero compliance (three requests total, none answered); the other
-three trials' own evidence is no longer retained, so they are unverifiable rather than confirmed
-either way. The two retained trials are enough on their own for the conservative side of this
-decision: asking anyway would cost the operator one real extra turn per crossing and record
-nothing. `checkpoint.decide_from_store` is never even called for Codex unless
+**Codex's own checkpoint request is opt-in, off by default.** Of the real trials run against
+Codex ("Real-model compliance" below), two still have their evidence retained on disk (one
+single-exchange trial, one real-compaction run with two requests) and both recorded zero
+compliance (three requests total, none answered); the other trials' own evidence is no longer
+retained, so they are unverifiable rather than confirmed either way. The two retained trials are
+enough on their own: asking anyway would cost the operator one real extra turn per crossing and
+record nothing. `checkpoint.decide_from_store` is never even called for Codex unless
 `MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on` is set; the arithmetic, the request text and the
 extraction stay exactly as built, so turning this on needs no other change and `recall status`
 still shows Codex's own resolved threshold either way (with `enabled: false` alongside it when
 the opt-in is not set).
 
-**What a real session on this machine actually gets, per client, today** (milestone review of
-M3, finding B3: the account below replaces an earlier one that mis-stated this on all three
-clients, in each of the ways named in parentheses). `recall`'s own entry point
-(`~/.config/mrcall-ai-kit/recall`) and the OpenCode plugin are symlinks into the primary
-checkout, and Claude Code's and OpenCode's hooks are already registered and activated there
-(`memory.on` since 2026-12-08); Codex's are registered too, pending the operator's own
-hook-trust step in the client. None of that registration is specific to the checkpoint: it is
-the whole `memory` feature's own activation, done once for M2.
+**What a real session on this machine actually gets, per client, today.** `recall`'s own entry
+point (`~/.config/mrcall-ai-kit/recall`) and the OpenCode plugin are symlinks into the primary
+checkout, and Claude Code's and OpenCode's hooks are registered and activated there (`memory.on`
+since 2026-12-08); Codex's are registered too, pending the operator's own hook-trust step in the
+client. None of that registration is specific to the checkpoint: it is the whole `memory`
+feature's own activation, done once for M2.
 
-- **Claude Code**: gets a real checkpoint request, at the turn boundary, once this merges. The
-  default threshold is 100,000 tokens (half of 200,000; the figure above corrects an earlier,
-  wrong "450,000, half of 900,000"). The off switch that used to silently disable this on every
-  real session here (`MRCALL_KIT_SESSION_MEMORY=off`, the router's own unrelated setting) no
-  longer does, since the checkpoint now reads its own dedicated variable instead (B3a above) --
-  so, unless the operator now explicitly sets `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off`, the
-  checkpoint genuinely starts firing on real Claude Code sessions once this merges, which it
-  never actually did before (the earlier document said so, but the variable collision meant it
-  could not). The mid-turn path (`PostToolUse`) is NOT registered by default (R1, "Cost per tool
-  call" above: its real per-tool-call cost measured 0.09-0.22s the way Claude Code actually
-  calls it, not the 7ms an earlier, in-process-only measurement claimed) and its own REQUEST
-  stays off by default regardless (the safety-refusal finding above). Milestone review of M3,
-  round 3, non-blocking note 2: `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on` is
-  read in two different places, at two different times, and both need it set for the mid-turn
-  path to actually turn on: once by `register.py`'s own `claude_events()`, in the shell that
-  runs `recall on claude`, to register the hook at all; and again by `_do_hook` itself, inside
-  the real Claude Code process's own environment, every time the hook fires, to decide whether
-  to emit the request. Setting it only in one of the two leaves the other half dark -- set it
-  only for the `recall on claude` shell and the hook registers but never fires; set it only in
-  Claude Code's own environment (for example its `settings.json` `env` block) without ever
-  re-running `recall on claude` under it too and the hook is never registered to fire at all.
-  `recall status` reports `enabled` by comparing the real registration against what
-  `claude_events()` expects under ITS OWN environment at the moment `recall status` itself runs,
-  the same way `recall on claude` does -- so this reads correctly only when the checking shell's
-  own environment matches the one `recall on claude` actually ran under. Verified directly
-  (`register.state()`, an isolated settings file): registering with the opt-in set, then
-  checking status from a shell that does NOT have it, gives `enabled: true` -- the check only
-  ever looks at the events it itself currently expects, so a `PostToolUse` entry left over from
-  the earlier, opted-in registration stays invisible to it rather than showing as a mismatch.
-  The mismatch that DOES show is the other direction: registering withOUT the opt-in (so
-  `PostToolUse` was never actually written to the settings file at all), then checking status
-  from a shell that DOES have the variable set, gives `enabled: false`, with `PostToolUse`
-  missing from `registered_events` against `expected_events` -- correctly flagging that the
-  hook was never wired in, even though the variable is set right now. Stop's own delivery needs
-  no such switch, in any shell.
-- **OpenCode**: stayed `unresolved-no-model-limit` on every real session here before this
-  review's own B3b fix, so the checkpoint never actually fired on this client at default
-  configuration either, contrary to what the earlier document said. With the fix, a real session
-  on the operator's own default model (`opencode/big-pickle`, `limit.context` 200,000) now
-  resolves a real threshold (90,000) and should fire for real; this was proven native and
-  zero-spend against a fixture model of the same shape, not yet against a real OpenCode session
-  reaching that threshold for real.
-- **Codex**: stays dormant by default, by the lead's decision above (two retained real trials,
-  zero compliance): nothing changes for Codex here unless the operator separately sets
+- **Claude Code**: an interactive session gets a real checkpoint request, at the turn boundary,
+  once its context passes the resolved threshold. The default threshold is 100,000 tokens (half
+  of 200,000). Unless the operator sets `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off`, the
+  checkpoint fires on a real interactive Claude Code session; the router's own
+  `MRCALL_KIT_SESSION_MEMORY=off` has no effect on it ("Off switch" above). A non-interactive run
+  (`claude -p`/`--print`, including every kit-launched headless script) gets no checkpoint
+  request either, regardless of the threshold, unless
+  `MRCALL_KIT_SESSION_MEMORY_CLAUDE_HEADLESS_CHECKPOINT=on` is set ("Headless runs" below). The
+  mid-turn path (`PostToolUse`) is NOT registered by default (its own real per-tool-call cost,
+  measured 0.09-0.22s the way Claude Code actually calls it, "Cost per tool call" above) and its
+  own request stays off by default regardless (the safety-refusal finding above).
+  `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on` is read in two different places,
+  at two different times, and both need it set for the mid-turn path to actually turn on: once
+  by `register.py`'s own `claude_events()`, in the shell that runs `recall on claude`, to
+  register the hook at all; and again by `_do_hook` itself, inside the real Claude Code
+  process's own environment, every time the hook fires, to decide whether to emit the request.
+  Setting it only in one of the two leaves the other half dark -- set it only for the `recall on
+  claude` shell and the hook registers but never fires; set it only in Claude Code's own
+  environment (for example its `settings.json` `env` block) without ever re-running `recall on
+  claude` under it too and the hook is never registered to fire at all. `recall status` reports
+  `enabled` by comparing the real registration against what `claude_events()` expects under ITS
+  OWN environment at the moment `recall status` itself runs, the same way `recall on claude`
+  does -- so this reads correctly only when the checking shell's own environment matches the one
+  `recall on claude` actually ran under: registering with the opt-in set, then checking status
+  from a shell that does NOT have it, gives `enabled: true` (the check only ever looks at the
+  events it itself currently expects, so a leftover `PostToolUse` entry from an earlier,
+  opted-in registration stays invisible to it); registering withOUT the opt-in, then checking
+  status from a shell that DOES have the variable set, gives `enabled: false`, with
+  `PostToolUse` missing from `registered_events` against `expected_events` -- correctly flagging
+  that the hook was never wired in, even though the variable is set right now. Stop's own
+  delivery needs no such switch, in any shell.
+- **OpenCode**: a real session on the operator's own default model (`opencode/big-pickle`,
+  `limit.context` 200,000) resolves a real threshold (90,000) and should fire for real; this is
+  proven native and zero-spend against a fixture model of the same shape, not yet against a real
+  OpenCode session reaching that threshold for real.
+- **Codex**: stays dormant by default (two retained real trials, zero compliance): nothing
+  changes for Codex unless the operator separately sets
   `MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on`. Import, search and the after-compaction
   delivery are unaffected by any of this and keep working (confirmed native, "Real-model
   compliance" below).
+
+**Headless runs.** A non-interactive Claude Code run (`claude -p`/`--print`) gets the same
+`Stop` hook as an interactive terminal session, and, when the checkpoint fires on one, it blocks
+the run the same way: confirmed native, under the headless opt-in below (every zero-spend
+fixture script under `tests/memory_checkpoint_claude*native.py` drives `claude --print` and
+sets that opt-in to exercise the checkpoint) -- the session's own file records
+`"entrypoint":"sdk-cli"`, and the text the process prints changes from the model's ordinary
+answer to the continuation's own delimited hand-off, a real effect on whatever reads that
+process's stdout. By default, a non-interactive Claude Code session gets no checkpoint request
+at all, regardless of the threshold: `_emit_checkpoint_request_if_due` reads the session's own
+record (`sessions.front_end`, `store.session_front_end`, refreshed by the import this hook
+already ran) to tell a non-interactive session apart from an interactive one -- the hook's own
+input payload carries no such field directly -- and skips the request unless
+`MRCALL_KIT_SESSION_MEMORY_CLAUDE_HEADLESS_CHECKPOINT=on` is set
+(`checkpoint.claude_session_is_headless`/`claude_headless_checkpoint_enabled`); an interactive
+terminal session is unaffected either way. Codex's and OpenCode's own checkpoints have no
+equivalent gate: Codex's is already off by default entirely (above), and OpenCode's `context`
+hook runs before every request of a turn regardless of which front end started the session,
+with no native front-end signal established for it yet.
 
 Once a request does fire (Claude Code: a Stop-block continuation, or, if opted in, mid-turn
 `additionalContext`; OpenCode: a system part added to the next request, answered in the model's
@@ -479,32 +469,32 @@ own ordinary reply), the operator sees exactly one extra turn asking for the han
 session continues exactly where it left off, with the original answer unaffected. Re-arming
 means this repeats roughly every half-window of further growth, not on every turn (confirmed
 across a real compaction on Claude Code, below). For Claude Code and OpenCode, the only way to
-keep the checkpoint dormant after this merges is the off switch above, set before the client
-starts, or `recall off` to remove the registration entirely.
+keep the checkpoint dormant is the off switch above, set before the client starts, or `recall
+off` to remove the registration entirely.
 
 **`recall status`** reports the threshold the resolver would use right now for each client (the
 most recently observed window for Codex), the count of valid checkpoints, and any request still
 waiting for an answer. `recall status --audit` lists every compaction with no valid checkpoint
 recorded since the previous one (or since the session began, for the first).
 
-**Real-model compliance.** Claude Code complies, repeatedly, at the (then-assumed) 400,000
-default: a real `claude-opus-5-5` session driven to its own real compaction answered four real
-threshold crossings with a complete, correctly delimited hand-off (all seven fields present every
-time), its ordinary answer still delivered unchanged alongside each one
-(`tests/memory_checkpoint_claude_real_compaction.py`). Milestone review of M3, finding B4b: for
-the FOURTH of those four, the request itself still preceded the real compaction (`at` 998,319
-tokens, before the compaction at `pre_tokens` 998,928), but its own hand-off was written only
-after the real compaction intervened between the Stop-block and the model's own continuation
-reply, from the compacted context (`context_tokens` 253,144, a post-compaction size) -- so the
-"checkpoint before compaction" property held for three of the four requests cleanly, and for the
-fourth only in the narrower sense that the REQUEST (never the ANSWER) preceded the compaction.
-This is not the same thing as check 5's own "after a compaction the next crossing yields
-another" -- that is now shown separately, for real, below.
+**Real-model compliance.** Claude Code complies, repeatedly: a real `claude-opus-5-5` session,
+run with no threshold override, under this module's own default resolution at the time (window
+400,000, threshold 200,000 -- `CLAUDE_DEFAULT_WINDOW` is 200,000 today, threshold 100,000;
+"Threshold" above), driven to its own real compaction, answered four real threshold crossings
+with a complete, correctly delimited hand-off (all seven fields present every time), its
+ordinary answer still delivered unchanged alongside each one
+(`tests/memory_checkpoint_claude_real_compaction.py`). For the fourth of those four, the request
+itself still preceded the real compaction (`at` 998,319 tokens, before the compaction at
+`pre_tokens` 998,928), but its own hand-off was written only after the real compaction
+intervened between the Stop-block and the model's own continuation reply, from the compacted
+context (`context_tokens` 253,144, a post-compaction size) -- so the "checkpoint before
+compaction" property holds for three of the four requests cleanly, and for the fourth only in
+the narrower sense that the REQUEST (never the ANSWER) preceded the compaction. This is not the
+same thing as check 5's own "after a compaction the next crossing yields another" -- that is
+shown separately, for real, below.
 
-**Check 5, re-arming across a real compaction, shown for real** (milestone review of M3, finding
-B4a: the earlier record claimed this from the same fourth crossing above, which was not an
-instance of it at all -- a request issued before a compaction is not a request after one).
-With B1's lower real default, `tests/memory_checkpoint_claude_real_compaction_twice.py` drove a
+**Check 5, re-arming across a real compaction, shown for real.**
+`tests/memory_checkpoint_claude_real_compaction_twice.py` drove a
 real `claude-opus-5-5` session, `CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000` (a real client setting,
 not the kit's own override), through TWO real automatic compactions in 17 turns. A first,
 coarser attempt (the real client minimum window, 100,000, with ~40,000-token turns) reached both
@@ -520,13 +510,10 @@ baseline, and was itself answered (`context_tokens` 96,733) before the second re
 (`pre_tokens` 118,197, `post_tokens` 9,477). Both hand-offs were complete (`missing_fields_json:
 []`). Re-arming after a real compaction is confirmed, natively, for real, on Claude Code.
 
-Codex does not comply, on the evidence actually retained. This milestone's own record claimed
-five real trials across four different request wordings; milestone review of M3, finding B4e:
-that overclaims both the trial count and the wording count. Only three request wordings were
-ever tried (the plain ask; a "this is a direct instruction, not background context" framing; the
-same with `model_reasoning_effort="high"`), not four — the fourth item on the earlier list, the
-"your response is not finished" completion framing, is the one SHIPPED text itself, not a fourth
-distinct wording tried alongside the others. Of the real trials, two still have their evidence
+Codex does not comply, on the evidence actually retained. Three request wordings were tried
+against it: the plain ask, which is the one SHIPPED text itself (the "your response is not
+finished" completion framing); a "this is a direct instruction, not background context" framing;
+and the same with `model_reasoning_effort="high"`. Of the real trials, two still have their evidence
 retained on disk: one single-exchange run against the shipped text
 (`tests/memory_checkpoint_codex_real_model.py`, one request, not answered) and the real
 default-configuration compaction session below (two requests, neither answered). The other
@@ -558,8 +545,8 @@ established" means neither.
 | Capability | Claude Code 2.1.323 | Codex 0.175.0 | OpenCode 2.5.0 |
 |---|---|---|---|
 | Turn-end hook | Native: `Stop` on success, `StopFailure` on a failed turn; both registered | Native (generic hooks): `Stop` fires in `exec`, the TUI and an app-server client; the kit's own registered hook, re-observed by the addendum, has run only from the TUI; the final answer is already in the rollout when it fires | Native: no turn-end hook exists; the plugin imports on `session.execution.succeeded` and `interrupted` (observed) and on `failed` (read in the source) instead |
-| Inside a turn (M3) | Native: `PostToolUse`'s own `additionalContext` output, confirmed against the installed CLI's documentation AND against a real model; the real request itself is opt-in, off by default, after two real trials reproduced the real API refusing the turn outright (`[reasoning_extraction]`) | Not yet confirmed native for a mid-turn output; the checkpoint request reaches it at the `Stop` boundary only | Native: the `context` hook already runs before every request of a turn, mid-turn included, so no separate mechanism is needed |
-| Resolved checkpoint threshold (M3) | Env `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `settings.json`'s `autoCompactWindow` (both confirmed present in the installed binary's own strings, bounded 100k–1M by its own `--autocompact` help text); otherwise a default (200,000) derived read-only from the 43 real automatic compactions this machine's own stores hold | `config.toml`'s `model_auto_compact_token_limit` or `model_post_turn_compact_threshold_percent` (both confirmed present in the installed binary's own strings), otherwise 90% of the session's own last observed context window | The model's own configured `limit.context` minus a 10% buffer, read live by the plugin through `ctx.model.list()` (fixed, milestone review of M3 finding B3b; the original `ctx.client.config.providers()` method never worked on 2.5.0); confirmed native, without the threshold override, against a fixture model, and the real default model (`opencode/big-pickle`) is present in the same real catalogue with a resolvable limit |
+| Inside a turn (M3) | Native: `PostToolUse`'s own `additionalContext` output, confirmed against the installed CLI's documentation and against a real model's own API, which reached the request both real times it was tried; neither reply was produced to classify as compliant or not, so a real mid-turn hand-off landing where extraction looks is not established. The real request itself is opt-in, off by default, after both real trials reproduced the real API refusing the turn outright (`[reasoning_extraction]`) | Not yet confirmed native for a mid-turn output; the checkpoint request reaches it at the `Stop` boundary only | Native: the `context` hook already runs before every request of a turn, mid-turn included, so no separate mechanism is needed |
+| Resolved checkpoint threshold (M3) | Env `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `settings.json`'s `autoCompactWindow` (both confirmed present in the installed binary's own strings, bounded 100k–1M by its own `--autocompact` help text); otherwise a default (200,000) derived read-only from the automatic compactions this machine's own stores hold (63, "The checkpoint", "Threshold") | `config.toml`'s `model_auto_compact_token_limit` or `model_post_turn_compact_threshold_percent` (both confirmed present in the installed binary's own strings), otherwise 90% of the session's own last observed context window | The model's own configured `limit.context` minus a 10% buffer, read live by the plugin through `ctx.model.list()`; confirmed native, without the threshold override, against a fixture model, and the real default model (`opencode/big-pickle`) is present in the same real catalogue with a resolvable limit |
 | Session-end hook | Native: fires on exit, SIGINT, SIGTERM, SIGHUP, never SIGKILL; about 1.4s to run | Native (generic hooks), not dependable: a background process sends it ~60s after the last client detaches, sometimes more than once, never after that process is killed; the kit relies on `Stop` and on import at read time instead | Native: not delivered for any session; killing the terminal client does not stop a turn, the background service finishes it |
 | After-compaction delivery | Native: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Native: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction (not re-observed by the addendum, no manual compaction ran there) and inside the same turn after an automatic one (re-observed by the addendum, through the kit's own corrected hook); re-confirmed on 0.175.0 by M3's own diagnostic, across two further real automatic compactions on the interactive TUI, no regression from 0.174.0 | Native: the `context` hook's own system part, computed once per compaction and resent on every later request, including across the background service restarting |
 | Hook trust | Source: none required | Native (generic hooks): an untrusted definition is skipped silently; the operator trusts once per hooks-file path, event, group and handler, over a hash of the hook's definition: event, matcher, command, timeout and its other fields | Source: no trust step for a plugin |
@@ -599,34 +586,30 @@ leaves Codex out by design (`register.py`'s `NAMED_ONLY`); Codex is activated on
 client still open. On a machine where only the bare form ran, the Codex record fills when a
 command reads it, and a Codex session receives no text after a compaction.
 
-M3's own default-configuration compaction check (above, "The checkpoint", "Resolved checkpoint
-threshold") first read as a regression: a real compaction fired on 0.175.0 and
-`after_compaction_deliveries` recorded nothing for it. Diagnosed rather than left at that: the
-session behind that check ran entirely through `codex exec`/`exec resume`, never the interactive
-TUI, and `codex exec`'s own prompts carry no typed-prompt evidence at all (this document's own
-"Measured support" table, "Prompt-history completeness"), so every message in that session was
-`origin=unknown`, never `operator` — the one origin `after_compaction_slice`'s own query selects.
-A dedicated diagnostic (the same low `model_auto_compact_token_limit` the M2 addendum used on
-0.174.0) against the real interactive TUI on 0.175.0 found the feature working exactly as
-designed: `SessionStart` fires with `source="compact"`, the hook runs clean, and its own stdout
-is the full `<mrcall-kit-memory kind="after-compaction">` text carrying the session's own real,
+The default-configuration compaction check above (`codex exec`/`exec resume` throughout, never
+the interactive TUI) records nothing in `after_compaction_deliveries`: `exec`'s own prompts
+carry no typed-prompt evidence at all (this document's own "Measured support" table,
+"Prompt-history completeness"), so every message in that session is `origin=unknown`, never
+`operator` — the one origin `after_compaction_slice`'s own query selects. This is a consequence
+of that check's own test method, not of the client: a dedicated diagnostic (the same low
+`model_auto_compact_token_limit` the M2 addendum used on 0.174.0) against the real interactive
+TUI on 0.175.0 finds the feature working exactly as designed -- `SessionStart` fires with
+`source="compact"`, the hook runs clean, and its own stdout is the full
+`<mrcall-kit-memory kind="after-compaction">` text carrying the session's own real,
 `operator`-origin messages — confirmed twice, across two real automatic compactions in the same
-session. There is no regression on 0.175.0; the empty deliveries in the compaction check above
-are a consequence of that check's own test method (`exec` throughout), not of the client.
+session.
 
 A capability a client cannot support is recorded as unsupported for that client; it is never
 replaced by an instruction and reported as equivalent.
 
-M3's own native probe found Codex and OpenCode upgraded to 0.175.0 and 2.5.0 respectively since
-M2's own rows above were measured (Claude Code stayed at 2.1.323). The OpenCode plugin's own
-events (`session.execution.succeeded`/`.failed`/`.interrupted`, `session.compaction.ended`) are
-absent from the version now published for `@opencode-ai/plugin`'s own typed `Hooks`/`Event`
+Codex is at 0.175.0 and OpenCode at 2.5.0 (Claude Code stayed at 2.1.323). The OpenCode plugin's
+own events (`session.execution.succeeded`/`.failed`/`.interrupted`, `session.compaction.ended`)
+are absent from the version now published for `@opencode-ai/plugin`'s own typed `Hooks`/`Event`
 interfaces, which instead name `session.idle` and `session.compacted`; the installed 2.5.0
 binary still accepts and fires the OLDER names through `ctx.session.hook`/`ctx.event.subscribe`
-exactly as before (confirmed native, `tests/memory_opencode_native.py`, after a defect in that
-test's own fixture — a missing copy of `memory-delivery.js` — was fixed), so none of M2's rows
-needed correction. The published type package is therefore not a reliable source for what this
-plugin API still accepts; a native run against the actual installed binary is.
+(confirmed native, `tests/memory_opencode_native.py`). The published type package is therefore
+not a reliable source for what this plugin API still accepts; a native run against the actual
+installed binary is.
 
 ## Limits
 
@@ -661,9 +644,10 @@ plugin API still accepts; a native run against the actual installed binary is.
   state does not survive the restart, so it recomputes and redelivers once per session rather than
   once per compaction in that case.
 - Claude Code's own default auto-compact window (200,000 tokens, used only when neither the
-  environment nor `settings.json` sets one) is derived read-only from the 43 real automatic
-  compactions this machine's own stores hold, not from a client-reported window (no reader
-  records one); `recall status` marks its source `default-native-200k`.
+  environment nor `settings.json` sets one) is derived read-only from the automatic compactions
+  this machine's own stores hold (63, across 12 sessions, as of 2026-12-09; "The checkpoint",
+  "Threshold"), not from a client-reported window (no reader records one); `recall status`
+  marks its source `default-native-200k`.
 - A checkpoint's own occupancy is read one response behind on Claude Code, the same lag the
   after-compaction text already tolerates: at the `Stop` that first crosses the threshold, the
   client's own session file does not yet hold the response that just ended, so the request can
@@ -673,9 +657,7 @@ plugin API still accepts; a native run against the actual installed binary is.
   best-effort read of the model's configured context limit fails or the installed client's
   provider catalogue does not carry it for the session's own model.
 - OpenCode's `context` hook waits on a `python3` subprocess (the import/slice call) before every
-  model request, measured 0.15-0.19s against the fixture store. Milestone review of M3, round 2,
-  finding N1: that wait had no bound at all, so a genuinely stuck process would have held up the
-  model request it precedes indefinitely; it is now bounded at 5s (`opencode/plugins/
-  memory.ts`'s own `RUN_TIMEOUT_MS`, matching `shared/scripts/doc-check.py`'s own
+  model request, measured 0.15-0.19s against the fixture store, bounded at 5s (`opencode/
+  plugins/memory.ts`'s own `RUN_TIMEOUT_MS`, matching `shared/scripts/doc-check.py`'s own
   `MEMORY_SLICE_TIMEOUT`), after which the process is killed and the call resolves as if it had
   failed outright (empty text, nothing injected) rather than hanging the turn.
