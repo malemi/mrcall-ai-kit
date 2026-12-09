@@ -10,22 +10,29 @@ Release, after an optional first line naming the commit.
 
 - Add the checkpoint to the `memory` feature: when a live session's context passes half of its
   client's own compaction point, Claude Code and Codex ask it once, at a turn boundary or (Claude
-  Code) inside a turn after a tool call, for its own hand-off in the router's fixed format; the
-  OpenCode plugin asks through its existing `context` hook. The hand-off is extracted from the
-  turn's own answer and recorded, never into a tracked file; it is never requested twice for the
-  same crossing. `recall status` reports the resolved threshold per client and any request still
-  unanswered; `recall status --audit` lists a compaction with no checkpoint since the previous
-  one. `MRCALL_KIT_SESSION_MEMORY=off` or `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` override
-  the default per machine. Real sessions at each client's own default configuration confirmed
-  Claude Code's default window (corrected to 900,000 tokens from a real compaction at 998,928)
-  and that Claude Code complies with the request every time. Codex's own checkpoint request is
-  opt-in and off by default (`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on`): five real trials
-  across four wordings and two delivery points recorded zero compliance, a recorded client
-  limitation rather than a missed activation; Codex's own import, search and after-compaction
-  delivery are unaffected and confirmed working, including on 0.175.0. Claude Code's and
-  OpenCode's hooks are already active on the maintainer's machine, so this is not dormant by
-  default once installed; `recall on claude` must run again to add the new mid-turn
-  (`PostToolUse`) path. See [`docs/memory.md`](docs/memory.md), "The checkpoint".
+  Code, opt-in) inside a turn after a tool call, for its own hand-off in the router's fixed
+  format; the OpenCode plugin asks through its existing `context` hook, reading the model's real
+  configured context limit. The hand-off is extracted from the turn's own answer and recorded,
+  never into a tracked file; it is never requested twice for the same crossing. `recall status`
+  reports the resolved threshold per client and any request still unanswered; `recall status
+  --audit` lists a compaction with no checkpoint since the previous one.
+  `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off` (its own dedicated variable, never the model
+  router's own `MRCALL_KIT_SESSION_MEMORY`) or `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS`
+  override the default per machine. Claude Code's own default window is derived read-only from
+  the 43 real automatic compactions this machine's stores already held (200,000, not an earlier,
+  too-high 900,000 guessed from one coarse piped-growth session); real sessions confirmed Claude
+  Code complies with the request, including re-arming correctly across two real automatic
+  compactions in one session. Codex's own checkpoint request is opt-in and off by default
+  (`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on`): the retained real trials recorded zero
+  compliance, a recorded client limitation rather than a missed activation; Codex's own import,
+  search and after-compaction delivery are unaffected and confirmed working, including on
+  0.175.0. Claude Code's mid-turn (`PostToolUse`) request is also opt-in and off by default
+  (`MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on`): two real trials found the real
+  API refusing the turn outright instead of answering; the hook itself stays registered by
+  default once its own per-tool-call cost was cut from 0.3-0.8s to about 7ms when nothing is due.
+  Claude Code's and OpenCode's hooks are already active on the maintainer's machine, so this is
+  not dormant by default once installed. See [`docs/memory.md`](docs/memory.md), "The
+  checkpoint".
 
 ## v9.9.0 — 2026-12-09
 
