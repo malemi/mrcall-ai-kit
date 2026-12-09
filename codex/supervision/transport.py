@@ -43,6 +43,25 @@ def session_scan():
     return _session_scan_cache
 
 
+def _first_rollout_line(path):
+    """A rollout's first line, without decompressing the rest of a compressed `.jsonl.zst` one.
+
+    Same approach as `shared/memory/codex_reader.py`'s own `_first_line`: identifying a worker
+    only ever needs its `session_meta` record, always the first line, so a compressed rollout is
+    streamed through `zstd` rather than decompressed whole just to read one line.
+    """
+    if path.name.endswith('.zst'):
+        proc = subprocess.Popen(['zstd', '-dc', '--', str(path)], stdout=subprocess.PIPE)
+        try:
+            return proc.stdout.readline()
+        finally:
+            proc.stdout.close()
+            proc.terminate()
+            proc.wait(timeout=5)
+    with open(path, 'rb') as handle:
+        return handle.readline()
+
+
 # Native history pages can include large tool outputs. Keep a finite receive
 # ceiling while allowing real sessions beyond websockets' 1 MiB default.
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
@@ -698,7 +717,13 @@ class NativeTransport:
             key = str(directory)
             inspected = set(dirs_state.get(key, []))
             try:
-                names = sorted(entry.name for entry in directory.glob('rollout-*.jsonl'))
+                # A worker's rollout keeps its session-starting `rollout-...` name whether it is
+                # still the live `.jsonl` or has already been rotated to compressed `.jsonl.zst`
+                # (the same two names `shared/memory/codex_reader.py` lists); a worker first
+                # looked for after rotation must still be found under its compressed name.
+                names = sorted(entry.name for entry in directory.iterdir()
+                                if entry.name.startswith('rollout-')
+                                and (entry.name.endswith('.jsonl') or entry.name.endswith('.jsonl.zst')))
             except OSError:
                 names = []
             for name in names:
@@ -706,10 +731,8 @@ class NativeTransport:
                     continue
                 file_path = directory / name
                 try:
-                    with open(file_path, 'rb') as handle:
-                        first_line = handle.readline()
-                    record = json.loads(first_line.decode('utf-8', 'replace'))
-                except (OSError, ValueError):
+                    record = json.loads(_first_rollout_line(file_path).decode('utf-8', 'replace'))
+                except (OSError, ValueError, subprocess.SubprocessError):
                     inspected.add(name)
                     continue
                 if isinstance(record, dict) and record.get('type') == 'session_meta':

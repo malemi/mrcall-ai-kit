@@ -63,17 +63,6 @@ loaded one; load every kit plugin in the installed client in a native trial, as
 the migration skill does with Claude Code hooks while `opencode-claude-hooks`
 is refused too.
 
-## OPEN — Codex supervision does not see a worker whose rollout is compressed
-
-**Logged**: 2026-12-08. The Codex transport finds a session's workers by
-listing `rollout-*.jsonl` in the day directories from the day before the task
-began (`_scan_workers` in `codex/supervision/transport.py`). Codex names a
-compressed rollout `.jsonl.zst`, so a worker first looked for after its file
-was compressed is not found, and its usage is missing from the task's spend. A
-worker found earlier keeps its last reading. Closing it: list both names and
-read a compressed rollout through `zstd`, as `shared/memory/codex_reader.py`
-does.
-
 ## Oversized docs — reviewed
 
 One line per document the gate's oversized advisory has named, with the verdict

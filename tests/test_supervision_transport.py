@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -404,6 +405,37 @@ class TransportTests(unittest.TestCase):
             since = datetime.datetime(2026, 11, 13, 13, 0, tzinfo=datetime.timezone.utc).timestamp()
             result = transport.observe(self.thread_id, workers_since=since)
             self.assertEqual([w['id'] for w in result['workers']], [worker_id])
+
+    def test_compressed_worker_rollout_is_discovered_with_its_usage(self):
+        """A worker whose rollout rotated to `.jsonl.zst` before it was first looked for must
+        still be found, and its usage read, through a real `zstd` decompress — not a stand-in."""
+        worker_id = str(uuid.uuid4())
+        lines = [
+            json.dumps({'timestamp': '2026-11-13T13:20:00.000Z', 'type': 'session_meta',
+                        'payload': {'session_id': self.thread_id, 'id': worker_id,
+                                    'parent_thread_id': self.thread_id,
+                                    'timestamp': '2026-11-13T13:20:00.000Z',
+                                    'source': {'subagent': {'thread_spawn': {'parent_thread_id': self.thread_id, 'depth': 1}}},
+                                    'thread_source': 'subagent'}}),
+            json.dumps({'timestamp': '2026-11-13T13:25:00.000Z', 'type': 'token_usage_record',
+                        'payload': {'thread_id': worker_id, 'turn_id': 'T',
+                                    'usage': {'input_tokens': 5, 'cached_input_tokens': 0,
+                                              'cache_write_input_tokens': 0, 'output_tokens': 3,
+                                              'reasoning_output_tokens': 0, 'total_tokens': 8},
+                                    'thread_token_usage': {'input_tokens': 500, 'cached_input_tokens': 100,
+                                                            'cache_write_input_tokens': 0, 'output_tokens': 90,
+                                                            'reasoning_output_tokens': 0, 'total_tokens': 690}}}),
+        ]
+        content = ('\n'.join(lines) + '\n').encode('utf-8')
+        compressed = subprocess.run(['zstd', '-q', '-c'], input=content, capture_output=True, check=True).stdout
+        worker_path = self.rollout_dir / f'rollout-{worker_id}.jsonl.zst'
+        worker_path.write_bytes(compressed)
+        with self.server() as transport:
+            since = datetime.datetime(2026, 11, 13, 13, 0, tzinfo=datetime.timezone.utc).timestamp()
+            result = transport.observe(self.thread_id, workers_since=since)
+            self.assertNotIn('workers', result['unknown'])
+            self.assertEqual([w['id'] for w in result['workers']], [worker_id])
+            self.assertEqual(result['workers'][0]['usage']['total'], 690)
 
     def test_no_reasoning_item_text_in_result(self):
         def with_reasoning(method, params):

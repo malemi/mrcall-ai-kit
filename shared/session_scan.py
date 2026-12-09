@@ -1,15 +1,18 @@
 """Session-file scanners for Claude Code and Codex, read by supervision and by memory.
 
 Pure, incremental readers: each function takes a file path and the caller's own cursor state
-and returns what the file gained since that cursor. No process is started and no network or
-socket is touched. `ScanError` marks an owned/typed-file problem the caller must decide how to
-report; every other failure is a plain `OSError`/`ValueError` the caller already expects.
+and returns what the file gained since that cursor. No network or socket is touched; the only
+process ever started is a local `zstd` decompress of a compressed Codex rollout (`*.jsonl.zst`,
+written once a rollout is rotated), mirroring `shared/memory/codex_reader.py`. `ScanError` marks
+an owned/typed-file problem the caller must decide how to report; every other failure is a plain
+`OSError`/`ValueError` the caller already expects.
 """
 import hashlib
 import json
 import os
 import re
 import stat
+import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -474,11 +477,30 @@ def relevant_line(line):
     return 'token_usage_record' in line or 'token_count' in line
 
 
+def _decompressed_lines(path):
+    """A `.jsonl.zst` rollout's complete decompressed lines, read whole every call.
+
+    Compressed means rotated and immutable (`shared/memory/codex_reader.py`'s own reasoning for
+    its `.zst` handling): there is no seek table into compressed data, so unlike a live `.jsonl`
+    rollout this is never resumed from a byte offset. The caller still records `new_offset` as
+    the file's own size, so a cursor written for a compressed rollout looks the same shape as
+    one written for an uncompressed one.
+    """
+    result = subprocess.run(['zstd', '-dc', '--', path], capture_output=True, check=True)
+    data = result.stdout
+    end = data.rfind(b'\n')
+    body = data[:end] if end >= 0 else b''
+    return [line.decode('utf-8', 'replace') for line in body.split(b'\n')] if body else []
+
+
 def scan_rollout(path, cursor_rollout):
     """Read a Codex rollout's token-usage and rate-limit records since `cursor_rollout`.
 
     Returns `(usage, allowance, new_cursor, ok)`. `ok` is False when the file is not an owned
-    regular file at the given path; the caller then keeps its previous cursor unchanged.
+    regular file at the given path, or a compressed rollout's decompression fails; the caller
+    then keeps its previous cursor unchanged. A `path` ending `.zst` is a compressed, rotated
+    rollout decompressed through the local `zstd` program, exactly as `shared/memory/
+    codex_reader.py` reads one.
     """
     try:
         if not isinstance(path, str) or not os.path.isabs(path):
@@ -492,45 +514,49 @@ def scan_rollout(path, cursor_rollout):
     usage = cursor_rollout.get('usage')
     allowance = cursor_rollout.get('allowance')
     inode, size = info.st_ino, info.st_size
+    compressed = path.endswith('.zst')
     try:
-        with open(path, 'rb') as handle:
-            stored_inode = cursor_rollout.get('inode')
-            stored_offset = cursor_rollout.get('offset')
-            # The same file, grown: read what was appended. A rotated rollout has another path and is read afresh.
-            if cursor_rollout.get('path') == path and stored_inode == inode and isinstance(stored_offset, int) and size >= stored_offset:
-                lines, new_offset = complete_lines(handle, stored_offset)
-            else:
-                window_start = max(0, size - 8 * 1024 * 1024)
-                lines, new_offset = complete_lines(handle, window_start)
-                if not any(relevant_line(line) for line in lines):
-                    lines, new_offset = complete_lines(handle, 0)
-            for line in lines:
-                if not relevant_line(line):
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                if record.get('type') == 'token_usage_record':
-                    thread_usage = (record.get('payload') or {}).get('thread_token_usage')
-                    if isinstance(thread_usage, dict):
-                        usage = {'total': thread_usage.get('total_tokens'), 'input': thread_usage.get('input_tokens'),
-                                  'cached_input': thread_usage.get('cached_input_tokens'),
-                                  'output': thread_usage.get('output_tokens'),
+        if compressed:
+            lines, new_offset = _decompressed_lines(path), size
+        else:
+            with open(path, 'rb') as handle:
+                stored_inode = cursor_rollout.get('inode')
+                stored_offset = cursor_rollout.get('offset')
+                # The same file, grown: read what was appended. A rotated rollout has another path and is read afresh.
+                if cursor_rollout.get('path') == path and stored_inode == inode and isinstance(stored_offset, int) and size >= stored_offset:
+                    lines, new_offset = complete_lines(handle, stored_offset)
+                else:
+                    window_start = max(0, size - 8 * 1024 * 1024)
+                    lines, new_offset = complete_lines(handle, window_start)
+                    if not any(relevant_line(line) for line in lines):
+                        lines, new_offset = complete_lines(handle, 0)
+        for line in lines:
+            if not relevant_line(line):
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if record.get('type') == 'token_usage_record':
+                thread_usage = (record.get('payload') or {}).get('thread_token_usage')
+                if isinstance(thread_usage, dict):
+                    usage = {'total': thread_usage.get('total_tokens'), 'input': thread_usage.get('input_tokens'),
+                              'cached_input': thread_usage.get('cached_input_tokens'),
+                              'output': thread_usage.get('output_tokens'),
+                              'at': parse_timestamp(record.get('timestamp'))}
+            elif record.get('type') == 'event_msg':
+                payload = record.get('payload') or {}
+                if payload.get('type') == 'token_count':
+                    rate_limits = payload.get('rate_limits') or {}
+                    primary = rate_limits.get('primary') or {}
+                    allowance = {'used_percent': primary.get('used_percent'),
+                                  'window_minutes': primary.get('window_minutes'),
+                                  'resets_at': primary.get('resets_at'),
+                                  'plan_type': rate_limits.get('plan_type'),
                                   'at': parse_timestamp(record.get('timestamp'))}
-                elif record.get('type') == 'event_msg':
-                    payload = record.get('payload') or {}
-                    if payload.get('type') == 'token_count':
-                        rate_limits = payload.get('rate_limits') or {}
-                        primary = rate_limits.get('primary') or {}
-                        allowance = {'used_percent': primary.get('used_percent'),
-                                      'window_minutes': primary.get('window_minutes'),
-                                      'resets_at': primary.get('resets_at'),
-                                      'plan_type': rate_limits.get('plan_type'),
-                                      'at': parse_timestamp(record.get('timestamp'))}
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return None, None, cursor_rollout, False
 
     new_cursor = {'path': path, 'inode': inode, 'offset': new_offset, 'usage': usage, 'allowance': allowance}

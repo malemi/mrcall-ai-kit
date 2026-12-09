@@ -16,6 +16,12 @@ Release, after an optional first line naming the commit.
   `docs/briefs/2026-11-13-supervision-completion-failure.md`'s fourteen links
   into the maintainer's home directory are now plain paths instead of Markdown
   links the gate would otherwise have to follow.
+- Codex supervision's `_scan_workers` now lists a worker's rollout under both
+  its live `rollout-*.jsonl` name and its compressed, rotated `rollout-*.jsonl.zst`
+  one, and reads either through the local `zstd` decompress `shared/memory/
+  codex_reader.py` already uses, so a worker first looked for after its
+  rollout was compressed is still found and still contributes its usage to the
+  task's spend.
 
 ## v9.8.0 — 2026-12-08
 

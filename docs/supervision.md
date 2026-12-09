@@ -115,10 +115,12 @@ assessment.
 task was created, summed over the supervisor, the targets and their workers, in
 tokens, as a share of the allowance window, or in currency with the operator's
 prices. When a counter cannot be read, spend is reported unknown and what was
-read is its lower bound. On Codex a worker whose rollout the client compressed
-before the transport first looked for it is not found: its use is missing from
-the sum and spend is not reported unknown
-([backlog](harness-backlog.md)). A deadline, a count or a spend ceiling reached parks an
+read is its lower bound. On Codex, a worker is found under either rollout name
+the client gives it — the live `rollout-*.jsonl` or, once the client has
+rotated and compressed it, `rollout-*.jsonl.zst` — and its usage is read
+through the same local `zstd` decompress `shared/memory/codex_reader.py` uses,
+so a worker found only after its rollout was compressed still contributes to
+the sum. A deadline, a count or a spend ceiling reached parks an
 active task from the tick. A parked task is not checked against its limits: a
 park stops the assessments, not the lead, so a lead that keeps working under a
 parked task meets no ceiling. At a spend ceiling of a completion task Python
