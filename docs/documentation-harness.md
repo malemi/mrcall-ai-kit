@@ -187,9 +187,7 @@ tracked path from that output "since they are not subject to exclude rules"
 (its own documentation), even one a later `.gitignore` pattern would
 otherwise match, so no separate `git ls-files` query is needed. A
 `check-ignore` call that itself fails — for example on a pathspec outside the
-repository — is reported rather than read as "nothing ignored"; silently
-reading it that way is what let an unresolved escaping link pass before the
-target was resolved first. Existing on disk is not enough on its own, because
+repository — is reported rather than read as "nothing ignored". Existing on disk is not enough on its own, because
 a stray gitignored file passes that check only in the one working tree that
 happens to hold it and fails in every fresh clone; being actually ignored,
 not merely unstaged, is the question a clone actually faces. When the checked

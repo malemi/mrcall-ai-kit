@@ -14,8 +14,8 @@
  * receives on the installed 2.5.0 binary found no `ui`, `tui`, or `client` key at all, and found
  * that its `event` key exposes only `subscribe`, never `publish` — the binary still contains a
  * `tui.toast.show` bus event and the terminal client's own handler for it, but neither is
- * reachable from this plugin kind. No channel this plugin can reach puts text in front of the
- * operator inside the client — writing to the
+ * reachable from this plugin kind. The context's other keys are unexplored as a way to show
+ * text to the operator; writing to the
  * process's own stdout/stderr only reaches the background service's own log file, never the
  * interactive session. So after this port the plugin loads and evaluates the same advisory on
  * every tool call, but it still delivers no visible notification; the difference from before is

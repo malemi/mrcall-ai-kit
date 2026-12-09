@@ -27,7 +27,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/verification-warnings/r
 ```
 
 Use `claude` or `opencode` for those clients. `status` reports what the kit
-registered — its own link or hook entry, now said in its own printed output —
+registered — its own link or hook entry, as its printed output says —
 not whether the client's last launch actually ran the plugin; no static check
 from outside the client can tell a registered plugin from a loaded one
 without starting that client, and `status` does not start one. Two native
@@ -46,8 +46,9 @@ isolated probe of the actual `ctx` object a `setup` plugin receives found no
 (`client.tui.showToast`, the OpenCode 1 delivery path) has no equivalent
 there — and found that its `event` key exposes only `subscribe`, never
 `publish`, so this plugin kind has no way to raise the client's own
-`tui.toast.show` notice either. No channel this plugin can reach puts text in
-front of the operator inside the client. The direct check does not depend on
+`tui.toast.show` notice either. The context's other keys (`session`, `rpc`,
+`shell`, `experimental.terminal`) are unexplored as a way to show text to the
+operator. The direct check does not depend on
 the client.
 
 Each native session needs an explicit binding to its actual runtime identifier,

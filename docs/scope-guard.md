@@ -154,7 +154,7 @@ coverage.
 
 Activation also depends on each runtime loading and trusting its registered
 hook or plugin. `status` reports what the kit registered — whether its own
-link or hook entry is in place, now said in its own printed output — not
+link or hook entry is in place, as its printed output says — not
 whether the client actually ran the plugin on its last launch: `not
 installed`, `installed, dormant`, `enabled`, and for Codex `registered; trust
 unverified`. No static check from outside the client can tell a registered

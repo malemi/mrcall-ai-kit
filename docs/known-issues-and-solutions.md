@@ -190,12 +190,11 @@ at all, and its `ctx.event` exposes only `subscribe`, never `publish`. So a
 `setup` plugin has no way to raise the `tui.toast.show` bus event the
 interactive terminal client's own handler subscribes to (that event type and
 its handler both exist in the 2.5.0 binary — `toast` occurs well over a dozen
-times there — but neither is reachable from this plugin kind), nor any other
-channel that puts text in front of the operator inside the client. The binary
-also contains a *second*, separate "tui" plugin runtime with its own
-`ui.toast.show` API, but shipping one requires a package-style plugin with a
-`tui` entry point, not the bare file this kit drops into a client's plugin
-directory; building and verifying one was out of scope for this probe. So
+times there — but neither is reachable from this plugin kind). The context's
+other keys (`session`, `rpc`, `shell`, `experimental.terminal`) are unexplored
+as a way to show text to the operator. The binary also contains a second,
+separate "tui" plugin runtime with its own `ui.toast.show` API; what a plugin
+needs in order to run there is not established. So
 after the port the plugin loads and evaluates the same advisory on every tool
 call but still delivers no visible notification on OpenCode 2; see
 [`verification-warnings.md`](verification-warnings.md). Whether either ported
