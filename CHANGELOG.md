@@ -8,6 +8,13 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+- The import that precedes the startup text has 1.5 seconds instead of 0.3,
+  so it completes for all three clients on a long history instead of stopping
+  inside the first one.
+- `recall session` and `recall open` print a readable time instead of a raw
+  number of seconds.
+- `recall on`, `off` and `status` find Codex's hooks file under `CODEX_HOME`
+  when that variable is set, as the client does.
 - `check_dead_links` now reports a link whose target is outside every Git
   repository, or whose repository both ignores it and does not track it —
   existing on disk is no longer enough for either case, so a stray gitignored
