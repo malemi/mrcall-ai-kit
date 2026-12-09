@@ -215,9 +215,9 @@ established" means neither.
 
 | Capability | Claude Code 2.1.323 | Codex 0.174.0 | OpenCode 2.0.32 |
 |---|---|---|---|
-| Turn-end hook | Native: `Stop` on success, `StopFailure` on a failed turn; both registered | Native (generic hooks and, since the addendum, the kit's own registered hook): `Stop` fires in `exec`, the TUI and an app-server client; the final answer is already in the rollout when it fires | Native: no turn-end hook exists; the plugin imports on `session.execution.succeeded` and `interrupted` (observed) and on `failed` (read in the source) instead |
+| Turn-end hook | Native: `Stop` on success, `StopFailure` on a failed turn; both registered | Native (generic hooks): `Stop` fires in `exec`, the TUI and an app-server client; the kit's own registered hook, re-observed by the addendum, has run only from the TUI; the final answer is already in the rollout when it fires | Native: no turn-end hook exists; the plugin imports on `session.execution.succeeded` and `interrupted` (observed) and on `failed` (read in the source) instead |
 | Session-end hook | Native: fires on exit, SIGINT, SIGTERM, SIGHUP, never SIGKILL; about 1.4s to run | Native (generic hooks), not dependable: a background process sends it ~60s after the last client detaches, sometimes more than once, never after that process is killed; the kit relies on `Stop` and on import at read time instead | Native: not delivered for any session; killing the terminal client does not stop a turn, the background service finishes it |
-| After-compaction delivery | Native: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Native, through the kit's own corrected hook (re-observed by the addendum): the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction and inside the same turn after an automatic one | Native: the `context` hook's own system part, computed once per compaction and resent on every later request, including across the background service restarting |
+| After-compaction delivery | Native: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Native: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction (not re-observed by the addendum, no manual compaction ran there) and inside the same turn after an automatic one (re-observed by the addendum, through the kit's own corrected hook) | Native: the `context` hook's own system part, computed once per compaction and resent on every later request, including across the background service restarting |
 | Hook trust | Source: none required | Native (generic hooks): an untrusted definition is skipped silently; the operator trusts once per hooks-file path, event, group and handler, over a hash of the hook's definition: event, matcher, command, timeout and its other fields | Source: no trust step for a plugin |
 | Prompt-history completeness | Native: written by the interactive terminal only; drops a prompt identical to the one before it | Native: written by the TUI only, not by `exec`, a resumed `exec`, or a raw app-server client | Native: written by the full terminal client only; holds at most 50 entries, with no session, time or working directory |
 | Origin marking in the client's own record | Native: a typed prompt is marked `origin.kind: human`; a headless prompt is marked `promptSource: sdk` | Native and source: typed and API-submitted messages share one mark with several injected classes, so origin needs the prompt-history match, not the mark alone | Native: a command expansion and a `run` prompt reach the plugin's own hook with the same shape as a typed prompt; an installed command's own on-disk template and `session_v2.time_viewed` are what the reader uses to tell them apart |
@@ -226,14 +226,23 @@ established" means neither.
 
 On Codex, the trust row above rests on a generic hook harness built for the probe, not the kit's own
 registered hook. The Turn-end-hook and After-compaction-delivery rows above are now also observed
-with the kit's own corrected hook command, in an isolated `CODEX_HOME`: a kill after a task and a
-correction returns both through `recall --operator`, with origin `operator`; a session driven past
-a lowered compaction point recovers an earlier constraint and token from the `SessionStart`/`compact`
-delivery, with nothing added by the compaction's own replay of the prompt it compacted away; and a
-fresh Codex session reads a correction another client recorded, and a fresh session in another
-client reads one Codex recorded, each citing the reference (the M2 plan's addendum,
-2026-12-09). The Session-end row's own timing (the ~60s daemon delay, never after a kill) rests on
-the earlier generic-hook probe alone; the addendum did not re-time it. Resuming the same session,
+with the kit's own corrected hook command, in an isolated `CODEX_HOME`, all on the installed 0.174.0
+(confirmed by each rollout's own `cli_version`): a kill after a task and a correction returns both
+through `recall --operator`, with origin `operator`; a session driven past a lowered compaction
+point, after two automatic compactions (no manual one ran), is asked for an earlier constraint and
+its token and answers both correctly, with nothing added to the store by the compaction's own
+replay of the prompt it compacted away; and a fresh Codex session reads a correction another client
+recorded, and a fresh session in another client (one of the two over the TUI, the other headless)
+reads one Codex recorded, each citing the reference (the M2 plan's addendum, 2026-12-09). The
+delivery itself is observed right where the design calls for it, a developer-role item sitting
+right after each compaction record; what the run cannot show is that the correct answer came from
+that delivery rather than from Codex's own compaction, which keeps the same message verbatim in the
+history it hands back. The Session-end row's own timing (the ~60s daemon delay, never after a kill)
+rests on the earlier generic-hook probe alone; the addendum did not re-time it. A background
+self-update to 0.175.0 landed after these checks completed; two further turns resuming the killed
+session ran on 0.175.0, where the kit's `Stop` hook ran (`hook/completed` at 11:02:55 and 11:04:31)
+but no compaction fired, so the `SessionStart`/`compact` delivery stays unobserved on 0.175.0, the
+version now installed and the one activation will run on. Resuming the same session,
 once while its rollout was still plain and once after compressing it by hand the way the client
 does after seven days, kept the same file and session id both times, with the hook storing under
 that one session on each turn; the multi-file chain the reader's own code anticipates, a
