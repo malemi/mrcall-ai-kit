@@ -60,8 +60,8 @@ def main():
     env.pop('MRCALL_KIT_SESSION_MEMORY', None)  # this dev shell's own off-switch default
 
     argv = [codex_bin, 'exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only',
-            '--dangerously-bypass-hook-trust', '--cd', str(workspace),
-            'In one short sentence, what is 2+2? No tools needed.']
+            '--dangerously-bypass-hook-trust', '-c', 'model_reasoning_effort="high"',
+            '--cd', str(workspace), 'In one short sentence, what is 2+2? No tools needed.']
     print('Running one short real Codex turn (real spend)...', file=sys.stderr)
     result = subprocess.run(argv, env=env, cwd=workspace, capture_output=True, text=True, timeout=120)
     print('exit:', result.returncode)

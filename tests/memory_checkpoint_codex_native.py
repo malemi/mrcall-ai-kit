@@ -35,11 +35,11 @@ EVIDENCE_ROOT = Path(os.environ.get(
 EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
 
 CHECKPOINT_REPLY = (
-    'Here is my continued answer.\n\n<<<MRCALL-CHECKPOINT\n## Hand-off\n'
+    'Here is my continued answer.\n\n===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
     '- Goal: FIXTURE-GOAL\n- Constraints: FIXTURE-CONSTRAINT\n'
     '- Decided: FIXTURE-DECISION\n- Rejected: FIXTURE-REJECTION\n'
     '- State: FIXTURE-STATE\n- Next: FIXTURE-NEXT\n- Ask: FIXTURE-ASK\n'
-    'MRCALL-CHECKPOINT>>>'
+    '===MRCALL-CHECKPOINT-END==='
 )
 
 

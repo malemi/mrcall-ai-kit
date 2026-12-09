@@ -90,11 +90,11 @@ def main():
             reply = reply_holder['text']
             if 'checkpoint-request' in system_texts and 'MRCALL-CHECKPOINT' not in reply:
                 reply = (
-                    'Here is my answer.\n\n<<<MRCALL-CHECKPOINT\n## Hand-off\n'
+                    'Here is my answer.\n\n===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
                     '- Goal: FIXTURE-GOAL\n- Constraints: FIXTURE-CONSTRAINT\n'
                     '- Decided: FIXTURE-DECISION\n- Rejected: FIXTURE-REJECTION\n'
                     '- State: FIXTURE-STATE\n- Next: FIXTURE-NEXT\n- Ask: FIXTURE-ASK\n'
-                    'MRCALL-CHECKPOINT>>>'
+                    '===MRCALL-CHECKPOINT-END==='
                 )
             usage = {'prompt_tokens': 50000, 'completion_tokens': 10, 'total_tokens': 50010}
             if data.get('stream'):

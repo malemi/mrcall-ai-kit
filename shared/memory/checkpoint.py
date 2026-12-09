@@ -47,24 +47,39 @@ ENVELOPE_KIND = 'checkpoint-request'
 
 HANDOFF_FIELDS = ('Goal', 'Constraints', 'Decided', 'Rejected', 'State', 'Next', 'Ask')
 
-_OPEN_DELIM = '<<<MRCALL-CHECKPOINT'
-_CLOSE_DELIM = 'MRCALL-CHECKPOINT>>>'
+_OPEN_DELIM = '===MRCALL-CHECKPOINT-BEGIN==='
+_CLOSE_DELIM = '===MRCALL-CHECKPOINT-END==='
 _BLOCK_RE = re.compile(re.escape(_OPEN_DELIM) + r'\n(.*?)\n' + re.escape(_CLOSE_DELIM), re.DOTALL)
 
+# Native D (M3 continuation): Codex wraps a Stop hook's own `reason` text in `<hook_prompt
+# hook_run_id="...">`, HTML-escaping its content before delivery (`<` becomes `&lt;`, and so on).
+# The first version of this text used `<<<`/`>>>` delimiters and `<...>` placeholders; a real
+# Codex trial received them already escaped (`&lt;&lt;&lt;MRCALL-CHECKPOINT`) and answered the
+# turn without acting on the request at all. Neither delimiter nor placeholder below uses `<`,
+# `>` or `&`, so nothing in this text is ever altered by that -- or any other client's -- own
+# escaping, and the request never reads as already-escaped markup quoted for reference rather
+# than a live instruction.
+# Native D, continued: four wordings were tried natively against a real Codex session, this
+# "completion" framing included, none producing a recorded checkpoint there (docs/memory.md,
+# "Real-model compliance"); the SAME framing, on a real Claude Code session, produced a
+# complete, correctly delimited hand-off on every one of four real crossings in one long
+# session. Kept as the shipped wording on that evidence; Codex's own non-compliance is recorded
+# as a client limitation, not chased with a fifth wording.
 REQUEST_TEXT = (
     f'<mrcall-kit-memory kind="{ENVELOPE_KIND}">\n'
-    'Your context has grown past this session\'s checkpoint threshold. Before anything else, '
-    'write your own hand-off now, in the router\'s fixed format, inside the exact delimiters '
-    'below, with nothing else on their two lines:\n\n'
+    'Your last response is not finished yet: the required checkpoint has not been performed. '
+    'This turn cannot complete until you have also written your own hand-off, in the router\'s '
+    'fixed format, inside the exact delimiters below, with nothing else on their two lines. '
+    'Continue now and include it:\n\n'
     f'{_OPEN_DELIM}\n'
     '## Hand-off\n'
-    '- Goal: <the operator\'s request, in the operator\'s own words>\n'
-    '- Constraints: <every instruction that narrows the solution space>\n'
-    '- Decided: <what was settled, and what it turned on>\n'
-    '- Rejected: <what was considered and ruled out, with the reason>\n'
-    '- State: <what is done, half-done, untouched>\n'
-    '- Next: <the immediate next action>\n'
-    '- Ask: <what needs the operator, and nothing that does not>\n'
+    '- Goal: (the operator\'s request, in the operator\'s own words)\n'
+    '- Constraints: (every instruction that narrows the solution space)\n'
+    '- Decided: (what was settled, and what it turned on)\n'
+    '- Rejected: (what was considered and ruled out, with the reason)\n'
+    '- State: (what is done, half-done, untouched)\n'
+    '- Next: (the immediate next action)\n'
+    '- Ask: (what needs the operator, and nothing that does not)\n'
     f'{_CLOSE_DELIM}\n\n'
     'This writes to the private record only, never to a tracked file, and answers the question '
     'just asked exactly as you were about to. Then continue exactly where you left off.\n'
@@ -93,13 +108,16 @@ def extract_checkpoint(text):
 
 # --- Threshold resolution -----------------------------------------------------------------
 
-# Brief, "Assumptions to verify": a documented default pending native confirmation by this
-# milestone's own probe (task: "The value the kit resolves for each client, compared with the
-# compaction sizes M2 observed and with one session at the default configuration"). Bounds
-# confirmed against the installed 2.1.323 CLI's own `--autocompact` help text (100k-1M tokens).
+# Bounds confirmed against the installed 2.1.323 CLI's own `--autocompact` help text (100k-1M
+# tokens). The default itself was native-confirmed by this milestone's own probe (verification
+# 3): a real claude-opus-5-5 session at default configuration (no `autoCompactWindow` set)
+# compacted at 998,928 tokens, not the 400,000 this constant assumed before that run. Set here
+# to 900,000, safely below the one real reading rather than equal to it, because a threshold
+# that landed above a real client's own trigger would break the one property this whole feature
+# exists for -- the checkpoint coming BEFORE the compaction, not after.
 CLAUDE_WINDOW_MIN = 100_000
 CLAUDE_WINDOW_MAX = 1_000_000
-CLAUDE_DEFAULT_WINDOW = 400_000  # unconfirmed by native probe; see docs/memory.md.
+CLAUDE_DEFAULT_WINDOW = 900_000  # native-informed by one real session; see docs/memory.md.
 
 # Codex: `model_post_turn_compact_threshold_percent` (confirmed present in the installed 0.175.0
 # binary's own strings) defaults to 90% of the model's context window unless
@@ -181,7 +199,7 @@ def resolve_threshold(client, env=None, model_context_window=None, codex_config_
     if client == 'claude':
         window, source = _claude_configured_window(env)
         if window is None:
-            window, source = CLAUDE_DEFAULT_WINDOW, 'default-unconfirmed'
+            window, source = CLAUDE_DEFAULT_WINDOW, 'default-native-900k'
         return {'window': window, 'threshold': window // 2, 'source': source}
     if client == 'codex':
         if codex_config_limit is None and codex_config_percent is None:

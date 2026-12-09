@@ -25,17 +25,17 @@ class ExtractCheckpointTests(unittest.TestCase):
 
     def test_well_formed_block_has_no_missing_fields(self):
         text = (
-            'Here is my answer.\n\n<<<MRCALL-CHECKPOINT\n## Hand-off\n'
+            'Here is my answer.\n\n===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
             '- Goal: fixture goal\n- Constraints: fixture constraint\n- Decided: fixture decision\n'
             '- Rejected: fixture rejection\n- State: fixture state\n- Next: fixture next\n'
-            '- Ask: fixture ask\nMRCALL-CHECKPOINT>>>\n\nback to the answer.'
+            '- Ask: fixture ask\n===MRCALL-CHECKPOINT-END===\n\nback to the answer.'
         )
         body, missing = checkpoint.extract_checkpoint(text)
         self.assertIn('fixture goal', body)
         self.assertEqual(missing, [])
 
     def test_missing_fields_are_named_not_discarded(self):
-        text = '<<<MRCALL-CHECKPOINT\n## Hand-off\n- Goal: fixture goal\nMRCALL-CHECKPOINT>>>'
+        text = '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n- Goal: fixture goal\n===MRCALL-CHECKPOINT-END==='
         body, missing = checkpoint.extract_checkpoint(text)
         self.assertIsNotNone(body)
         self.assertIn('Constraints', missing)
@@ -43,7 +43,7 @@ class ExtractCheckpointTests(unittest.TestCase):
         self.assertNotIn('Goal', missing)
 
     def test_open_without_close_is_not_a_block(self):
-        text = '<<<MRCALL-CHECKPOINT\n## Hand-off\n- Goal: fixture'
+        text = '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n- Goal: fixture'
         self.assertEqual(checkpoint.extract_checkpoint(text), (None, None))
 
     def test_non_string_input(self):
@@ -71,7 +71,7 @@ class ResolveThresholdTests(unittest.TestCase):
         env = {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '50'}  # below CLAUDE_WINDOW_MIN
         resolved = checkpoint.resolve_threshold('claude', env=env)
         self.assertEqual(resolved['window'], checkpoint.CLAUDE_DEFAULT_WINDOW)
-        self.assertEqual(resolved['source'], 'default-unconfirmed')
+        self.assertEqual(resolved['source'], 'default-native-900k')
 
     def test_claude_settings_json_window(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -285,10 +285,10 @@ class ImporterExtractsCheckpointTests(unittest.TestCase):
     def test_valid_checkpoint_block_in_final_answer_is_recorded(self):
         cwd = str(self.repo)
         checkpoint_body = (
-            'FIXTURE-ANSWER before the block.\n\n<<<MRCALL-CHECKPOINT\n## Hand-off\n'
+            'FIXTURE-ANSWER before the block.\n\n===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
             '- Goal: fixture goal\n- Constraints: fixture constraint\n- Decided: fixture decision\n'
             '- Rejected: fixture rejection\n- State: fixture state\n- Next: fixture next\n'
-            '- Ask: fixture ask\nMRCALL-CHECKPOINT>>>\n\nFIXTURE continuing after.'
+            '- Ask: fixture ask\n===MRCALL-CHECKPOINT-END===\n\nFIXTURE continuing after.'
         )
         self.write_session([
             {'type': 'user', 'uuid': 'op-ckpt-1', 'sessionId': 'fixture-session-ckpt',
