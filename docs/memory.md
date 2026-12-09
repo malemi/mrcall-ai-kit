@@ -436,9 +436,30 @@ the whole `memory` feature's own activation, done once for M2.
   could not). The mid-turn path (`PostToolUse`) is NOT registered by default (R1, "Cost per tool
   call" above: its real per-tool-call cost measured 0.09-0.22s the way Claude Code actually
   calls it, not the 7ms an earlier, in-process-only measurement claimed) and its own REQUEST
-  stays off by default regardless (the safety-refusal finding above); both turn on together, the
-  moment the operator sets `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on` and
-  (re-)runs `recall on claude`. Stop's own delivery needs no such switch.
+  stays off by default regardless (the safety-refusal finding above). Milestone review of M3,
+  round 3, non-blocking note 2: `MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on` is
+  read in two different places, at two different times, and both need it set for the mid-turn
+  path to actually turn on: once by `register.py`'s own `claude_events()`, in the shell that
+  runs `recall on claude`, to register the hook at all; and again by `_do_hook` itself, inside
+  the real Claude Code process's own environment, every time the hook fires, to decide whether
+  to emit the request. Setting it only in one of the two leaves the other half dark -- set it
+  only for the `recall on claude` shell and the hook registers but never fires; set it only in
+  Claude Code's own environment (for example its `settings.json` `env` block) without ever
+  re-running `recall on claude` under it too and the hook is never registered to fire at all.
+  `recall status` reports `enabled` by comparing the real registration against what
+  `claude_events()` expects under ITS OWN environment at the moment `recall status` itself runs,
+  the same way `recall on claude` does -- so this reads correctly only when the checking shell's
+  own environment matches the one `recall on claude` actually ran under. Verified directly
+  (`register.state()`, an isolated settings file): registering with the opt-in set, then
+  checking status from a shell that does NOT have it, gives `enabled: true` -- the check only
+  ever looks at the events it itself currently expects, so a `PostToolUse` entry left over from
+  the earlier, opted-in registration stays invisible to it rather than showing as a mismatch.
+  The mismatch that DOES show is the other direction: registering withOUT the opt-in (so
+  `PostToolUse` was never actually written to the settings file at all), then checking status
+  from a shell that DOES have the variable set, gives `enabled: false`, with `PostToolUse`
+  missing from `registered_events` against `expected_events` -- correctly flagging that the
+  hook was never wired in, even though the variable is set right now. Stop's own delivery needs
+  no such switch, in any shell.
 - **OpenCode**: stayed `unresolved-no-model-limit` on every real session here before this
   review's own B3b fix, so the checkpoint never actually fired on this client at default
   configuration either, contrary to what the earlier document said. With the fix, a real session
