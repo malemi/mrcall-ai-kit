@@ -83,7 +83,14 @@ if len(args) >= 1 and args[0] == 'slice' and 'after-compaction' in args:
 
     plugin_dir = proj / '.opencode' / 'plugins'
     plugin_dir.mkdir(parents=True)
-    shutil.copyfile(ROOT / 'opencode/plugins/memory.ts', plugin_dir / 'memory.ts')
+    # memory.ts imports memory-delivery.js by relative path. The registration keeps the two side by
+    # side in their own directory and links only memory.ts into the plugin directory, so the
+    # client never tries to load memory-delivery.js as a plugin; this trial uses that layout.
+    side_dir = work / 'memory-opencode'
+    side_dir.mkdir(parents=True)
+    for name in ('memory.ts', 'memory-delivery.js'):
+        shutil.copyfile(ROOT / 'opencode/plugins' / name, side_dir / name)
+    (plugin_dir / 'memory.ts').symlink_to(side_dir / 'memory.ts')
 
     requests_log = work / 'requests.jsonl'
 
