@@ -293,6 +293,15 @@ hook or the plugin from the client that started it) skips every request uncondit
 headless or scheduled run sets it to opt out. It affects the checkpoint only — import, search,
 startup and after-compaction delivery stay active under it.
 
+**Codex's own checkpoint request is opt-in, off by default.** The lead decided this directly from
+"Real-model compliance" below: five real trials, four different wordings, recorded zero
+compliance, so asking anyway would cost the operator one real extra turn per crossing and record
+nothing. `checkpoint.decide_from_store` is never even called for Codex unless
+`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on` is set; the arithmetic, the request text and the
+extraction stay exactly as built, so turning this on needs no other change and `recall status`
+still shows Codex's own resolved threshold either way (with `enabled: false` alongside it when
+the opt-in is not set).
+
 **The checkpoint is not dormant by default once this code reaches the maintainer's own installed
 copy.** `recall`'s own entry point (`~/.config/mrcall-ai-kit/recall`) and the OpenCode plugin are
 symlinks into the primary checkout, and Claude Code's and OpenCode's hooks are already registered
@@ -311,12 +320,13 @@ turn (Claude Code: a Stop-block continuation; OpenCode: a system part added to t
 answered in the model's own ordinary reply) asking for the hand-off above, then the session
 continues exactly where it left off, with the original answer unaffected. Re-arming means this
 repeats roughly every half-window of further growth, not on every turn. Codex's hooks are
-registered in the real `~/.codex/hooks.json` too; whether they are trusted in the client is not
-something this tooling can read, and if they are, the same request goes out at the same point,
-but the real-model evidence below means the operator would see one extra, currently unproductive
-continuation turn there rather than a recorded checkpoint. The only way to keep the checkpoint
-dormant after this merges is the off switch above, set before the client starts, or `recall off`
-to remove the registration entirely.
+registered in the real `~/.codex/hooks.json` too (import, search and the after-compaction
+delivery there are unaffected by any of this and keep working — confirmed native, "Real-model
+compliance" below), but its own checkpoint request stays dormant on merge, by the lead's own
+decision above: nothing changes for Codex here unless the operator separately sets
+`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on`. For Claude Code and OpenCode, the only way to
+keep the checkpoint dormant after this merges is the off switch above, set before the client
+starts, or `recall off` to remove the registration entirely.
 
 **`recall status`** reports the threshold the resolver would use right now for each client (the
 most recently observed window for Codex), the count of valid checkpoints, and any request still
@@ -361,7 +371,7 @@ established" means neither.
 | Inside a turn (M3) | Native: `PostToolUse`'s own `additionalContext` output, confirmed against the installed CLI's documentation | Not yet confirmed native for a mid-turn output; the checkpoint request reaches it at the `Stop` boundary only | Native: the `context` hook already runs before every request of a turn, mid-turn included, so no separate mechanism is needed |
 | Resolved checkpoint threshold (M3) | Env `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `settings.json`'s `autoCompactWindow` (both confirmed present in the installed binary's own strings, bounded 100k–1M by its own `--autocompact` help text); otherwise a documented default, unconfirmed by a native probe at the default configuration | `config.toml`'s `model_auto_compact_token_limit` or `model_post_turn_compact_threshold_percent` (both confirmed present in the installed binary's own strings), otherwise 90% of the session's own last observed context window | The model's own configured `limit.context` minus a 10% buffer, read live by the plugin; unresolved (never due) when the plugin cannot read it |
 | Session-end hook | Native: fires on exit, SIGINT, SIGTERM, SIGHUP, never SIGKILL; about 1.4s to run | Native (generic hooks), not dependable: a background process sends it ~60s after the last client detaches, sometimes more than once, never after that process is killed; the kit relies on `Stop` and on import at read time instead | Native: not delivered for any session; killing the terminal client does not stop a turn, the background service finishes it |
-| After-compaction delivery | Native: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Native: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction (not re-observed by the addendum, no manual compaction ran there) and inside the same turn after an automatic one (re-observed by the addendum, through the kit's own corrected hook) | Native: the `context` hook's own system part, computed once per compaction and resent on every later request, including across the background service restarting |
+| After-compaction delivery | Native: a `SessionStart` hook with source `compact`, for a manual and an automatic compaction | Native: the same `SessionStart`/`compact` mechanism, at the next turn after a manual compaction (not re-observed by the addendum, no manual compaction ran there) and inside the same turn after an automatic one (re-observed by the addendum, through the kit's own corrected hook); re-confirmed on 0.175.0 by M3's own diagnostic, across two further real automatic compactions on the interactive TUI, no regression from 0.174.0 | Native: the `context` hook's own system part, computed once per compaction and resent on every later request, including across the background service restarting |
 | Hook trust | Source: none required | Native (generic hooks): an untrusted definition is skipped silently; the operator trusts once per hooks-file path, event, group and handler, over a hash of the hook's definition: event, matcher, command, timeout and its other fields | Source: no trust step for a plugin |
 | Prompt-history completeness | Native: written by the interactive terminal only; drops a prompt identical to the one before it | Native: written by the TUI only, not by `exec`, a resumed `exec`, or a raw app-server client | Native: written by the full terminal client only; holds at most 50 entries, with no session, time or working directory |
 | Origin marking in the client's own record | Native: a typed prompt is marked `origin.kind: human`; a headless prompt is marked `promptSource: sdk` | Native and source: typed and API-submitted messages share one mark with several injected classes, so origin needs the prompt-history match, not the mark alone | Native: a command expansion and a `run` prompt reach the plugin's own hook with the same shape as a typed prompt; an installed command's own on-disk template and `session_v2.time_viewed` are what the reader uses to tell them apart |
@@ -400,10 +410,19 @@ client still open. On a machine where only the bare form ran, the Codex record f
 command reads it, and a Codex session receives no text after a compaction.
 
 M3's own default-configuration compaction check (above, "The checkpoint", "Resolved checkpoint
-threshold") settles what the addendum above could not: a real compaction DID fire on 0.175.0 (a
-real session, `SessionStart` registered alongside `Stop`), and `after_compaction_deliveries`
-still recorded nothing for it. The `SessionStart`/`compact` delivery stays unobserved on 0.175.0,
-now against a genuine compaction rather than a session where none fired at all.
+threshold") first read as a regression: a real compaction fired on 0.175.0 and
+`after_compaction_deliveries` recorded nothing for it. Diagnosed rather than left at that: the
+session behind that check ran entirely through `codex exec`/`exec resume`, never the interactive
+TUI, and `codex exec`'s own prompts carry no typed-prompt evidence at all (this document's own
+"Measured support" table, "Prompt-history completeness"), so every message in that session was
+`origin=unknown`, never `operator` — the one origin `after_compaction_slice`'s own query selects.
+A dedicated diagnostic (the same low `model_auto_compact_token_limit` the M2 addendum used on
+0.174.0) against the real interactive TUI on 0.175.0 found the feature working exactly as
+designed: `SessionStart` fires with `source="compact"`, the hook runs clean, and its own stdout
+is the full `<mrcall-kit-memory kind="after-compaction">` text carrying the session's own real,
+`operator`-origin messages — confirmed twice, across two real automatic compactions in the same
+session. There is no regression on 0.175.0; the empty deliveries in the compaction check above
+are a consequence of that check's own test method (`exec` throughout), not of the client.
 
 A capability a client cannot support is recorded as unsupported for that client; it is never
 replaced by an instruction and reported as equivalent.

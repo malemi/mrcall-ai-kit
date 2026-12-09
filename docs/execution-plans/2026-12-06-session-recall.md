@@ -945,10 +945,18 @@ one combined stream. With both fixed:
   same non-compliance the single-exchange trials already found, now also
   true inside a long session reaching a genuine compaction, not only in a
   short isolated ask. `after_compaction_deliveries` stayed empty across
-  this real compaction, settling what the M2 addendum could not (no
-  compaction had fired there): the `SessionStart`/`compact` delivery is
-  confirmed absent on 0.175.0 against a real compaction, not only an
-  unobserved one.
+  this real compaction, read at the time as a regression and corrected
+  below after a dedicated diagnosis: this check's own session ran entirely
+  through `codex exec`/`exec resume`, whose own prompts carry no
+  typed-prompt evidence (origin `unknown`, never `operator`), so
+  `after_compaction_slice` had no operator message to show regardless of
+  the client's own delivery. A diagnostic against the real interactive
+  TUI, the addendum's own 0.174.0 method (a low
+  `model_auto_compact_token_limit`) repeated on 0.175.0, found the
+  delivery working exactly as designed across two real compactions: the
+  `SessionStart` hook fires with `source="compact"` and its own stdout is
+  the full after-compaction text, this time with real `operator`-origin
+  messages inside it to show. There is no regression on 0.175.0.
 - **Claude Code** (`tests/memory_checkpoint_claude_real_compaction.py`,
   `claude-opus-5-5`): four checkpoint requests, all four answered with a
   complete, correctly delimited hand-off (the real-model finding above),
@@ -1015,15 +1023,17 @@ half-window of further growth. Claude Code's mid-turn path
 (`PostToolUse`) is new in this delivery and is NOT yet in the real
 `~/.claude/settings.json`; it starts only once `recall on claude` runs
 again after the merge. Codex's hooks are registered in the real
-`~/.codex/hooks.json` too, pending the operator's own hook-trust step the
-tooling cannot read; if trusted, the same request goes out at the same
-point, and the real-model evidence above means the operator would see one
-extra, currently unproductive continuation turn there rather than a
-recorded checkpoint. `MRCALL_KIT_SESSION_MEMORY=off`, set before the
-client starts, is the only way to keep the checkpoint dormant after this
-merges without removing the feature's own registration (`recall off`);
-it affects the checkpoint alone, not import, search, startup or
-after-compaction delivery.
+`~/.codex/hooks.json` too (its own import, search and after-compaction
+delivery all keep working there, confirmed native below) but its own
+checkpoint request stays dormant on merge, by the lead's own decision
+below: five real trials recorded zero compliance, so nothing changes for
+Codex here unless the operator separately sets
+`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on`. For Claude Code and
+OpenCode, `MRCALL_KIT_SESSION_MEMORY=off`, set before the client starts,
+is the only way to keep the checkpoint dormant after this merges without
+removing the feature's own registration (`recall off`); it affects the
+checkpoint alone, not import, search, startup or after-compaction
+delivery.
 
 `tests.test_supervision_harness`'s own `ModuleNotFoundError` (reported as
 "pre-existing" above) is not a defect in the kit: the file does not
@@ -1039,6 +1049,81 @@ suites) does not give that file what it expects; no code change was made.
 The full memory, CLI, native-fixture and supervision suites (176 cases,
 the one file above run its own correct way) pass with every change in
 this continuation in place.
+
+### M3, continued again: the lead's two decisions before the milestone review
+
+**Codex's checkpoint is now opt-in, off by default.** The lead decided
+this directly from the compliance evidence above: five real trials
+recording zero compliance means a bare `recall on codex` would cost the
+operator one real extra turn per crossing and record nothing. The
+arithmetic, the request text and the extraction stay exactly as built —
+`checkpoint.codex_checkpoint_enabled`, read only at the one call site in
+`_emit_checkpoint_request_if_due`, is the entire change: Codex's own
+`decide_from_store` is never even invoked unless
+`MRCALL_KIT_SESSION_MEMORY_CODEX_CHECKPOINT=on` is set. `recall status`
+still reports Codex's own resolved threshold (so the number is visible
+even while it is dormant) alongside a plain `enabled: false`. Four new
+deterministic tests cover the gate directly, including an end-to-end call
+through `_emit_checkpoint_request_if_due` itself confirming it prints and
+records nothing by default and fires normally once opted in; the existing
+zero-spend and real-spend Codex scripts were updated to set the opt-in,
+since each is deliberately exercising the gated path.
+
+**One more avenue, tried and reported either way, before settling it.**
+Does Codex comply when the request arrives as `UserPromptSubmit`'s own
+`additionalContext` instead of `Stop`'s `HookPrompt`-wrapped `reason`? A
+real, already-working production hook on this machine
+(`~/private/octopus/trading/.codex/hooks/decision.py`) uses exactly that
+shape (`{"hookSpecificOutput": {"hookEventName": ..., "additionalContext":
+...}}`) successfully, so the shape itself is not in question. Two real
+trials were spent, both against the real interactive TUI (the only mode
+where a typed prompt is `operator`-origin at all): the first found the
+`UserPromptSubmit` hook fired correctly but its own subprocess did not
+receive `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` from the launch
+environment at all (confirmed: replaying the exact same `decide_from_store`
+call by hand, against the same store, with the override passed
+explicitly, answered `due: True`); the second hardcoded the override
+inside the hook script itself, bypassing environment inheritance
+entirely for that one value, and still saw `decide_from_store` answer
+`due: False`. A free, zero-spend fixture check (`codex exec`, not the
+TUI) confirmed custom environment variables DO reach a `UserPromptSubmit`
+hook correctly in that mode, narrowing the inconsistency to the
+interactive TUI's own hook-launch path specifically — a real, pre-existing
+Codex background daemon was found running throughout (unrelated to this
+session, the operator's own ordinary use, confirmed untouched). Both real
+trials are therefore inconclusive, not a second non-compliance finding:
+neither ever delivered a due request to the model at all, so Codex's own
+compliance with THIS delivery point remains untested. At the two-trial
+cap the coordinator set, this was not pursued further; a third trial,
+with every value the decision needs hardcoded into the hook script with
+no environment dependency at all, would be the next step if this question
+is reopened.
+
+**The after-compaction delivery "regression" was a confound, not a
+defect — corrected above and in `docs/memory.md`.** Diagnosing it
+directly (rather than noting it and moving on, as asked) found the real
+cause before reaching for a fix: the compaction check's own session ran
+entirely through `codex exec`/`exec resume`, whose prompts are never
+`operator`-origin, so `after_compaction_slice` had nothing to show
+regardless of whether Codex delivered anything. A dedicated diagnostic
+against the real interactive TUI, repeating the M2 addendum's own
+0.174.0 method (a low `model_auto_compact_token_limit`) on 0.175.0,
+found `SessionStart` firing with `source="compact"` and delivering the
+full after-compaction text correctly, across two real compactions in one
+session, with real `operator`-origin messages inside it. No kit change
+was needed; the measured-support table and this plan's own earlier
+paragraph are both corrected rather than left stating a regression that
+turned out not to be one.
+
+Secrets handled throughout this continuation: every real trial above
+copied the operator's own `auth.json` into an isolated, disposable
+`CODEX_HOME` and never the real one; every copy was deleted again once
+each trial's own result was captured, confirmed by a repeated `find` for
+`auth.json` under every scratch directory this continuation used,
+finding none left. Every tmux session used its own private socket
+(`-L m3codexdiagnose`, `-L m3codexups`), killed at the end of each
+script; the operator's own long-running Codex processes and background
+daemons, present throughout and confirmed unrelated, were never touched.
 
 ## Completed: the recall experiment
 
