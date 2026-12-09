@@ -8,14 +8,20 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
-- `check_dead_links` now reports a link whose target Git does not track —
-  existing on disk is no longer enough, so a stray gitignored file or an
-  uncommitted path no longer passes in the one checkout that happens to hold
-  it. Tracking is checked against the nearest repository, so a target inside a
-  nested gitignored sub-repo is judged against that sub-repo's own index.
-  `docs/briefs/2026-11-13-supervision-completion-failure.md`'s fourteen links
-  into the maintainer's home directory are now plain paths instead of Markdown
-  links the gate would otherwise have to follow.
+- `check_dead_links` now reports a link whose target is outside every Git
+  repository, or whose repository both ignores it and does not track it —
+  existing on disk is no longer enough for either case, so a stray gitignored
+  file no longer passes in the one checkout that happens to hold it. An
+  ordinary untracked-but-not-ignored target, such as a new brief or plan a
+  session links before its first `git add`, keeps passing. The owning
+  repository is found by walking upward from the target's own path, so a
+  target inside a nested gitignored sub-repo is judged against that
+  sub-repo's own ignore rules, in one batched `git check-ignore` call per
+  repository; a checked repository with no `.git` at all keeps the original
+  existence-only check. `docs/briefs/2026-11-13-supervision-completion-
+  failure.md`'s fourteen links into the maintainer's home directory are now
+  plain paths instead of Markdown links the gate would otherwise have to
+  follow.
 - Codex supervision's `_scan_workers` now lists a worker's rollout under both
   its live `rollout-*.jsonl` name and its compressed, rotated `rollout-*.jsonl.zst`
   one, and reads either through the local `zstd` decompress `shared/memory/

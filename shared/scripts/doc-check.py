@@ -219,32 +219,70 @@ def strip_code(text: str) -> str:
     return "\n".join(out)
 
 
-def is_git_tracked(path: Path) -> bool:
-    """True when Git tracks `path`, in the repository that holds it or a
-    nested one.
-
-    `git -C <dir>` walks up from `dir` to the nearest `.git`, so a link target
-    inside a nested repository (a gitignored sub-repo in meta mode) is checked
-    against that repository's own index, not the outer one. A target with no
-    enclosing Git repository at all — for example a path under the
-    maintainer's home directory that is not a checkout — reports untracked.
+def enclosing_git_repo(path: Path) -> Path | None:
+    """The nearest Git repository root enclosing `path`, by walking upward and
+    testing for a `.git` entry. No subprocess: `path` is already a filesystem
+    path this process can `stat`, and a link target inside a nested repository
+    (a gitignored sub-repo in meta mode) must resolve to THAT repository, not
+    the outer one, so the walk has to start at `path` itself. `.git` may be the
+    ordinary directory or, inside a linked worktree, the file Git replaces it
+    with; `Path.exists()` covers both. `None` means `path` is not inside any
+    Git repository at all.
     """
-    directory = path if path.is_dir() else path.parent
-    result = subprocess.run(
-        ["git", "-C", str(directory), "ls-files", "--error-unmatch", "--", str(path)],
-        capture_output=True, text=True,
-    )
-    return result.returncode == 0
+    current = path if path.is_dir() else path.parent
+    while True:
+        if (current / ".git").exists():
+            return current
+        parent = current.parent
+        if parent == current:
+            return None
+        current = parent
+
+
+def ignored_and_untracked(repo_root: Path, relatives: list[str]) -> set[str]:
+    """The subset of `relatives` (POSIX paths relative to `repo_root`) that
+    `repo_root`'s own Git both ignores and does not track.
+
+    One `git check-ignore` call per repository, not one per link: its own
+    documentation states a tracked path is "not shown at all since [it is]
+    not subject to exclude rules", even when a later `.gitignore` pattern
+    would otherwise match it — exactly the "tracked wins" rule a link target
+    needs, and already true of every path in one batched call, so nothing
+    here queries `git ls-files` at all. A git failure (an unreadable repo, a
+    missing `git`) is reported as nothing ignored: a result this function
+    cannot establish must never manufacture a new dead-link violation.
+    """
+    if not relatives:
+        return set()
+    payload = ("\0".join(relatives) + "\0").encode("utf-8")
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_root), "check-ignore", "-z", "--stdin"],
+            input=payload, capture_output=True,
+        )
+    except OSError:
+        return set()
+    if result.returncode not in (0, 1):
+        return set()
+    return {part.decode("utf-8", "replace") for part in result.stdout.split(b"\0") if part}
 
 
 def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str]:
-    """A link is reported when its target does not exist, or exists but is not
-    tracked by Git. Existence alone passes on whatever machine happens to hold
-    the target — including the maintainer's own home directory, or a gitignored
-    file sitting in the working tree — and fails on every other checkout. The
-    Git-tracked check instead asks the question a fresh clone actually faces.
+    """A link is reported when its target does not exist; when it exists but is
+    outside every Git repository (for example a path under the maintainer's
+    home directory that is not a checkout); or when it exists, is inside a
+    repository, and that repository both ignores it and does not track it. A
+    target that merely has not been `git add`ed yet — an ordinary new brief or
+    plan a session links before its first commit — is neither of those and
+    passes, exactly as it did before this check existed.
+
+    When `root` itself is not a Git repository at all, every one of those
+    distinctions is unavailable (there is no repository to ask), so this falls
+    back to the original existence-only check for every link.
     """
     errors: list[str] = []
+    root_is_repo = (root / ".git").exists()
+    pending: list[tuple[Path, str, Path]] = []
     for doc in index_docs(root, index_file, harness_file):
         base = doc.parent
         for m in MD_LINK.finditer(strip_code(doc.read_text(encoding="utf-8"))):
@@ -257,10 +295,28 @@ def check_dead_links(root: Path, index_file: str, harness_file: str) -> list[str
             candidate = base / target
             if not candidate.exists():
                 errors.append(f"{doc.relative_to(root)} → dead link: ({m.group(1)})")
-            elif not is_git_tracked(candidate):
-                errors.append(
-                    f"{doc.relative_to(root)} → link target is not tracked by Git: ({m.group(1)})"
-                )
+            elif root_is_repo:
+                pending.append((doc, m.group(1), candidate))
+
+    groups: dict[Path | None, list[tuple[Path, str, Path]]] = {}
+    for item in pending:
+        groups.setdefault(enclosing_git_repo(item[2]), []).append(item)
+
+    for repo_root, items in groups.items():
+        if repo_root is None:
+            for doc, original, _candidate in items:
+                errors.append(f"{doc.relative_to(root)} → link target is not tracked by Git: ({original})")
+            continue
+        relatives = []
+        for _doc, _original, candidate in items:
+            try:
+                relatives.append(candidate.relative_to(repo_root).as_posix())
+            except ValueError:
+                relatives.append(None)
+        ignored = ignored_and_untracked(repo_root, [rel for rel in relatives if rel is not None])
+        for (doc, original, _candidate), rel in zip(items, relatives):
+            if rel is None or rel in ignored:
+                errors.append(f"{doc.relative_to(root)} → link target is not tracked by Git: ({original})")
     return errors
 
 

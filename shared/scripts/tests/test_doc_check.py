@@ -272,11 +272,22 @@ class DocCheckTests(unittest.TestCase):
         self.assertIn("dead link: (nowhere.md)", result.stdout)
         self.assertNotIn("packetSize", result.stdout)
 
-    def test_link_target_that_exists_but_is_untracked_is_reported(self) -> None:
+    def test_link_to_an_untracked_not_ignored_target_passes(self) -> None:
+        """A brand new brief or plan, linked before its first `git add`, is
+        untracked but not ignored: ordinary unfinished work, not a violation.
+        Every session that writes one and runs the gate before committing
+        depends on this passing."""
+        (self.root / "docs" / "fresh.md").write_text("brand new\n", encoding="utf-8")
+        (self.root / "docs" / "link.md").write_text("[fresh](fresh.md)\n", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_link_to_an_ignored_target_is_reported(self) -> None:
         """Existence alone passes only on the machine that still holds the
-        stray file; a fresh clone never gets it. Git tracking is the question
-        a clone actually faces, so the gate asks that instead."""
-        (self.root / "docs" / "loose.md").write_text("untracked\n", encoding="utf-8")
+        gitignored file; a fresh clone never gets it, since Git never ships
+        it at all."""
+        (self.root / ".gitignore").write_text("docs/loose.md\n", encoding="utf-8")
+        (self.root / "docs" / "loose.md").write_text("ignored\n", encoding="utf-8")
         (self.root / "docs" / "link.md").write_text("[loose](loose.md)\n", encoding="utf-8")
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stdout)
@@ -290,30 +301,66 @@ class DocCheckTests(unittest.TestCase):
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_link_outside_any_git_repository_is_reported(self) -> None:
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        external = Path(outside.name) / "external.md"
+        external.write_text("outside any repository\n", encoding="utf-8")
+        (self.root / "docs" / "link.md").write_text(f"[outside]({external})\n", encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(
+            f"docs/link.md → link target is not tracked by Git: ({external})",
+            result.stdout,
+        )
+
     def test_link_into_a_nested_repository_is_checked_against_its_own_index(self) -> None:
         """Meta mode holds gitignored sub-repos; a link target inside one is
-        checked against that sub-repo's own Git index, not the outer one."""
+        checked against that sub-repo's own Git ignore rules, not the outer
+        one's — and an untracked file the nested repo does not ignore still
+        passes there too."""
         nested = self.root / "docs" / "nested-repo"
         nested.mkdir()
         self.git_in(nested, "init")
         self.git_in(nested, "config", "user.email", "tests@example.invalid")
         self.git_in(nested, "config", "user.name", "Tests")
+        (nested / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
         (nested / "tracked.txt").write_text("hi\n", encoding="utf-8")
-        self.git_in(nested, "add", "tracked.txt")
+        self.git_in(nested, "add", "tracked.txt", ".gitignore")
         self.git_in(nested, "commit", "-m", "init")
-        (nested / "loose.txt").write_text("loose\n", encoding="utf-8")
+        (nested / "ignored.txt").write_text("ignored\n", encoding="utf-8")
+        (nested / "untracked.txt").write_text("not ignored, not yet added\n", encoding="utf-8")
         (self.root / "docs" / "link.md").write_text(
             "[tracked](nested-repo/tracked.txt)\n"
-            "[loose](nested-repo/loose.txt)\n",
+            "[ignored](nested-repo/ignored.txt)\n"
+            "[untracked](nested-repo/untracked.txt)\n",
             encoding="utf-8",
         )
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertNotIn("nested-repo/tracked.txt", result.stdout)
+        self.assertNotIn("nested-repo/untracked.txt", result.stdout)
         self.assertIn(
-            "docs/link.md → link target is not tracked by Git: (nested-repo/loose.txt)",
+            "docs/link.md → link target is not tracked by Git: (nested-repo/ignored.txt)",
             result.stdout,
         )
+
+    def test_non_git_root_keeps_existence_only_behavior(self) -> None:
+        """Without a `.git` at all there is no repository to ask about
+        tracking or ignoring, so the check falls back to its original
+        existence-only behavior. Driven directly: the full CLI's setup always
+        creates a Git repo, which is exactly the case this guards against."""
+        checker = load_checker()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "README.md").write_text("# Readme\n", encoding="utf-8")
+            (root / "docs" / "exists.md").write_text("content\n", encoding="utf-8")
+            (root / "docs" / "link.md").write_text(
+                "[ok](exists.md)\n[gone](nope.md)\n", encoding="utf-8"
+            )
+            errors = checker.check_dead_links(root, "AGENTS.md", "AGENTS.md")
+        self.assertEqual(errors, ["docs/link.md → dead link: (nope.md)"])
 
     def test_profile_schema_rejects_unknown_invalid_and_empty_values(self) -> None:
         (self.root / "docs" / ".doc-profile").write_text(
