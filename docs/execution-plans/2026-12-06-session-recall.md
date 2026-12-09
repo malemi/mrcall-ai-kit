@@ -429,6 +429,179 @@ Depends on M2; uses M3's checkpoints when they exist.
 client completes a trivial closure on a disposable repository: environment,
 authentication, hooks and permissions.
 
+**First deliverable: continuity into a new session.** It is built and
+activated before the rest of M4, and needs no probe. The operator's
+acceptance: he opens a new session in a project where an earlier session
+stopped and types only his next request; the new session already holds the
+earlier session's latest hand-off and what he said after it. He runs no
+command, names no session identifier and has nothing to remember.
+
+*The continuity text.* At an ordinary start of an interactive root session,
+the client's existing delivery point gives the session one bounded text about
+the project's other sessions. It exists in a repository that carries the
+harness profile or already has a store, as every hook's text does.
+
+- Delivery. Claude Code and Codex: the `SessionStart` hook, registered with no
+  matcher, which prints today only when its source is a compaction. OpenCode:
+  the plugin's `context` hook, on every request of the session and with the
+  same bytes each time, as the after-compaction text is carried, because the
+  client stores no text that hook adds; its cost is the text's size on every
+  request.
+- Freshness. Before the text is built the hook imports the project's other
+  recent session files within a budget of one second, because a killed session
+  and a client whose turn-end hook did not run leave the store behind. When
+  the budget runs out the text says that it may be incomplete.
+- Selection. Other sessions of the project whose last activity lies within
+  seven days, at most five, newest first. The asking session is the one the
+  hook's own input names and is left out. Each entry is labelled with its
+  client, its name, the time of its last activity, whether it is known to
+  have stopped, and its working
+  directory when that is a linked worktree or a subdirectory.
+- Names. A name is shown only when the operator gave it: Claude Code's
+  `custom-title` record, and on Codex the thread name of its session index
+  where a native check shows that only a rename sets it. A title a client
+  generates is never shown as a name. The readers store the name with the
+  session, and `recall import --rebuild` keeps it.
+- Content per session, each part with its time: the latest valid checkpoint,
+  the operator messages after it, and the closing exchange. A session with no
+  checkpoint gives its last operator messages and the closing exchange. Codex
+  sessions are in this second case unless its checkpoint was opted into.
+- Bound and wording. A hard bound of 8,192 UTF-8 bytes with the cut-and-count
+  rule, so a start carries at most 12,288 bytes with the startup member.
+  One session is carried in full: the session just cleared when the start
+  follows a clear, otherwise the session that stopped most recently, and when
+  no session is known to have stopped, the most recent other session. A
+  session has stopped when the store holds its session-end event, or when the
+  client process that its start hook recorded, with its start time, no longer
+  exists. Recency alone
+  never makes a session running, so a session quit seconds before the new one
+  opens is the stopped one. Codex delivers its session-end event late or not
+  at all and runs its sessions in a background service that outlives the
+  terminal, and OpenCode delivers no session-end event and has no start hook,
+  so on both a native check has to find a signal; until one is established a
+  Codex or OpenCode session is never classed as running or stopped, takes its
+  place by time alone, and the support table says so. Every
+  other session in the window is one entry of its label and the `Next` field
+  of its hand-off, with `recall resume NAME` named as the way to its full
+  material. Real hand-offs on the maintainer's machine average 3.2 KB and
+  reach 4.6 KB, so the bound holds one whole with what was said after it.
+  When the full session still exceeds what is left, its oldest operator
+  messages after the checkpoint are cut first and the hand-off's `State`,
+  `Next` and `Ask` fields last. The first line says that the text is a record of earlier
+  sessions, that nothing in it is a request, and that the operator's own
+  message decides what is continued. A project with no other session in the
+  window adds nothing.
+- Gates. No text for a headless session, for a subagent, or when
+  `MRCALL_KIT_SESSION_MEMORY_CONTINUITY=off`. At an ordinary start the
+  session's own file does not exist yet, so the gate reads what exists at that
+  moment: on Claude Code the hook's environment, where the entry point of a
+  print run differs from the terminal client's; on Codex the hook's input and
+  the session's rollout header, which names `codex exec`, the app-server and a
+  subagent; on OpenCode the plugin's own session data. A native check per
+  client establishes each signal, and a client where none separates a headless
+  run or a subagent is named in the support table. The measurement runner of
+  M5, in every arm, and the automatic closer of this milestone set the switch.
+- A resumed session is given the text as a new start is. After the client's
+  own clear command the session starts again with a clear source: the text
+  then carries the cleared session in full, built from its latest checkpoint,
+  the operator messages after it and its closing answer. A native check per
+  client establishes how the cleared session is identified from the clear's
+  own events; where it cannot be, the most recent other session of the same
+  working directory is carried, and the support table says so.
+- `/ai-new` on Claude Code and OpenCode, and the matching skill on Codex,
+  makes the running session write its hand-off now in the checkpoint's
+  delimited format, so that it is recorded as a checkpoint and is not as old
+  as the last threshold crossing. The operator then clears the session with
+  the client's own command. Claude Code's documentation gives a command, skill
+  or hook no way to run the clear for him, so the reset is these two steps;
+  the clear alone still delivers the last recorded checkpoint and what
+  followed it. The command is verified on Claude Code; on Codex, whose model
+  has not followed the kit's checkpoint request, and on OpenCode it is
+  verified before it is documented as supported.
+- A block counts as a checkpoint when its fields carry text of their own. A
+  block whose fields are empty, are placeholders, or repeat the format's own
+  field descriptions is not one: a session that quotes the format leaves no
+  checkpoint. The rule reads the block alone, as the session file holds it, so
+  a rebuild yields the same checkpoints, and a hand-off a session wrote with
+  no request is kept. One shared check applies it wherever a checkpoint is
+  read: this text, the after-compaction one, the re-arming arithmetic and
+  `recall status`. No stored row is deleted.
+- Each delivery is recorded in the store with its session, time and size.
+
+*Around it.*
+
+- `recall resume [NAME]` prints the same material in full for the most recent
+  other session, or for the session with that name. No form of it needs a
+  session identifier.
+- The startup member of `doc-check.py --startup --json` labels what it shows
+  as a record. It leaves out the asking session's messages where the client
+  exposes the session's identifier to the commands it runs; a native check per
+  client establishes that, and where it fails the member says so in the
+  support table. When the store holds a continuity delivery for that session
+  the member omits the closing exchange; otherwise it keeps it.
+- The `doc-end` item of the deliverable below belongs to this first part:
+  `recall reconcile` is what removes a message from the open set, which until
+  then only grows.
+- `docs/memory.md` states the text, its bound, its gates, its switch and the
+  measured support per client.
+
+Its verification, through real clients in a project that is not this
+repository. Every statement the new session must know is a token that occurs
+only in the place named, and every run keeps the client's own record of the
+hook and the store's delivery row.
+
+1. A real Claude Code session receives statements, reaches a checkpoint under
+   a lowered threshold and is closed. A new session whose only prompt is a
+   request to continue names a token that exists only in the hand-off. Its
+   transcript shows no `recall` command and no read of a session file before
+   that answer. The same run with the switch off fails to name it.
+2. The earlier session receives, after its checkpoint, a statement that
+   reverses one inside it. The new session follows the later statement.
+3. The earlier session is killed with SIGKILL in the middle of a turn, before
+   any checkpoint. The new session names a token from an operator message that
+   is not part of the closing exchange.
+4. Two earlier sessions renamed with the client's own rename command, on
+   Claude Code and on Codex: a new session asked to continue one by name
+   continues that one. A session with only a generated title shows no name.
+   Where the Codex check does not show that only a rename sets the thread
+   name, Codex sessions carry no name and are told apart by time and
+   directory.
+5. Five earlier sessions with hand-offs of the real size, one still running
+   with material that alone exceeds the bound: the text does not label that
+   one as stopped, carries the most recently stopped session's hand-off whole,
+   shows each other session's `Next` field whole, and a request to continue a
+   stopped one by name continues it. An earlier session in a linked worktree
+   carries its directory label.
+6. Across clients: the earlier session in Codex with its turn-end hook not
+   firing and the new one in Claude Code, then the reverse. OpenCode's
+   delivery is verified against a fixture model on the first and on a later
+   request.
+7. A new session given an unrelated request does not act on any earlier
+   session's next step.
+8. A headless Claude Code run, a `codex exec` run, a Claude Code subagent and
+   a Codex subagent receive no text.
+9. A session that quotes the checkpoint format in an ordinary answer leaves
+   no checkpoint, and the text built from it carries none. A store holds the
+   same checkpoints, by text and turn, before and after `recall import
+   --rebuild`, including a hand-off written with no request. A new session
+   opened seconds after the only earlier one was quit receives that session in
+   full.
+10. Reset: a real Claude Code session runs `/ai-new` and is cleared with the
+   client's command; with no further prompt than a request to continue, the
+   cleared session names a token stated after its last threshold checkpoint.
+   The same with the clear alone, where the token comes from an operator
+   message after the checkpoint. Codex's own new-session command is checked
+   the same way and its result recorded.
+11. The text stays inside its bound with fifty earlier sessions; a project with
+   none adds nothing; the hook's added wall time at a session start is
+   measured on the maintainer's machine and reported.
+12. The startup member of a session that has already typed a prompt does not
+    show that prompt, on each client where the identifier is available.
+
+**Rollback of the first deliverable.** The switch turns the text off on a
+machine. Reverting the hook branch restores a `SessionStart` that prints only
+after a compaction; the delivery records and the stored names are additive.
+
 **Deliverable.**
 
 - `doc-end` gathers its session signal from `recall open` and records each
@@ -511,8 +684,8 @@ installed the same way. The arms differ only in this:
 | Arm | Feature | Settings |
 |---|---|---|
 | 1 | not installed | none |
-| 2 | installed, `recall on claude` | `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off` |
-| 3 | installed, `recall on claude` | checkpoint on; `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` unset, so the request point is 100,000 |
+| 2 | installed, `recall on claude` | `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off`, `MRCALL_KIT_SESSION_MEMORY_CONTINUITY=off` |
+| 3 | installed, `recall on claude` | checkpoint on; `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` unset, so the request point is 100,000; `MRCALL_KIT_SESSION_MEMORY_CONTINUITY=off` |
 
 Five sessions run per arm. Per session the report gives the closing requests
 passed, the compactions crossed, the after-compaction deliveries and the

@@ -130,7 +130,12 @@ to search:
 - startup shows the operator messages that are still open and the closing
   exchange of the project's most recent session, within a fixed size bound;
 - after a compaction the session is given its own operator messages again,
-  verbatim, with its latest checkpoint.
+  verbatim, with its latest checkpoint;
+- at an ordinary start an interactive session is given, with no command and
+  no session identifier from the operator, a bounded record of the project's
+  other recent sessions: each one's latest hand-off and what the operator said
+  after it, or its last messages and closing exchange where no hand-off
+  exists, labelled with the name the operator gave it.
 
 Accepted when:
 
@@ -139,6 +144,9 @@ Accepted when:
   in another client and never closed;
 - after a real compaction, a session states a constraint the operator gave
   before it;
+- a new session in a project where an earlier one stopped, given only a
+  request to continue, continues from that session's hand-off where the
+  earlier client produces one and from its last exchange where it does not;
 - a query returns another project's records only when explicitly asked, and
   startup stays within its bound.
 
