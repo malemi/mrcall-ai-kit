@@ -190,6 +190,76 @@ def hook_for(event: str, runtime: str) -> dict[str, object]:
     return hook
 
 
+# M4 (task item 4, "Fix while there"): Codex's own PascalCase hook event name, as the camelCase
+# `hooks.json` registers it, mapped to the snake_case name Codex's OWN `trusted_hash` key uses
+# (`~/.codex/config.toml`'s `[hooks.state."<hooks file>:<event>:<group>:<index>"]`). Confirmed
+# against a real `config.toml`/`hooks.json` pair on this machine: the kit's registered `Stop`,
+# `SessionEnd` and `SessionStart` hooks there key as `stop`, `session_end` and `session_start`.
+# Only the three events `CODEX_EVENTS` actually registers for Codex are named; a future addition
+# would need its own entry here too.
+_CODEX_EVENT_SNAKE_CASE = {
+    "Stop": "stop",
+    "SessionEnd": "session_end",
+    "SessionStart": "session_start",
+}
+
+
+def codex_hooks_path() -> Path:
+    return codex_home() / "hooks.json"
+
+
+def _codex_trust_table() -> dict[str, object]:
+    """The raw `[hooks.state]` table of Codex's own `~/.codex/config.toml`, read read-only and
+    never written by this module (docs/memory.md, "Install and activate": "The kit never writes
+    Codex's own hook-trust state"). `{}` when the file is absent, unreadable, or carries no such
+    table at all -- advisory only, so a missing or foreign file is silently nothing to report,
+    never a raised error."""
+    import tomllib
+    try:
+        data = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return {}
+    state = hooks.get("state")
+    return state if isinstance(state, dict) else {}
+
+
+def codex_trust(events_to_check: "tuple[str, ...] | None" = None) -> dict[str, object]:
+    """Whether the operator has trusted the kit's own Codex hook definitions, read from Codex's
+    own `config.toml` (never written here). The kit's own hook always sits at group 0, hook 0 of
+    its event (`mutate_json` always writes exactly one group of one hook per event), so this
+    reads that one composite key per event -- it never computes or compares a hash itself,
+    because how Codex derives its own `trusted_hash` from a hook's definition is not established
+    (docs/memory.md: "current definition match not verified").
+
+    Returns `{"entries": {event: {"trusted_hash": str|None, "enabled": bool}}, "missing": [...],
+    "disabled": [...]}`: `missing` names an event in `events_to_check` (default `CODEX_EVENTS`)
+    with no trust entry at all; `disabled` names one whose own entry sets `enabled = false`
+    (Codex's own default, absent `enabled`, is trusted and on -- real evidence: this machine's
+    own `config.toml` entries with no `enabled` key sit right beside one that explicitly sets
+    `enabled = false`)."""
+    events_to_check = events_to_check if events_to_check is not None else CODEX_EVENTS
+    table = _codex_trust_table()
+    hooks_path = str(codex_hooks_path())
+    entries: dict[str, object] = {}
+    missing: list[str] = []
+    disabled: list[str] = []
+    for event in events_to_check:
+        snake = _CODEX_EVENT_SNAKE_CASE.get(event)
+        key = f"{hooks_path}:{snake}:0:0" if snake else None
+        row = table.get(key) if key else None
+        if not isinstance(row, dict):
+            missing.append(event)
+            continue
+        enabled = row.get("enabled", True) is not False
+        entries[event] = {"trusted_hash": row.get("trusted_hash"), "enabled": enabled}
+        if not enabled:
+            disabled.append(event)
+    return {"entries": entries, "missing": missing, "disabled": disabled}
+
+
 def is_owned_command(value: object) -> bool:
     return isinstance(value, str) and value.startswith(f'python3 "{recall_entry()}" hook ')
 
@@ -607,10 +677,28 @@ def state() -> dict[str, object]:
                 f"run `recall on {runtime}` to upgrade it in place"
             )
         if runtime == "codex" and present:
-            todo.append(
-                "trust the kit's hook definitions once in Codex "
-                "(start the TUI, choose \"Trust all and continue\", or /hooks -> review)"
-            )
+            # M4 (task item 4, "Fix while there"): read Codex's own hook-trust state
+            # (`~/.codex/config.toml`'s `[hooks.state...]`) for every event actually registered
+            # (`present`, not the fixed `CODEX_EVENTS`, so an event this run does not expect --
+            # already reported `stale` above -- is not ALSO reported as never trusted). The
+            # reminder clears once every one of them has a trust entry at all; it is never
+            # reported as a confirmed MATCH, since how Codex derives `trusted_hash` from a hook's
+            # own definition is not established here.
+            trust = codex_trust(tuple(sorted(present)))
+            if trust["missing"]:
+                todo.append(
+                    "trust the kit's hook definitions once in Codex for "
+                    + ", ".join(trust["missing"])
+                    + " (start the TUI, choose \"Trust all and continue\", or /hooks -> review)"
+                )
+            else:
+                todo.append("trust present, current definition match not verified")
+            if trust["disabled"]:
+                todo.append(
+                    "Codex has the trusted hook for " + ", ".join(sorted(trust["disabled"]))
+                    + " disabled (its own config.toml sets enabled = false); re-enable it there, "
+                    "e.g. with /hooks, or it will not run"
+                )
             if stale:
                 todo.append(
                     "re-running `recall on codex` changes the hashed hook definition Codex "

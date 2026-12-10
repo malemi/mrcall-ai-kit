@@ -338,6 +338,92 @@ def cmd_session(args, importer, mpaths, mstore):
         conn.close()
 
 
+def cmd_resume(args, importer, mpaths, mstore):
+    """M4 ("First deliverable: continuity into a new session"): `recall resume [NAME]` prints,
+    for the project's most recent OTHER session that holds a valid checkpoint (or, when `NAME`
+    is given, the session with that operator-given name), its latest valid checkpoint, the
+    operator messages after it with their times, and its closing exchange. Needs no session
+    identifier: the asking session is found and excluded through whichever of
+    `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the running client sets in this process's own
+    environment (OpenCode exposes neither to a command it runs, per the native probes, so an
+    OpenCode caller is never excluded by this and could in principle see itself; this command's
+    own `ai-resume` wiring is only ever run right after a fresh clear/new, before any checkpoint
+    of the NEW session could exist yet, so this has no real effect today)."""
+    import memory.checkpoint as checkpoint
+    root = _resolve_project(args, mpaths)
+    _refresh(root, importer)
+    conn = mstore.open_project_db(root)
+    try:
+        exclude = set()
+        claude_sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if claude_sid:
+            exclude.add(("claude", claude_sid))
+        codex_tid = os.environ.get("CODEX_THREAD_ID")
+        if codex_tid:
+            exclude.add(("codex", codex_tid))
+        name = getattr(args, "name", None)
+        target = None
+        if name:
+            row = mstore.find_session_by_name(conn, name)
+            if row is not None and (row["client"], row["session_id"]) not in exclude:
+                target = (row["client"], row["session_id"])
+        else:
+            for candidate in mstore.sessions_with_checkpoint_rows(conn, exclude):
+                _at, _tokens, text = checkpoint.latest_valid_checkpoint(conn, *candidate)
+                if text is not None:
+                    target = candidate
+                    break
+        if target is None:
+            message = (f"No other session of this project is named {name!r}." if name else
+                       "No other session of this project holds a valid checkpoint.")
+            if args.json:
+                print(json.dumps({"found": False, "message": message}))
+            else:
+                print(message)
+            return
+        client, session_id = target
+        at, _tokens, text = checkpoint.latest_valid_checkpoint(conn, client, session_id)
+        message_clause = "AND at>?" if at is not None else ""
+        params = (client, session_id, at) if at is not None else (client, session_id)
+        after_rows = conn.execute(
+            f"SELECT reference, at, text FROM messages WHERE client=? AND session_id=? AND origin='operator' "
+            f"{message_clause} ORDER BY at ASC", params).fetchall()
+        closing = conn.execute(
+            "SELECT reference, at, text, turn_id FROM messages WHERE client=? AND session_id=? "
+            "AND origin='operator' ORDER BY at DESC LIMIT 1", (client, session_id)).fetchone()
+        closing_answer = None
+        if closing and closing["turn_id"]:
+            turn = mstore.get_turn(conn, client, session_id, closing["turn_id"])
+            closing_answer = turn["final_answer"] if turn else None
+        if args.json:
+            print(json.dumps({
+                "found": True, "client": client, "session_id": session_id, "name": name,
+                "checkpoint": {"at": at, "text": text} if text else None,
+                "messages_after": [dict(row) for row in after_rows],
+                "closing": {"operator": dict(closing) if closing else None, "answer": closing_answer},
+            }))
+            return
+        label = f"{client}/{session_id}" + (f" ({name})" if name else "")
+        print(f"Most recent other session: {label}\n")
+        if text:
+            print(f"Latest checkpoint ({_readable_time(at)}):\n{text}\n")
+        else:
+            print("No valid checkpoint recorded for this session.\n")
+        if after_rows:
+            print("Operator messages after the checkpoint:")
+            for row in after_rows:
+                print(f"[{row['reference']}] {_readable_time(row['at'])}\n{row['text']}\n")
+        if closing:
+            print(f"Closing exchange — operator [{closing['reference']}] {_readable_time(closing['at'])}:\n"
+                 f"{closing['text']}")
+            if closing_answer:
+                print(f"\nAnswer:\n{closing_answer}")
+        else:
+            print("No operator message recorded for this session.")
+    finally:
+        conn.close()
+
+
 def cmd_show(args, importer, mpaths, mstore):
     for root in _project_roots(args, mpaths, mstore):
         conn = mstore.open_project_db(root)
@@ -414,17 +500,22 @@ def _checkpoint_audit(conn):
     """M3, `recall status --audit`: every compaction with no VALID checkpoint recorded between
     it and the previous one (or the session's own first message, for the first compaction) --
     "compactions with no checkpoint since the previous one" (design contract). One row per such
-    gap: client, session, the compaction's own time and model."""
+    gap: client, session, the compaction's own time and model. "Valid" is the plan M4 rule
+    (`memory.checkpoint.is_valid_checkpoint`): a row whose fields are empty, placeholders, or the
+    request's own field descriptions is not a checkpoint, even though it is still a stored row."""
+    import memory.checkpoint as checkpoint
     compactions = conn.execute(
         "SELECT client, session_id, at, model FROM compactions ORDER BY client, session_id, at").fetchall()
+    valid_ats = {}
+    for row in conn.execute("SELECT client, session_id, at, text FROM checkpoints"):
+        if checkpoint.is_valid_checkpoint(row["text"]):
+            valid_ats.setdefault((row["client"], row["session_id"]), []).append(row["at"])
     gaps = []
     previous_at = {}
     for row in compactions:
         key = (row["client"], row["session_id"])
         lower = previous_at.get(key, 0) or 0
-        has_checkpoint = conn.execute(
-            "SELECT 1 FROM checkpoints WHERE client=? AND session_id=? AND at>? AND at<=? LIMIT 1",
-            (row["client"], row["session_id"], lower, row["at"])).fetchone() is not None
+        has_checkpoint = any(lower < at <= row["at"] for at in valid_ats.get(key, []))
         if not has_checkpoint:
             gaps.append({"client": row["client"], "session_id": row["session_id"], "at": row["at"],
                         "model": row["model"]})
@@ -517,9 +608,14 @@ def cmd_status(args, importer, mpaths, mstore):
                     "recent_failures": recent_failures}
         # M3 (a plan deliverable): the threshold the resolver would use right now for each
         # client, the count of valid checkpoints recorded, and any request still unanswered.
+        # "Valid" is the plan M4 rule (`memory.checkpoint.is_valid_checkpoint`): a stored row
+        # whose fields are empty, placeholders or the request's own field descriptions is not
+        # counted here, even though the row itself is never deleted.
+        import memory.checkpoint as checkpoint
         checkpoint_counts = {}
-        for row in conn.execute("SELECT client, count(*) AS n FROM checkpoints GROUP BY client"):
-            checkpoint_counts[row["client"]] = row["n"]
+        for row in conn.execute("SELECT client, text FROM checkpoints"):
+            if checkpoint.is_valid_checkpoint(row["text"]):
+                checkpoint_counts[row["client"]] = checkpoint_counts.get(row["client"], 0) + 1
         thresholds = _resolved_thresholds(conn)
         pending_requests = _pending_checkpoint_requests(conn)
         result = {"store": str(db_path), "size_bytes": db_path.stat().st_size if db_path.exists() else 0,
@@ -1008,6 +1104,9 @@ def recall_main(argv):
     session_p = sub.add_parser("session", parents=[common_sub])
     session_p.add_argument("id", nargs="?")
 
+    resume_p = sub.add_parser("resume", parents=[common_sub])
+    resume_p.add_argument("name", nargs="?")
+
     show_p = sub.add_parser("show", parents=[common_sub])
     show_p.add_argument("ref")
 
@@ -1069,8 +1168,8 @@ def recall_main(argv):
 
     args = parser.parse_args(argv)
     os.umask(0o077)
-    handlers = {"search": cmd_search, "session": cmd_session, "show": cmd_show, "open": cmd_open,
-                "reconcile": cmd_reconcile, "status": cmd_status, "import": cmd_import,
+    handlers = {"search": cmd_search, "session": cmd_session, "resume": cmd_resume, "show": cmd_show,
+                "open": cmd_open, "reconcile": cmd_reconcile, "status": cmd_status, "import": cmd_import,
                 "forget": cmd_forget, "hook": cmd_hook, "slice": cmd_slice,
                 "on": cmd_on_off, "off": cmd_on_off, "accounting": cmd_accounting}
     handler = handlers.get(args.command)
