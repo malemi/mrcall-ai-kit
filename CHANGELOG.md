@@ -6,7 +6,7 @@ command are in [`docs/documentation-harness.md`](docs/documentation-harness.md),
 section "Releasing". Each released section below is the body of its GitHub
 Release, after an optional first line naming the commit.
 
-## Unreleased
+## v9.11.0 — 2026-12-10
 
 - The `memory` feature's startup orientation gains a health advisory: a recent hook-log failure,
   a client whose own per-client activation record says it is on while its current registration
