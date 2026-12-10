@@ -2383,8 +2383,8 @@ this branch, in the same four commits' own follow-up work:
    the project's most recent OTHER session outright (`store.recent_other_sessions`, replacing
    `sessions_with_checkpoint_rows`'s own checkpoint-holding filter) — "the most recent other
    session of the project" (plan), never only one that happens to hold a checkpoint. It prints
-   that session's own hand-off when it has one, otherwise its own operator messages and closing
-   exchange. On Claude Code a session whose own `sessions/<pid>.json` still names a live pid
+   that session's own hand-off when it has one, plus its operator messages and closing
+   exchange either way. On Claude Code a session whose own `sessions/<pid>.json` still names a live pid
    (`claude_reader.session_running`) is preferred LAST among the candidates, falling back to the
    newest running one only once every candidate is confirmed running; Codex and OpenCode go by
    time alone. Up to four further recent sessions follow, one line each (client, name, last
@@ -2444,8 +2444,9 @@ it): a fresh isolated home, a real `claude-opus-5-5` session stated a goal and a
 session's own status bar still showed the copied name, reproducing finding 2's own scenario
 exactly), then `/ai-resume FX-REPAIR-BIRD-SESSION` — `recall resume` found the OLDER session by
 name despite the newer, asking session carrying the identical copied title, and the model's own
-first line read "Sto continuando la sessione Claude FX-REPAIR-BIRD-SESSION (claude/15b0326d)."
-before correctly naming the goal and the constraint and correctly leaving the hand-off's own
+first line (in Italian, the session's own chat language) stated it was continuing session
+FX-REPAIR-BIRD-SESSION, Claude, `claude/15b0326d`, before correctly naming the goal and the
+constraint and correctly leaving the hand-off's own
 `Ask` (the operator's go-ahead) to the operator. The store held one checkpoint row for the named
 session and none for the asking one, `missing_fields_json: []`. Evidence kept outside the
 repository, beside the earlier round:
@@ -2478,7 +2479,7 @@ file itself records:
    of another user) is checked before the broader `OSError` it is itself a subclass of, which
    had been silently catching it first and reporting it as dead.
 
-Also: the four-line list's own `Next` field is now bounded to a few hundred bytes with a visible
+Also: the four-line list's own `Next` field is now bounded to 200 bytes with a visible
 cut mark (it was unbounded — a fixture with four 3,000-byte `Next` fields produced a 12 KB list);
 and the root `conftest.py` now also isolates `MRCALL_KIT_MEMORY_HOME`/`XDG_STATE_HOME` for every
 test process, with a session-scoped guard asserting no new project store file appears in the real

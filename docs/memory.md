@@ -217,7 +217,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 |---|---|
 | `recall [--operator] [--session ID] [--context N] TERM...` | Full-text search of the current project, newest first. `--operator` keeps operator messages only. `--context N` adds N surrounding turns with their final answers, files and commands. |
 | `recall session [ID]` | One session's operator messages in order, with no query; the most recent session when ID is omitted. |
-| `recall resume [NAME]` | The project's most recent OTHER session — on Claude Code, preferring one it can tell has stopped over one still running; by time alone on Codex and OpenCode — or, given `NAME` (one or more words), the session the operator gave that name with the client's own rename command. Prints its latest valid checkpoint when it has one, otherwise its own operator messages and closing exchange, followed by up to four further recent sessions (client, name, last activity, `Next`). Needs no session identifier: the asking session is excluded through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the running client sets in the command's own environment (not established on OpenCode either way). With no other session at all, or no session by that name, says so in one line. |
+| `recall resume [NAME]` | The project's most recent OTHER session — on Claude Code, preferring one it can tell has stopped over one still running; by time alone on Codex and OpenCode — or, given `NAME` (one or more words), the session the operator gave that name with the client's own rename command. Prints its latest valid checkpoint when it has one (otherwise says it has none), then its operator messages (after the checkpoint when it has one, every one of them when it does not) and its closing exchange with its own answer — the checkpoint never replaces these, only adds to them — followed by up to four further recent sessions (client, name, last activity, `Next`). Needs no session identifier: the asking session is excluded through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the running client sets in the command's own environment (not established on OpenCode either way). With no other session at all, or no session by that name, says so in one line. |
 | `recall show REF` | One operator message with its turn, by its `op-` reference. A hit that is not an operator message has no reference; `--context N` on the search shows its turn. |
 | `recall open` | This project's open operator messages. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable; needs exactly one of `--to`/`--nothing`. Refuses a reference that is not an operator message of this project, and changes nothing at all when it does. |
@@ -694,18 +694,19 @@ running (`claude_reader.session_running`) only when that pid is alive AND its li
 `/proc/<pid>/stat` start time matches the `procStart` the file itself recorded — liveness alone
 cannot tell a session's own original process from a LATER, unrelated process the kernel has
 since reused that exact pid for, which would otherwise hide the very session that stopped; when
-either start time cannot be read, liveness alone decides, the same as before this comparison
-existed. Given a name
+either start time cannot be read, liveness alone decides. Given a name
 (one or more words — `find_session_by_name`'s own query excludes the asking session itself, so a
 newer session that merely copied an older one's name, Claude Code's own behaviour right after
 `/clear`, never masks the real, older match), it finds the session the operator renamed to that
 with the client's own rename command (Claude Code's `custom-title`; Codex's own session-index
 name is set by the client itself on every session, rename or not, with nothing in its own file
 telling the two apart, so Codex sessions are never named here). It prints the chosen session's
-latest valid checkpoint when it has one, otherwise its own operator messages and closing
-exchange, then up to four further recent sessions below it, one line each (client, name when it
-has one, last activity, its own hand-off's `Next` when it has one, cut to a few hundred bytes
-with a visible mark when longer) — `recall resume NAME` is the way to a named one of those. The
+latest valid checkpoint when it has one, then its operator messages — after the checkpoint when
+it has one, every one of them when it does not — and its closing exchange (the checkpoint adds
+to these, never replaces them), then up to four further recent sessions below it, one line each
+(client, name when it
+has one, last activity, its own hand-off's `Next` when it has one, cut to 200 bytes with a
+visible mark when longer) — `recall resume NAME` is the way to a named one of those. The
 asking session is
 excluded automatically through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the
 client exposes to a command it runs; whether OpenCode exposes either at all to a command's own
@@ -726,13 +727,14 @@ stated both the goal and the constraint correctly, including correctly recognisi
 constraint as the OPERATOR's own words rather than acting past the hand-off's own `Ask` (it did
 not create the file the hand-off said still needed the operator's go-ahead). The same round trip
 on Codex (`$ai-new`, `/new`, `$ai-resume`, kept to two real turns given the account's own weekly
-limit) succeeded the same way — and is itself a new finding: Codex's own model DOES comply with
-the delimited-block request through this explicit, skill-invoked path, in contrast with "Real-
-model compliance" below, which is about the automatic, `Stop`-hook-delivered request only; the
-two delivery paths are not the same claim. Both stores recorded exactly one checkpoint row each,
-`missing_fields_json: []`. OpenCode's own `/ai-new`/`/ai-resume` install with the same feature;
-its own command and import path were proven only against a fixture provider (native-probes,
-2026-12-09), never with a real model, and are UNVERIFIED on that basis.
+limit) succeeded the same way: Codex's own model DOES comply with the delimited-block request
+through this explicit, skill-invoked path, in contrast with "Real-model compliance" below,
+which is about the automatic, `Stop`-hook-delivered request only; the two delivery paths are not
+the same claim. Both stores recorded exactly one checkpoint row each, `missing_fields_json: []`.
+OpenCode's own `/ai-new`/`/ai-resume` commands install the same way; confirmed only against a
+fixture provider (native-probes, 2026-12-09), never with a real model, and are UNVERIFIED on
+that basis — distinct from the OpenCode memory plugin's own import, which IS verified with a
+real model in isolated homes (`docs/active-context.md`).
 
 **Real-model compliance.** Claude Code complies, repeatedly: a real `claude-opus-5-5` session,
 run with no threshold override, under this module's own default resolution at the time (window

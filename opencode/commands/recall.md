@@ -13,8 +13,9 @@ Common forms:
 - `recall TERM...` — full-text search, newest first. Add `--operator` for operator messages
   only, `--context N` for N surrounding turns, `--json` for machine output.
 - `recall session [ID]` — one session's operator messages in order, no query needed.
-- `recall resume [NAME]` — the project's most recent other session with a valid checkpoint, or
-  the one named; its hand-off, the operator messages after it, and its closing exchange. No
+- `recall resume [NAME]` — the project's most recent other session, checkpoint or not, or the
+  one named; its latest valid checkpoint when it has one, its operator messages (after the
+  checkpoint when it has one, all of them when it does not), and its closing exchange. No
   session id needed; `/ai-new` writes a checkpoint on request, and `/ai-resume` runs this and
   continues.
 - `recall open` — this project's still-open operator messages.

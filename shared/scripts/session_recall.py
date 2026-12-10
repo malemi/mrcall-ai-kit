@@ -396,11 +396,13 @@ def cmd_resume(args, importer, mpaths, mstore):
         name_tokens = getattr(args, "name", None) or []
         name = " ".join(name_tokens) if name_tokens else None
         target = None
+        target_name = None
         others = []
         if name:
             row = mstore.find_session_by_name(conn, name, exclude=exclude)
             if row is not None:
                 target = (row["client"], row["session_id"])
+                target_name = row["name"]
         else:
             candidates = mstore.recent_other_sessions(conn, exclude)
             if candidates:
@@ -413,6 +415,7 @@ def cmd_resume(args, importer, mpaths, mstore):
                 pool = preferred if preferred else candidates
                 chosen = pool[0]
                 target = (chosen["client"], chosen["session_id"])
+                target_name = chosen["name"]
                 others = [row for row in candidates
                          if (row["client"], row["session_id"]) != target][:4]
         if target is None:
@@ -449,14 +452,14 @@ def cmd_resume(args, importer, mpaths, mstore):
             })
         if args.json:
             print(json.dumps({
-                "found": True, "client": client, "session_id": session_id, "name": name,
+                "found": True, "client": client, "session_id": session_id, "name": target_name,
                 "checkpoint": {"at": at, "text": text} if text else None,
                 "messages_after": [dict(row) for row in after_rows],
                 "closing": {"operator": dict(closing) if closing else None, "answer": closing_answer},
                 "others": other_summaries, "import_incomplete": import_incomplete,
             }))
             return
-        label = f"{client}/{session_id}" + (f" ({name})" if name else "")
+        label = f"{client}/{session_id}" + (f" ({target_name})" if target_name else "")
         print(f"Most recent other session: {label}\n")
         if text:
             print(f"Latest checkpoint ({_readable_time(at)}):\n{text}\n")

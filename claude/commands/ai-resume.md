@@ -17,11 +17,11 @@ you are running in automatically — you never need to name or look up any sessi
 If it reports no other session, say so in one line and wait for the operator's next request;
 invent nothing.
 
-Otherwise it names the session it found (client and, when it has one, its name) and prints
-either its latest hand-off (Goal, Constraints, Decided, Rejected, State, Next, Ask) or, when that
-session never ran `/ai-new`, its own operator messages and closing exchange instead — plus up to
-four further recent sessions, one line each, that `recall resume NAME` can also reach. Read all
-of it. In your own FIRST line, say plainly which session you are continuing (its name, or
+Otherwise it names the session it found (client and, when it has one, its name), prints its
+latest valid checkpoint (Goal, Constraints, Decided, Rejected, State, Next, Ask) when it has
+one, then its operator messages — those after the checkpoint when it has one, every one of them
+when it has no valid checkpoint — and its closing exchange, plus up to four further recent
+sessions, one line each, that `recall resume NAME` can also reach. Read all of it. In your own FIRST line, say plainly which session you are continuing (its name, or
 client/session id when it has none). Then continue the work from the hand-off's own `Next`
 field when one exists, honoring every `Constraints` line as still in force; with no hand-off,
 continue from what the operator's own last messages there asked for. Apply the operator's

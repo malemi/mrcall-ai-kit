@@ -439,6 +439,23 @@ class CmdResumeCLITests(unittest.TestCase):
         self.assertIn('fxr-named3', out.stdout)
         self.assertIn('FXRESUME-MULTI-NEXT', out.stdout)
 
+    def test_bare_resume_shows_the_sessions_own_name_with_no_name_argument(self):
+        # Milestone review (closure, 2026-12-10): the label and the JSON `name` field used to
+        # carry the NAME ARGUMENT only, so a bare `recall resume` with no argument never showed
+        # the chosen session's own operator-given name even when it had one.
+        self._session_with_checkpoint('fxr-bare-named', '2026-01-01', _block(next_='FXRESUME-BARE-NEXT'))
+        with open(self.session_path('fxr-bare-named'), 'a') as handle:
+            handle.write(json.dumps({'type': 'custom-title', 'customTitle': 'FIXTURE-BARE-TITLE',
+                                     'sessionId': 'fxr-bare-named'}) + '\n')
+        out = self.run_cli('resume', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-bare-named', out.stdout)
+        self.assertIn('FIXTURE-BARE-TITLE', out.stdout)
+        out_json = self.run_cli('--json', 'resume', env=self.env)
+        self.assertEqual(out_json.returncode, 0, out_json.stderr)
+        payload = json.loads(out_json.stdout)
+        self.assertEqual(payload['name'], 'FIXTURE-BARE-TITLE')
+
     def test_resume_by_an_unknown_name_says_so(self):
         self._session_with_checkpoint('fxr-named2', '2026-01-01', _block())
         out = self.run_cli('resume', 'NO-SUCH-NAME', env=self.env)

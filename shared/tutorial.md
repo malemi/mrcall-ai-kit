@@ -242,9 +242,10 @@ tells you in one line to clear or start a new session and resume there.
 running), its own hand-off when it has one, the operator messages after it,
 and its closing exchange, and continues from its `Next` field. Neither
 command needs a session id typed by hand. `/ai-new` and `/ai-resume` also
-install as OpenCode commands with the same feature, but OpenCode is
-UNVERIFIED with a real model — its own command and import path were only
-ever proven against a fixture provider. A block whose fields are empty,
+install as OpenCode commands with the same feature, but these two commands
+are UNVERIFIED with a real model there — only ever proven against a
+fixture provider (the OpenCode memory plugin's own import is separately
+verified with a real model). A block whose fields are empty,
 placeholders, or the request's own field descriptions quoted back is never
 counted as a checkpoint, by `recall
 resume` or anywhere else a checkpoint is read.

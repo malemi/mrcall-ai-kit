@@ -25,8 +25,10 @@ close lines:
 ```
 
 Fill every field with real content from this session, never the placeholder shown above and
-never a bare "...", "n/a" or similar — a field left that way, or the block quoted back unfilled,
-is not a hand-off and the record will not count it as a checkpoint:
+never a bare "..." or similar filler — a field left that way, or the block quoted back unfilled,
+is not a hand-off and the record will not count it as a checkpoint. "None" and "n/a" ARE real
+content when they are genuinely true for that field ("nothing was rejected", "nothing needs the
+operator"), never fillers:
 
 - **Goal**: the operator's own request, in his own words, not paraphrased into task-speak.
 - **Constraints**: every instruction that narrows the solution space, stated first because these

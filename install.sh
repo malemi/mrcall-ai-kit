@@ -1077,6 +1077,12 @@ fi
 $DO_SUPERVISION && echo "  Supervision installed but dormant (Codex and Claude Code): invoke the supervisor skill to set up dependencies and activate exact session bindings. Task and memory history survive uninstall."
 $DO_SUPERVISION && echo "  Protected goals: goal assets and Codex transport use copy mode; existing-file policy still applies. Separate root goal_setup.py provisioning is required; no goal service was activated."
 $DO_WARNINGS && echo "  Verification warnings installed: dormant unless explicitly registered; bind a known runtime session/task for advisories."
-$DO_MEMORY && echo "  Memory installed but dormant: run \"python3 $KIT_GLOBAL/recall on\" to register the hooks/plugin for the clients you selected. Nothing was registered or activated on this machine."
+if $DO_MEMORY; then
+  if [[ -n "${ACTIVE_MEMORY_CLIENTS:-}" ]]; then
+    echo "  Memory active for: $ACTIVE_MEMORY_CLIENTS (hook command/timeout refreshed this run); run \"python3 $KIT_GLOBAL/recall on\" to add any other selected client."
+  else
+    echo "  Memory installed but dormant: run \"python3 $KIT_GLOBAL/recall on\" to register the hooks/plugin for the clients you selected. Nothing was registered or activated on this machine."
+  fi
+fi
 $DO_SHORTCUTS && echo "  Shortcuts installed: /nr and /av on Claude Code/OpenCode; on Codex, ask for the nr or av skill by name."
 $DRY_RUN || echo "  Install log: $MANIFEST  (run ./uninstall.sh to undo exactly these)."

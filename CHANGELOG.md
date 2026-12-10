@@ -16,11 +16,11 @@ Release, after an optional first line naming the commit.
   Claude Code, preferring one it can tell has stopped over one still running, by matching a
   live pid's own start time against the one its per-process file recorded, so a pid the kernel
   has since reused for an unrelated process is never mistaken for that session — or, given a
-  name (one or more words), the session the operator renamed to that; prints its hand-off when
-  it has one, otherwise its own operator messages and closing exchange; lists up to four
-  further recent sessions each named by client, name, last activity and `Next` (cut to a few
-  hundred bytes with a visible mark when longer); and tells the model, in its own first line,
-  which session it continued. Neither needs a session id.
+  name (one or more words), the session the operator renamed to that; prints its own name
+  whenever it has one, its hand-off when it has a valid one, plus its operator messages and
+  closing exchange either way; lists up to four further recent sessions each named by client,
+  name, last activity and `Next` (cut to 200 bytes with a visible mark when longer); and tells
+  the model, in its own first line, which session it continued. Neither needs a session id.
   Confirmed with a real model on Claude Code and Codex, a disposable project, isolated homes;
   Codex's model complies with the delimited-block request through this explicit, skill-invoked
   path, unlike its documented non-compliance with the automatic `Stop`-hook one. OpenCode's own
