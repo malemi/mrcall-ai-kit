@@ -236,12 +236,16 @@ The operator's own manual fix, `recall on` run again for the named client, re-de
 replaces the whole registration, event set included, under whatever environment that run itself
 sees. `install.sh`, on every install or update, instead calls a narrower upgrade
 (`register.refresh_registered_commands`) for every client it finds already registered, in the
-execute phase, after the operator has confirmed and the new files are on disk: it rewrites only
-the `command`/`timeout` of an event that client already has, by scanning the registration file's
-own keys directly, never the set `recall on` would derive from the installer's own environment —
-an unrelated install run, with no mid-turn opt-in set, must not silently remove an operator's own
-already-registered, opted-in `PostToolUse` hook, which re-running `recall on` under that same
-environment would. Either way leaves a foreign hook on the same event untouched. On Codex
+execute phase, after the operator has confirmed: it rewrites only the `command`/`timeout` of an
+event that client already has, by scanning the registration file's own keys directly, never the
+set `recall on` would derive from the installer's own environment — an unrelated install run,
+with no mid-turn opt-in set, must not silently remove an operator's own already-registered,
+opted-in `PostToolUse` hook, which re-running `recall on` under that same environment would. The
+upgrade always runs the checkout's own `register.py`, never whatever copy is or is not installed
+at the time, so `--on-exist skip` (the interactive default, which leaves an older installed copy
+exactly as it was) refreshes the hook just the same as `overwrite` or `backup`; a failure is one
+warning line naming the manual `recall on` fallback, never an abort of the rest of the install.
+Either way leaves a foreign hook on the same event untouched. On Codex
 specifically, either path changes the hashed hook definition the operator trusted before
 (`command`, `timeout` and the rest; see the hook-trust paragraph above), so it must be trusted
 again there too — the same one-time step as a fresh registration. A command a person runs (`recall import`, a search, `recall status`) creates the project's store
