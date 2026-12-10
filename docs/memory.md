@@ -421,7 +421,8 @@ one shared function (`checkpoint.latest_valid_checkpoint`/`is_valid_checkpoint`)
 re-arming baseline below, the after-compaction text, `recall resume`, and `recall status`'s own
 count of valid checkpoints and `--audit`. Read read-only against copies of the real stores this
 machine holds (deleted after counting): 42 checkpoint rows, 39 valid, 3 rejected — all three are
-81-byte rows from one session with a genuinely empty `Ask`; the rule rejects 0 real hand-offs.
+81-byte rows from one session, every one of the seven fields genuinely empty; the rule rejects 0
+real hand-offs.
 
 **Threshold.** Half of "the context size at which the client compacts automatically: the model's
 window, or the client's own automatic-compaction point when that is lower" (brief). Resolved per

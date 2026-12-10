@@ -45,7 +45,9 @@ explicit `env` at all (bare `os.environ`), or a `subprocess` call whose own `env
 Both `MRCALL_KIT_MEMORY_HOME` and `XDG_STATE_HOME` are repointed here, at the same point and for
 the same reason as `MRCALL_KIT_HOME` above, so neither path `store_root` tries reaches the real
 directory by accident; a test building its own, separate store location is unaffected, exactly
-as for the kit home.
+as for the kit home. The guard that follows from this checks the PRIVATE directory these two
+variables now point at, never the real one -- see milestone review 3's own note on the fixture
+below for why watching the real directory itself was the wrong check.
 """
 import os
 import shutil
@@ -67,13 +69,12 @@ os.environ["MRCALL_KIT_MEMORY_HOME"] = str(_FAKE_KIT_HOME_ROOT / "memory")
 os.environ["XDG_STATE_HOME"] = str(_FAKE_KIT_HOME_ROOT / "xdg-state")
 
 import memory.register as register  # noqa: E402
+import memory.paths as memory_paths  # noqa: E402
 
-# The REAL default memory store location `memory.paths.store_root` would resolve to with
-# NEITHER `MRCALL_KIT_MEMORY_HOME` nor `XDG_STATE_HOME` set -- computed here, once, from the
-# real `HOME` (never overridden by this file), so the guard below checks the one directory the
-# override above exists to keep every test process away from, not the private directory the
-# override itself just created.
-_REAL_DEFAULT_STORE_ROOT = Path.home() / ".local/state/mrcall-ai-kit/memory"
+# The private default memory store location `MRCALL_KIT_MEMORY_HOME` now points at -- the same
+# directory `memory.paths.store_root()` resolves to for any call in this process that passes no
+# explicit `env` of its own (bare `os.environ`).
+_DEFAULT_STORE_ROOT = _FAKE_KIT_HOME_ROOT / "memory"
 
 
 def _snapshot(path: Path):
@@ -99,28 +100,47 @@ def default_kit_home_stays_as_this_session_left_it():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def real_memory_store_directory_stays_untouched():
-    """The REAL default memory store directory (`~/.local/state/mrcall-ai-kit/memory`, never the
-    private one `MRCALL_KIT_MEMORY_HOME`/`XDG_STATE_HOME` now point at by default) must be byte-
-    for-byte the same before and after this whole run. A real client's own hook can legitimately
-    write there between the two snapshots (the same reason `default_kit_home_stays_as_this_
-    session_left_it` above snapshots a PRIVATE directory rather than comparing one other
-    processes touch); unlike that one, this directory holds per-project SQLite stores a real
-    session writes to continuously, over several minutes, on a release run -- so this snapshot
-    is taken relative to the SAME project's own catalog row count where one already exists,
-    never asserting the directory is unchanged byte-for-byte, only that THIS run added no new
-    project store file. A new `*.sqlite` file appearing here that this run's own `before` listing
-    did not already have means some call in this run reached the real directory with no
-    isolated `env` at all; see this file's own module docstring."""
-    real_root = _REAL_DEFAULT_STORE_ROOT / "projects"
-    before = sorted(p.name for p in real_root.glob("*.sqlite")) if real_root.exists() else []
+def memory_store_root_resolves_to_the_private_default():
+    """`memory.paths.store_root()` -- called bare, the same way a call with no explicit `env`
+    reaches it -- must resolve to the private, process-only directory this file redirected
+    `MRCALL_KIT_MEMORY_HOME`/`XDG_STATE_HOME` to, for the whole run: checked once at the start and
+    again at the end, so a test that mutates `os.environ` and restores it incorrectly is caught
+    even though no individual assertion inside that test would have failed."""
+    assert memory_paths.store_root() == _DEFAULT_STORE_ROOT, (
+        f"store_root() resolved to {memory_paths.store_root()!r} at session start, not the "
+        f"private default {_DEFAULT_STORE_ROOT!r} this file set up; isolation is broken before "
+        f"a single test ran."
+    )
     yield
-    after = sorted(p.name for p in real_root.glob("*.sqlite")) if real_root.exists() else []
-    added = sorted(set(after) - set(before))
-    assert not added, (
-        f"a test in this run created {added!r} in the REAL memory store directory {real_root} "
-        f"without isolating its own MRCALL_KIT_MEMORY_HOME/XDG_STATE_HOME: before={before!r} "
-        f"after={after!r}. Isolate the test that caused this; never delete this guard."
+    assert memory_paths.store_root() == _DEFAULT_STORE_ROOT, (
+        f"store_root() now resolves to {memory_paths.store_root()!r}, not the private default "
+        f"{_DEFAULT_STORE_ROOT!r} -- a test in this run changed MRCALL_KIT_MEMORY_HOME/"
+        f"XDG_STATE_HOME in os.environ and did not restore it."
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def default_memory_store_directory_stays_as_this_session_left_it():
+    """Milestone review 3 of the ai-new/recall-resume repair (2026-12-10): the previous version
+    of this guard watched the REAL memory store directory
+    (`~/.local/state/mrcall-ai-kit/memory/projects/`) for any new `*.sqlite` file. A real Codex
+    session wrote one there, correctly, during a reviewer's own run of this suite -- the same
+    class of defect `default_kit_home_stays_as_this_session_left_it` above was already fixed for:
+    comparing a directory other, real processes legitimately write to all day is itself the
+    defect, not any test. Fixed the same way: this checks the PRIVATE directory
+    `MRCALL_KIT_MEMORY_HOME`/`XDG_STATE_HOME` now point at by default, immune to any real,
+    concurrent session on this machine, byte-for-byte unchanged across the whole run. Every test
+    file that touches the memory store already passes its own explicit, separate `env`, so
+    nothing legitimate writes here at all; any difference means a test reached the store with no
+    isolated `env` of its own."""
+    before = _snapshot(_DEFAULT_STORE_ROOT)
+    yield
+    after = _snapshot(_DEFAULT_STORE_ROOT)
+    assert after == before, (
+        f"a test in this run wrote to the default (private, process-only) memory store "
+        f"directory {_DEFAULT_STORE_ROOT} without isolating its own MRCALL_KIT_MEMORY_HOME/"
+        f"XDG_STATE_HOME: before={before!r} after={after!r}. Isolate the test that caused this; "
+        f"never delete this guard."
     )
 
 

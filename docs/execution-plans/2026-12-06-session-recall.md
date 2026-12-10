@@ -2414,9 +2414,9 @@ this branch, in the same four commits' own follow-up work:
    own missing-field check) now join the dash, field name and value with `[ \t]*`, never `\s*`,
    which also matches a newline and could cross an EMPTY field's own line break into the field
    that follows it. Re-run read-only against copies of the real stores (deleted after counting):
-   42 checkpoint rows, 38 valid, 4 rejected — three genuinely empty-`Ask` 81-byte rows from one
-   session, and a fourth, real 4,012-byte hand-off this very repair newly broke (round 2's own
-   finding 1, below); the corrected claim is in that finding's own entry.
+   42 checkpoint rows, 38 valid, 4 rejected — three 81-byte rows from one session with every
+   field genuinely empty, and a fourth, real 4,012-byte hand-off this very repair newly broke
+   (round 2's own finding 1, below); the corrected claim is in that finding's own entry.
 6. **OpenCode was documented as supported without a real-model round trip.** `shared/tutorial.md`,
    `CHANGELOG.md` and the `install.sh` help text now name OpenCode's own `/ai-new`/`/ai-resume` as
    installed but UNVERIFIED with a real model (fixture-only); the false "OpenCode exposes neither
@@ -2468,8 +2468,8 @@ file itself records:
    whitespace at all (the next field, or the end of the block); an empty field followed directly
    by the next field, with no indented continuation, still reads as empty. Re-run read-only
    against copies of the real stores (deleted after counting): 42 checkpoint rows, 39 valid, 3
-   rejected — all three the known empty-`Ask` rows from one session; the rule rejects 0 real
-   hand-offs, now genuinely.
+   rejected — all three the known 81-byte rows from one session with every field genuinely
+   empty; the rule rejects 0 real hand-offs, now genuinely.
 2. **The stopped/running preference ignored `procStart`, so a reused pid hid the killed
    session.** `claude_reader.session_running` now also compares the live `/proc/<pid>/stat`
    start time against the `procStart` the per-process file recorded, counting a pid as this
@@ -2496,6 +2496,26 @@ reporting the same totals as round 1's own run, with no failure; a real listing 
 Not run: a further native round trip (no code path in this round's own repair needs a real model
 to prove; the round-1 round trips already exercise the selection and named-resume paths this
 round's fixes sit underneath).
+
+### M4, first deliverable, milestone review 3: the new guard false-positived on a real session
+
+A third review (`commands-review-3.md`) APPROVED the slice itself, but flagged that the new real-
+directory guard above would fail every release run: a real Codex session wrote a legitimate store
+file into `~/.local/state/mrcall-ai-kit/memory/projects/` during the reviewer's own run, and the
+guard read that as a test leak. Watching a directory real, concurrent sessions write to all day
+was itself the defect — the same class `default_kit_home_stays_as_this_session_left_it` had
+already been fixed for — so the fix is the same: stop watching the real directory at all.
+`conftest.py` now checks the PRIVATE directory `MRCALL_KIT_MEMORY_HOME`/`XDG_STATE_HOME` already
+redirect to by default (immune to any real session on the machine), byte-for-byte unchanged
+across the run, plus a session-start-and-end check that bare `memory.paths.store_root()` still
+resolves there at all. Proven: the three memory test files pass with a 4 KB dummy file created in
+the REAL store directory from outside and removed mid-run (no false failure), and a deliberately
+leaking throwaway test (writing to the store with no isolated `env` of its own, never committed)
+is still caught, failing with a clear message naming the file it left behind.
+
+Also corrected: the validity recount's own wording named `Ask` as the one empty field in each
+81-byte rejected row; all seven fields are empty in each (confirmed by re-reading one such row's
+own `invalid_fields` read-only), corrected everywhere this count is written.
 
 ## Completed: the recall experiment
 
