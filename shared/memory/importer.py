@@ -789,18 +789,23 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
             stats[client] = totals
         # A no-op unless `store.open_project_db` above just rebuilt this project's own database
         # from an earlier layout version; then it restores the `state`/`reconciled_to` that
-        # function preserved before re-deriving every record (task item 4).
+        # function preserved before re-deriving every record (task item 4). MUST run before
+        # `apply_preserved_store_only_records` below: that function's own `messages` branch
+        # (milestone review 4, finding 1) trusts this call's identity/reference lookups to decide
+        # whether a message was already handled.
         store.apply_preserved_reconciliation(project_db)
-        # Review finding 3: restores any turn/compaction/checkpoint the fresh pass above could
-        # not re-derive (most often because the session's own file is gone), and every after-
-        # compaction delivery and checkpoint request regardless (the importer never writes
+        # Review finding 3: restores any turn/compaction/checkpoint/message the fresh pass above
+        # could not re-derive (most often because the session's own file is gone), and every
+        # after-compaction delivery and checkpoint request regardless (the importer never writes
         # either) -- except review round 2 finding 4, narrowed by review round 3 finding 1:
         # never for a session THIS SAME fresh pass just confirmed, live, belongs nowhere here
         # at all any more (own_belongs=0 AND status='unrelated', not a touch-only session's
         # permanent own_belongs=0 with status='complete') -- `catalog` and `wall_start` are
         # passed through so that check can read `files.own_belongs`/`status`/`last_scanned_at`
-        # for this project, scoped to this run. Also a no-op unless `open_project_db` just
-        # rebuilt.
+        # for this project, scoped to this run. Milestone review 4, finding 1: `messages` now
+        # joins this restore too, any origin, not only an operator message -- the gap the review
+        # found for a touch-only session's own message once its file is gone. Also a no-op unless
+        # `open_project_db` just rebuilt.
         store.apply_preserved_store_only_records(project_db, catalog, root, wall_start)
         project_db.commit()
     finally:

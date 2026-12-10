@@ -243,10 +243,25 @@ def _read_reconciliation_states(conn):
 # rebuild empties them, session file present or not. All four tables are snapshotted here and
 # restored by `apply_preserved_store_only_records` after the fresh pass -- the exact same
 # preserve/restore shape `_read_reconciliation_states`/`apply_preserved_reconciliation` already
-# use for `messages`, kept as a separate pair because these four tables have no reconciliation
-# state of their own to merge: either a fresh row already exists for its own identity (trusted
-# fully, the row is left alone) or it does not (the preserved row is reinserted verbatim).
-_STORE_ONLY_TABLES = ('turns', 'compactions', 'checkpoints', 'after_compaction_deliveries', 'checkpoint_requests')
+# use for `messages`, kept as a separate pair originally because those four tables have no
+# reconciliation state of their own to merge: either a fresh row already exists for its own
+# identity (trusted fully, the row is left alone) or it does not (the preserved row is
+# reinserted verbatim).
+#
+# Milestone review 4, finding 1 (review's own `rev/f12.py`): `_read_reconciliation_states`/
+# `apply_preserved_reconciliation` only ever UPDATE a `messages` row the fresh pass (or the
+# history-only path) already reproduced, by identity or by a still-resolving reference -- never
+# INSERT one for a message neither reproduces at all, which is exactly what happens for a
+# touch-only session's own message once its file is gone (its history-only entries resolve to
+# the OTHER project, never this one). That dropped the message row, its `search` row, its
+# reference and any reconciliation -- the same A3 data loss `turns`/`compactions`/`checkpoints`
+# were fixed against, just one table later. `messages` now joins this tuple too: a row neither
+# the fresh pass nor `apply_preserved_reconciliation` (which always runs first; see
+# `importer.import_project`) reproduced, under its own identity OR its own reference, is
+# reinserted verbatim here, together with its own `search` row, for ANY origin -- not only an
+# operator message -- removing the exception this used to need.
+_STORE_ONLY_TABLES = ('turns', 'compactions', 'checkpoints', 'after_compaction_deliveries', 'checkpoint_requests',
+                      'messages')
 
 
 def _read_store_only_records(conn):
@@ -295,14 +310,17 @@ def _session_moved_away(catalog_conn, client, session_id, project_root, since):
 
 def apply_preserved_store_only_records(conn, catalog_conn, project_root, since):
     """Reinserts, from the side table `_read_store_only_records` populated before the rebuild's
-    own `DROP TABLE`, any row of `turns`/`compactions`/`checkpoints` whose own identity the fresh
-    pass did not reproduce, and every row of `after_compaction_deliveries`/`checkpoint_requests`
-    unconditionally (the importer never writes either, rebuild or not, so nothing fresh to
-    defer to) -- UNLESS `_session_moved_away` says THIS rebuild's own fresh pass actually read
-    this exact session's file and found it belongs to a different, still-existing project now,
-    in which case nothing of its is restored into this one at all. `since` is threaded straight
-    through to `_session_moved_away`. A no-op unless this project's database was just rebuilt.
-    Returns the number of rows actually reinserted."""
+    own `DROP TABLE`, any row of `turns`/`compactions`/`checkpoints`/`messages` whose own identity
+    (or, for `messages`, its own stable reference) the fresh pass did not reproduce, and every row
+    of `after_compaction_deliveries`/`checkpoint_requests` unconditionally (the importer never
+    writes either, rebuild or not, so nothing fresh to defer to) -- UNLESS `_session_moved_away`
+    says THIS rebuild's own fresh pass actually read this exact session's file and found it
+    belongs to a different, still-existing project now, in which case nothing of its is restored
+    into this one at all. Must run AFTER `apply_preserved_reconciliation` (see
+    `importer.import_project`), whose own identity/reference lookups this function's own
+    `messages` branch relies on to decide whether a row was already handled. `since` is threaded
+    straight through to `_session_moved_away`. A no-op unless this project's database was just
+    rebuilt. Returns the number of rows actually reinserted."""
     if not _table_exists(conn, '_layout_migration_preserved_extra'):
         return 0
     restored = 0
@@ -371,6 +389,40 @@ def apply_preserved_store_only_records(conn, catalog_conn, project_root, since):
                 'window_size, source, answered_at) VALUES(?,?,?,?,?,?,?,?)',
                 (row['client'], row['session_id'], row['at'], row['context_tokens'], row['threshold'],
                  row['window_size'], row['source'], row['answered_at']))
+            restored += 1
+        elif table_name == 'messages':
+            # Milestone review 4, finding 1: a row by IDENTITY means the fresh pass reproduced
+            # this exact message itself (and `apply_preserved_reconciliation`, which always runs
+            # first, already patched its reconciliation state back in) -- never reinsert over
+            # it. A row by REFERENCE alone (identity gone, reference still unique in the table)
+            # means the history-only path recreated it under a different `msg_id` (e8), which
+            # `apply_preserved_reconciliation` already found and fixed up too -- reinserting here
+            # would duplicate it and, worse, collide with `messages`'s own UNIQUE reference
+            # index. Only when NEITHER lookup finds a row at all -- nothing reproduced this
+            # message under any identity or reference -- is the preserved row genuinely missing,
+            # exactly the gap `rev/f12.py` found for a touch-only session's own message once its
+            # file is gone (its history-only entries resolve to the OTHER project, never this
+            # one, so nothing ever re-derives it here at all).
+            exists = conn.execute(
+                'SELECT 1 FROM messages WHERE client=? AND session_id=? AND msg_id=?',
+                (row['client'], row['session_id'], row['msg_id'])).fetchone()
+            if not exists and row['reference'] is not None:
+                exists = conn.execute('SELECT 1 FROM messages WHERE reference=?', (row['reference'],)).fetchone()
+            if exists:
+                continue
+            conn.execute(
+                'INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule, '
+                'reference, state, reconciled_to, incomplete) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                (row['client'], row['session_id'], row['msg_id'], row['turn_id'], row['at'], row['text'],
+                 row['origin'], row['origin_rule'], row['reference'], row['state'], row['reconciled_to'],
+                 row['incomplete']))
+            locator = f"{row['client']}:{row['session_id']}:msg:{row['msg_id']}"
+            if not conn.execute('SELECT 1 FROM search WHERE locator=?', (locator,)).fetchone():
+                conn.execute(
+                    'INSERT INTO search(text, locator, client, session_id, at, origin, is_operator, reference) '
+                    'VALUES(?,?,?,?,?,?,?,?)',
+                    (row['text'], locator, row['client'], row['session_id'], row['at'], row['origin'],
+                     1 if row['origin'] == 'operator' else 0, row['reference']))
             restored += 1
     conn.execute('DROP TABLE _layout_migration_preserved_extra')
     return restored

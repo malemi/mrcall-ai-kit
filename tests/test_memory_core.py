@@ -4024,6 +4024,78 @@ class TouchOnlySessionSurvivesRebuildAfterItsFileIsGoneTests(unittest.TestCase):
                          "a touch-only session's own turn answer must survive a rebuild once its file is gone")
 
 
+class TouchOnlySessionsReconciledMessageSurvivesRebuildAfterItsFileIsGoneTests(unittest.TestCase):
+    """Milestone review 4, finding 1 (review's own `rev/f12.py`): a regression the touch-only fix
+    above (milestone review 3, finding 1) still left standing. `apply_preserved_reconciliation`
+    only ever UPDATEs a `messages` row the fresh pass (or the history-only path) already
+    reproduced, by identity or by a still-resolving reference -- never INSERTs one for a message
+    neither reproduces at all, which is exactly what happens to a touch-only session's own
+    message once its file is gone (its history-only entries resolve to the OTHER project, never
+    this one). The message row, its reference, its reconciliation and its search row must survive
+    a rebuild exactly like its turn already does."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.parent = base / 'parent'
+        self.parent.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.parent)], check=True)
+        subprocess.run(['git', '-C', str(self.parent), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.child = self.parent / 'child'
+        self.child.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.child)], check=True)
+        subprocess.run(['git', '-C', str(self.child), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxreconmeta').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxreconmeta/smeta2.jsonl'
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'u1', 'sessionId': 'smeta2', 'timestamp': '2026-02-01T00:00:00Z',
+                'cwd': str(self.parent), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXRECONMETA-DECISION keep X in the child'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'a1', 'sessionId': 'smeta2', 'timestamp': '2026-02-01T00:00:05Z',
+                'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn', 'content': [
+                    {'type': 'text', 'text': 'done'},
+                    {'type': 'tool_use', 'id': 't1', 'name': 'Edit',
+                     'input': {'file_path': str(self.child / 'f.txt'), 'old_string': 'a', 'new_string': 'b'}}]}}) + '\n')
+
+    def _import(self, rebuild=False):
+        return importer.import_project(self.child, env=self.env, clients=['claude'], rebuild=rebuild)
+
+    def test_a_touch_only_sessions_reconciled_message_survives_a_rebuild_after_its_file_is_gone(self):
+        self._import()
+        conn = store.open_project_db(self.child, self.env)
+        reference = conn.execute("SELECT reference FROM messages WHERE msg_id='u1'").fetchone()[0]
+        self.assertIsNotNone(reference, 'the operator message must have a stable reference before reconciliation')
+        conn.execute("UPDATE messages SET state='reconciled', reconciled_to='docs/x.md' WHERE reference=?",
+                    (reference,))
+        conn.commit()
+        conn.close()
+
+        self.session_path.unlink()  # the client deletes the session file (Claude: 30-day retention)
+        self._import(rebuild=True)
+        conn = store.open_project_db(self.child, self.env)
+        row = conn.execute(
+            "SELECT text, state, reconciled_to FROM messages WHERE reference=?", (reference,)).fetchone()
+        conn.close()
+        self.assertIsNotNone(row, "the message row itself must survive the rebuild, not only its turn")
+        self.assertIn('FXRECONMETA-DECISION', row['text'])
+        self.assertEqual((row['state'], row['reconciled_to']), ('reconciled', 'docs/x.md'))
+        hits = self._search('FXRECONMETA')
+        self.assertGreater(hits, 0, 'the restored message must still be searchable')
+
+    def _search(self, term):
+        conn = store.open_project_db(self.child, self.env)
+        try:
+            return len(conn.execute('SELECT 1 FROM search WHERE search MATCH ?', (term,)).fetchall())
+        finally:
+            conn.close()
+
+
 class StableReferenceAcrossRebuildTests(unittest.TestCase):
     """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
     message's reference "survives ... a `--rebuild` of the store") must hold even when the
