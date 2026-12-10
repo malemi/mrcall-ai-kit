@@ -226,12 +226,13 @@ startup_health`), independent of whether this repository has a store of its own:
   detail, a client's own retention deleting a file between its discovery and its read) count
   unconditionally; a file with unparsable lines counts once, never once per bad line, when it
   produced no message at all, or when at least two of its own bad lines sit on ADJACENT lines of
-  the file (each reader now carries the line's true, absolute position across however many
-  separate reads reached it, never a number relative to one read) — a reader failing twice right
-  after itself is not the same as the rare, isolated bad line real evidence ties to a one-off
-  write race or a long-closed file. This replaced an earlier rule comparing the bad-line count to
-  the message count for the whole file, which a format change late in a long session could still
-  outnumber however severe the loss. OpenCode's own reader emits no finding at all except one: a
+  the file — a reader failing twice right after itself is not the same as the rare, isolated bad
+  line real evidence ties to a one-off write race or a long-closed file, and unlike comparing
+  the bad-line count to the whole file's own message count, adjacency does not let the messages
+  from before a format change outnumber whatever came after it, however severe the loss. Each
+  reader carries the line's own true, absolute position across however many separate reads
+  reached it, never a number relative to just one read, so the count behind this rule does not
+  depend on how a file was imported. OpenCode's own reader emits no finding at all except one: a
   user record whose own `text` field is ABSENT, or present but not a string (a schema change
   moving or renaming the field), is stored as an empty message, and this OpenCode finding is
   counted unconditionally too; a `text` field that is present and simply blank stays silent, a

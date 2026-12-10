@@ -1966,6 +1966,47 @@ failed, confirmed against a before/after file-list/size/mtime snapshot of the re
 taken outside the test run, that is byte-for-byte identical, and the activation record the
 review found and removed does not exist again.
 
+### Startup health advisory, milestone review 4: the canary itself was unsound on a live machine
+
+The branch merged after round 3, but a real `Stop`/`SessionEnd` hook on the maintainer's own
+machine legitimately seeded `memory-activated-clients.json` and its own `.lock` seconds into the
+very next suite run, correctly recording all three clients `true`. The guard round 3 added
+compared the real, installed kit home's own file list before and after the whole run and failed
+on that legitimate write, because the release runs the full suite for roughly fifteen minutes
+with real client sessions active on the same machine the whole time. Repaired by `execute`:
+
+A root-level `conftest.py` (replacing `tests/conftest.py`, and the per-module guard class inside
+`tests/test_memory_core.py`) sets `MRCALL_KIT_HOME` in `os.environ` to a fresh, process-private
+temporary directory before any test module is imported — confirmed to load ahead of every file
+both directories the release script passes to `pytest` collect, `tests` and `shared/scripts/
+tests` alike, the second of which round 3's own guard never reached at all. Every later,
+unisolated `os.environ` read in the whole process — direct, through `dict(os.environ, ...)`, or
+inherited by a subprocess with no explicit `env=` — resolves inside this private directory
+instead of the real one, so a test that forgets to isolate its own kit home can no longer reach
+the real one even by accident; a test that already sets its own separate temporary kit home (the
+established pattern throughout this suite) is unaffected. `HOME` itself is left untouched,
+since several tests commit to a real git repository relying on the real `~/.gitconfig` for
+author identity, and both `register.kit_dir()` and `paths.kit_home()` already check
+`MRCALL_KIT_HOME` before ever falling back to `HOME`. The guard itself now compares this private
+default directory, immune to any real, concurrent session on the same machine, before and after
+the whole run.
+
+Proved both ways: a deliberately leaking test (writing through the per-client activation record
+with no isolation of its own) placed in `tests/` and, separately, in `shared/scripts/tests/`,
+each caught by the guard at session teardown; removed after. The full suite, `pytest tests
+shared/scripts/tests -q`, run once while a separate, independent process outside pytest
+continuously appended to a scratch file of its own naming inside the real, installed kit home
+for the whole duration, removed afterward — the real kit home itself, beyond that one scratch
+file, was never touched by the fix's own files: 968 passed, 28 skipped, 0 failed, in 851.92s
+(14m12s), the exact shape of concurrency that broke the round-3 guard. The real activation
+record a concurrent client session wrote during that same run, found afterward, reads
+`{"claude": true, "codex": true, "opencode": true}` — untouched by this suite, exactly as the
+operator's real registration has it.
+
+Also corrected the history-shaped wording the review named in `docs/memory.md`'s own unparsable-
+line paragraph ("now", "This replaced an earlier rule") to state the current adjacency rule in
+the present tense, consistent with "docs describe the system as it is."
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

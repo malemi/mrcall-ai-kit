@@ -25,26 +25,6 @@ import session_scan  # noqa: E402
 
 CLI = ROOT / 'shared/scripts/session_recall.py'
 
-# Milestone review 3 (2026-12-09), finding 1: captured at IMPORT time, before any test in this
-# module has had a chance to mutate `os.environ` or run a seeding-capable path, so it reflects
-# the real kit home exactly as this process found it. `RealKitHomeNeverWrittenTests`, the LAST
-# class in this file, compares against this same snapshot again once every other test above it
-# has run (pytest's own default collection order is file-declaration order, so a class placed
-# last here runs last within this one file).
-_REAL_KIT_HOME_FOR_CANARY = register.kit_dir()
-
-
-def _snapshot_real_kit_home():
-    if not _REAL_KIT_HOME_FOR_CANARY.exists():
-        return None
-    return sorted(
-        (str(entry.relative_to(_REAL_KIT_HOME_FOR_CANARY)), entry.stat().st_size, entry.stat().st_mtime_ns)
-        for entry in _REAL_KIT_HOME_FOR_CANARY.rglob('*') if entry.is_file()
-    )
-
-
-_REAL_KIT_HOME_SNAPSHOT_BEFORE = _snapshot_real_kit_home()
-
 
 class OriginRuleTests(unittest.TestCase):
     def test_envelope_and_markers_are_kit(self):
@@ -3962,23 +3942,6 @@ class StartupHealthTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertIsNone(result['text'])
         self.assertEqual(len(result['health']), 1)
-
-
-class RealKitHomeNeverWrittenTests(unittest.TestCase):
-    """Milestone review 3 (2026-12-09), finding 1's own guard: the real kit home
-    (`register.kit_dir()`, read from this process's own real environment) must come out of this
-    WHOLE module's own test run byte-for-byte, timestamp-for-timestamp identical to how it went
-    in -- independent of which individual test might someday reintroduce the leak this review
-    found. `tests/conftest.py`'s own session-scoped fixture already enforces this across every
-    file pytest collects; this one, deliberately the LAST class in this file (pytest's default
-    collection order is file-declaration order), gives the same check a named entry in this
-    file's own output too."""
-
-    def test_nothing_under_the_real_kit_home_changed_during_this_modules_own_run(self):
-        after = _snapshot_real_kit_home()
-        self.assertEqual(
-            after, _REAL_KIT_HOME_SNAPSHOT_BEFORE,
-            f"a test in this module wrote to the real kit home {_REAL_KIT_HOME_FOR_CANARY}")
 
 
 if __name__ == '__main__':
