@@ -101,8 +101,11 @@ def extract_checkpoint(text):
     if not match_obj:
         return None, None
     body = match_obj.group(1).strip('\n')
+    # Milestone review 1, finding 5: `\s` matches a newline too, so a bare `[ \t]*` (never `\s*`)
+    # between the dash and the field name is what keeps this a same-line check -- the same class
+    # of bug `_FIELD_LINE_RE` below had at the colon.
     missing = [field for field in HANDOFF_FIELDS
-               if not re.search(r'(?m)^-\s*' + re.escape(field) + r'\s*:', body)]
+               if not re.search(r'(?m)^-[ \t]*' + re.escape(field) + r'[ \t]*:', body)]
     return body, missing
 
 
@@ -127,8 +130,15 @@ def extract_checkpoint(text):
 # placeholder fields alike, with `missing_fields_json` naming only the PRESENT/ABSENT gap it has
 # always named: no stored row is ever deleted or rewritten because of this rule.
 
+# Milestone review 1, finding 5: this used to join the dash, the field name and the value with
+# `\s*`, and `\s` matches a newline exactly like any other whitespace character -- with no
+# `re.DOTALL` needed, `:\s*(.*)$` could cross the line break after an EMPTY field's own colon and
+# capture the FOLLOWING line's text as if it were this field's value (an empty `- Rejected:`
+# immediately followed by `- State: s` read `Rejected` as `"- State: s"`, which is non-empty and
+# so passed as real content). `[ \t]*` -- horizontal whitespace only -- keeps every piece of this
+# match on the one line `(?m)^...$` already anchors it to.
 _FIELD_LINE_RE = {
-    field: re.compile(r'(?m)^-\s*' + re.escape(field) + r'\s*:\s*(.*)$')
+    field: re.compile(r'(?m)^-[ \t]*' + re.escape(field) + r'[ \t]*:[ \t]*(.*)$')
     for field in HANDOFF_FIELDS
 }
 
@@ -153,8 +163,12 @@ _FIELD_PLACEHOLDER_NORM = {field: _normalize(text) for field, text in _FIELD_PLA
 
 # A bare, generic placeholder a model might write instead of the template's own words -- "the
 # format's own field descriptions" is one named case in the plan; an empty or elliptical field is
-# the other ("empty, ... placeholders such as '...'").
-_GENERIC_PLACEHOLDER_NORM = {'', '...', '…', '.', '-', '–', '—', 'n/a', 'none', 'tbd'}
+# the other ("empty, ... placeholders such as '...'"). Milestone review 1, finding 5: `none` and
+# `n/a` are deliberately NOT here -- "nothing was rejected" and "nothing needs the operator" are
+# real, legitimate answers to `Rejected`/`Ask`, never fillers. A real checkpoint on this machine
+# used `Ask: none` and was wrongly rejected by the earlier, broader set (docs/memory.md records
+# the read-only recount against copies of the real stores).
+_GENERIC_PLACEHOLDER_NORM = {'', '...', '…', '.', '-', '–', '—', 'tbd'}
 
 
 def field_values(body):
@@ -201,16 +215,27 @@ def is_valid_checkpoint(body):
     return body is not None and not invalid_fields(body)
 
 
-def latest_valid_checkpoint(conn, client, session_id):
+def latest_valid_checkpoint(conn, client, session_id, require_tokens=False):
     """`(at, context_tokens, text)` of the most recent row of `checkpoints` for this session
     whose own `text` passes `is_valid_checkpoint` -- the one shared accessor every reader uses
     instead of re-deriving validity itself. `(None, None, None)` when none exists (including a
-    session with only placeholder/quoted-format rows)."""
+    session with only placeholder/quoted-format rows).
+
+    `require_tokens=True` (`_latest_mark`'s own re-arming baseline, the one caller that needs a
+    USABLE number, not only a displayable hand-off) additionally skips a valid row whose own
+    `context_tokens` is `NULL` and keeps looking further back for one that carries a number --
+    never stopping at the newest valid row regardless, which would otherwise make the baseline
+    silently fall back to raw occupancy (as if no checkpoint existed at all) the moment the
+    single newest valid row happens to have no recorded token count, even though an EARLIER
+    valid one does."""
     for row in conn.execute(
             'SELECT at, context_tokens, text FROM checkpoints WHERE client=? AND session_id=? '
             'ORDER BY at DESC', (client, session_id)).fetchall():
-        if is_valid_checkpoint(row['text']):
-            return row['at'], row['context_tokens'], row['text']
+        if not is_valid_checkpoint(row['text']):
+            continue
+        if require_tokens and row['context_tokens'] is None:
+            continue
+        return row['at'], row['context_tokens'], row['text']
     return None, None, None
 
 
@@ -490,7 +515,7 @@ def _latest_mark(conn, client, session_id):
         'ORDER BY at DESC LIMIT 1', (client, session_id)).fetchone()
     if row:
         candidates.append((row['at'], row['post_tokens']))
-    valid_at, valid_tokens, _valid_text = latest_valid_checkpoint(conn, client, session_id)
+    valid_at, valid_tokens, _valid_text = latest_valid_checkpoint(conn, client, session_id, require_tokens=True)
     if valid_at is not None and valid_tokens is not None:
         candidates.append((valid_at, valid_tokens))
     row = conn.execute(

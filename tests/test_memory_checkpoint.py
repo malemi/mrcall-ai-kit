@@ -85,9 +85,30 @@ class CheckpointValidityTests(unittest.TestCase):
         body, _missing = checkpoint.extract_checkpoint(_block(next_='...'))
         self.assertIn('Next', checkpoint.invalid_fields(body))
 
-    def test_generic_na_placeholder_is_invalid(self):
-        body, _missing = checkpoint.extract_checkpoint(_block(ask='n/a'))
-        self.assertIn('Ask', checkpoint.invalid_fields(body))
+    def test_none_and_na_are_real_answers_not_placeholders(self):
+        # Milestone review 1, finding 5: "nothing was rejected" and "nothing needs the operator"
+        # are real answers to Rejected/Ask, in any case and with or without a trailing period --
+        # never rejected as a filler.
+        for value in ('none', 'None', 'NONE', 'none.', 'None.', 'n/a', 'N/A', 'n/a.'):
+            body, _missing = checkpoint.extract_checkpoint(_block(ask=value))
+            self.assertEqual(checkpoint.invalid_fields(body), [], value)
+            body, _missing = checkpoint.extract_checkpoint(_block(rejected=value))
+            self.assertEqual(checkpoint.invalid_fields(body), [], value)
+
+    def test_an_empty_field_does_not_read_the_next_lines_value(self):
+        # Milestone review 1, finding 5: the old `:\s*(.*)$` could cross the newline after an
+        # EMPTY field's own colon and capture the FOLLOWING field's line as this field's value.
+        text = (
+            '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
+            '- Goal: fixture goal\n- Constraints: fixture constraint\n- Decided: fixture decision\n'
+            '- Rejected:\n- State: fixture state\n- Next: fixture next\n- Ask: fixture ask\n'
+            '===MRCALL-CHECKPOINT-END==='
+        )
+        body, missing = checkpoint.extract_checkpoint(text)
+        self.assertEqual(missing, [], 'the Rejected line is present, just empty')
+        self.assertEqual(checkpoint.field_values(body)['Rejected'], '')
+        self.assertIn('Rejected', checkpoint.invalid_fields(body))
+        self.assertFalse(checkpoint.is_valid_checkpoint(body))
 
     def test_quoted_request_template_is_entirely_invalid(self):
         # Exactly REQUEST_TEXT's own template, unfilled: every field's own line is PRESENT (so
@@ -158,6 +179,24 @@ class LatestValidCheckpointTests(unittest.TestCase):
         decision = checkpoint.decide(self.root, 'claude', 'sess-v3', 1600, env=env)
         self.assertEqual(decision['baseline'], 0)
         self.assertTrue(decision['due'])
+
+    def test_re_arming_baseline_falls_back_past_a_valid_checkpoint_with_no_recorded_tokens(self):
+        # Non-blocking note from milestone review 1: the NEWEST valid checkpoint can have a
+        # NULL context_tokens (nothing ever recorded one); the baseline must still use an
+        # EARLIER valid checkpoint's own real token count, never silently drop to raw occupancy
+        # (baseline 0) as if no checkpoint had ever been recorded for this session at all.
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        store.insert_checkpoint(self.conn, 'claude', 'sess-v4', 'turn-1', 1.0, _block(), 1200, [])
+        store.insert_checkpoint(self.conn, 'claude', 'sess-v4', 'turn-2', 2.0, _block(), None, [])
+        self.conn.commit()
+        at, tokens, _text = checkpoint.latest_valid_checkpoint(self.conn, 'claude', 'sess-v4')
+        self.assertEqual((at, tokens), (2.0, None), 'the plain accessor still returns the newest valid row')
+        at, tokens, _text = checkpoint.latest_valid_checkpoint(
+            self.conn, 'claude', 'sess-v4', require_tokens=True)
+        self.assertEqual((at, tokens), (1.0, 1200), 'require_tokens must skip the tokenless newer row')
+        decision = checkpoint.decide(self.root, 'claude', 'sess-v4', 1300, env=env)
+        self.assertEqual(decision['baseline'], 1200)
+        self.assertFalse(decision['due'])
 
 
 class ResolveThresholdTests(unittest.TestCase):
