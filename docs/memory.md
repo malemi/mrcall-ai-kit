@@ -128,11 +128,23 @@ under the project a session's own working directory resolves to, never one it me
 Codex session can span several rollout files under the one session id (a resumed thread, chained
 by the client's own `history_base`): neither a turn nor a message records which of a session's
 own files produced it, so there is no way to restore only the missing segment's own rows and
-re-derive the rest — a session with one segment's file gone keeps that segment's own rows exactly
-as they last stood, verbatim, for as long as that segment stays unreadable, while a segment
-whose file still exists keeps getting re-derived fresh every time, the existing identity and
-reference checks telling the two apart (a row the fresh pass for the still-readable segment DID
-reproduce is never duplicated by the restore). A
+re-derive the rest. While even one segment's file stays unreadable, the WHOLE session's preserved
+snapshot is offered for restoration on every rebuild, segments still readable included: a row the
+fresh pass already reproduced for a readable segment, by identity or by reference, is still
+skipped, but a stale row from that same readable segment the fresh pass does NOT reproduce under
+its current shape (a message kept under a retired id scheme, a record a reader fix now correctly
+excludes) is restored right along with the gone segment's own rows — there is no way to tell
+them apart once no row records which file either came from. This suspends the stale-row
+cleanup review 6's own fix established for every session, for as long as any one segment of this
+particular session stays unreadable. A catalog row for a path that is simply gone, never
+replaced, keeps its session in exactly this state forever — restored on every single rebuild,
+stale rows and all — until `recall forget` derives it from nothing instead; that is accepted,
+since the record is the only copy left, but it is not a transient state the session ever recovers
+from on its own. A Codex rollout the client COMPRESSES rather than deletes (renaming `X.jsonl` to
+`X.jsonl.zst`, still read normally) is the one case this does NOT apply to:
+`store.retire_compressed_predecessor` retires the old, now-unreachable `X.jsonl` catalog row the
+moment its `.zst` successor is read, so a compressed session returns to being fully re-derived
+and trusted completely, exactly like one whose file never moved at all. A
 message the fresh pass, or that same history-only path, DID reproduce this round — under its
 original identity, or found again by a stable reference that still resolves to some row — instead
 gets the narrower treatment described above (`apply_preserved_reconciliation`): only its

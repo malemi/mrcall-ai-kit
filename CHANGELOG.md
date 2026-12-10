@@ -15,7 +15,7 @@ Release, after an optional first line naming the commit.
   silent when none applies and detailed, with its exact rules and limits, in `docs/memory.md`.
   `recall status` also reports the hook log's own recent-failure count alongside its existing
   fields.
-- Fix defects six independent reviews of the `memory` feature found that could stop a session
+- Fix defects seven independent reviews of the `memory` feature found that could stop a session
   or lose data, or misattribute one project's record to another. A registered hook's own
   command now ends with `; exit 0`, so the client always sees a clean exit even when the script
   it names is missing, unreadable, or an older revision — the one failure no code inside that
@@ -63,13 +63,19 @@ Release, after an optional first line naming the commit.
   and restores the full message row and its own search entry, any origin, when the fresh pass does
   not reproduce it at all — the same guarantee a turn's own final answer, files and commands,
   every compaction and checkpoint already had. Neither a turn nor a message records which of a
-  multi-segment Codex session's own files produced it, so there is no way to restore only a
-  missing segment's own rows and re-derive the rest: a session with one segment's file gone keeps
-  that segment's own rows exactly as they last stood for as long as it stays unreadable, while a
-  segment whose file still exists keeps getting re-derived fresh every time. An after-compaction
-  delivery and a checkpoint request keep their own guarantee unconditionally either way, since
-  the import never writes either at all. None of this applies to a session this SAME rebuild's
-  own fresh pass read and
+  multi-segment Codex session's own files produced it, so while even one segment's file stays
+  unreadable the WHOLE session's snapshot keeps being restored on every rebuild, segments still
+  readable included — a stale row from a readable segment the fresh pass does not currently
+  reproduce (a retired id scheme, a now-excluded record) is restored right along with the gone
+  segment's own rows, suspending the stale-row cleanup for the whole session until every segment
+  is readable again; a path that is simply gone, never replaced, keeps its session in this state
+  forever, short of `recall forget`. A rollout Codex compresses rather than deletes (`X.jsonl`
+  renamed to `X.jsonl.zst`, still read normally) is the one case this does not apply to: the old,
+  now-unreachable `X.jsonl` catalog row is retired the moment its `.zst` successor is read, so a
+  compressed session returns to being fully re-derived and trusted completely, same as one whose
+  file never moved. An after-compaction delivery and a checkpoint request keep their own
+  guarantee unconditionally either way, since the import never writes either at all. None of this
+  applies to a session this SAME rebuild's own fresh pass read and
   found has genuinely moved to a different, still-existing project. A `--rebuild` of the same
   project started from two processes at once now takes an exclusive lock around dropping and
   recreating the tables, so a second one blocks cleanly instead of racing a second drop into the

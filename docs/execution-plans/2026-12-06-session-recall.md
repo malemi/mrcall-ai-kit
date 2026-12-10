@@ -2239,6 +2239,42 @@ test (`RebuildDoesNotDropAMissingSegmentOfAMultiFileSessionTests`), confirmed to
 reviewed commits and pass against the repair; `f9`, `f12`, `f13` and the `e10` worktree case all
 re-confirmed passing.
 
+### Milestone review 7 of the round-6 repair: one further finding, repaired
+
+A fresh milestone review of the two commits above (full text kept as `review-7.md` under the
+same `review-defects/` directory, with a further reproduction, `rev/f15.py`, modes `compressed`
+and `segments`) confirmed `f14` fixed and every earlier reproduction still holding, then returned
+REVISE with one blocking finding: Codex compresses a rollout in place, renaming `X.jsonl` to
+`X.jsonl.zst` -- still the same session, read normally by `codex_reader.py`'s own `.zst` branch
+-- but the catalog keys a row by its own exact path string, so discovery writes a BRAND NEW row
+for the new name and the old `X.jsonl` row is never found (and so never updated) again, frozen
+forever at its own `last_scanned_at`; nothing besides `recall forget` ever deletes a catalog row
+for a vanished path. `_session_fully_read_this_rebuild`'s own count of "every known file of the
+session" then never again equals "every one read this round" for that session, reopening the
+stale-row problem (milestone review 6's own fix) for every session Codex ever compresses -- the
+review's own real-catalog check (independently reconfirmed here: 4 rows, all `unrelated`) found
+4 such pairs already on this machine. The review's `rev/f15.py compressed` reproduced it
+directly: after simulating an older reader's own stale duplicate and compressing the rollout,
+two rebuilds in a row kept the duplicate, where an uncompressed session of the same shape (`f13`)
+would have dropped it. Fixed by a new function, `store.retire_compressed_predecessor`, called
+whenever a `.zst` entry is processed, before the unchanged-inode/size skip check runs (so an
+ordinary, non-rebuild import retires the stale row too, not only a rebuild): it deletes the
+catalog row for the matching uncompressed path, for the exact same client/session/project, the
+moment the compressed successor is read, so the session counts as fully read again and returns
+to being trusted completely. The review's own `rev/f15.py segments` reproduction (a two-segment
+session with one segment gone and a stale row in the still-readable other segment) was confirmed
+unchanged by design -- neither a turn nor a message records which segment produced it, so there
+is no way to restore only the gone segment's own rows while re-deriving the readable one's; the
+review asked only that `docs/memory.md` state this plainly, which it now does: while any one
+segment of a session stays unreadable, the WHOLE session's snapshot is restored on every
+rebuild, readable segments' own stale rows included, suspending round 6's own stale-row cleanup
+for that session until every segment is readable again; a path that is simply gone, never
+replaced, keeps its session in that state forever, short of `recall forget` -- the one exception
+being a path the client COMPRESSED rather than deleted, which this round's own fix now returns
+to normal. One regression test (`RebuildDropsStaleRowsOfASessionCodexLaterCompressedTests`),
+confirmed to fail against the reviewed commits and pass against the repair; `f9`, `f12`, `f13`,
+`f14`, `f7`, `f10`, `f11` and the `e10` worktree case all re-confirmed passing.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions
