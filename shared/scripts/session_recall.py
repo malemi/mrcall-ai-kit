@@ -338,6 +338,29 @@ def cmd_session(args, importer, mpaths, mstore):
         conn.close()
 
 
+# The "other recent sessions" list below the chosen one has no overall bound otherwise: a
+# `Next` field is whatever the model wrote, with no cap of its own (milestone review 2: a
+# fixture with four 3,000-byte `Next` fields produced a 12 KB list and a 15.8 KB total output).
+# A few hundred bytes is enough for a real one (188-214 bytes on this machine's own real data)
+# while keeping the WHOLE four-entry list's own worst case bounded; cut with a visible mark,
+# never silently, so a long `Next` reads as cut rather than as the operator's whole plan.
+_OTHER_SESSION_NEXT_BOUND = 200
+_OTHER_SESSION_CUT_MARK = '…[cut]'
+
+
+def _bounded_next(text):
+    if not text:
+        return text
+    encoded = text.encode('utf-8')
+    if len(encoded) <= _OTHER_SESSION_NEXT_BOUND:
+        return text
+    mark = _OTHER_SESSION_CUT_MARK.encode('utf-8')
+    room = _OTHER_SESSION_NEXT_BOUND - len(mark)
+    if room <= 0:
+        return _OTHER_SESSION_CUT_MARK
+    return encoded[:room].decode('utf-8', 'ignore') + _OTHER_SESSION_CUT_MARK
+
+
 def cmd_resume(args, importer, mpaths, mstore):
     """M4 ("First deliverable: continuity into a new session"): `recall resume [NAME]` prints,
     for the project's most recent OTHER session (or, when `NAME` is given, the session with
@@ -422,7 +445,7 @@ def cmd_resume(args, importer, mpaths, mstore):
             next_value = checkpoint.field_values(other_text).get("Next") if other_text else None
             other_summaries.append({
                 "client": row["client"], "session_id": row["session_id"], "name": row["name"],
-                "last_at": row["last_at"], "next": next_value or None,
+                "last_at": row["last_at"], "next": _bounded_next(next_value) or None,
             })
         if args.json:
             print(json.dumps({

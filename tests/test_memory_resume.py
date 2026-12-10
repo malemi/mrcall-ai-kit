@@ -45,9 +45,12 @@ class ClaudeSessionRunningTests(unittest.TestCase):
         (self.claude_home / 'sessions').mkdir(parents=True)
         self.env = {'CLAUDE_CONFIG_DIR': str(self.claude_home)}
 
-    def _write_pid_file(self, pid, session_id, name='proc'):
+    def _write_pid_file(self, pid, session_id, name='proc', proc_start=None):
+        data = {'pid': pid, 'sessionId': session_id}
+        if proc_start is not None:
+            data['procStart'] = proc_start
         (self.claude_home / 'sessions' / f'{name}.json').write_text(
-            json.dumps({'pid': pid, 'sessionId': session_id}), encoding='utf-8')
+            json.dumps(data), encoding='utf-8')
 
     def test_no_matching_file_is_not_confirmed_running(self):
         self.assertFalse(claude_reader.session_running('no-such-session', env=self.env))
@@ -64,6 +67,51 @@ class ClaudeSessionRunningTests(unittest.TestCase):
     def test_an_unreadable_sessions_directory_is_not_confirmed_running(self):
         env = {'CLAUDE_CONFIG_DIR': str(Path(self.tmp.name) / 'no-such-home')}
         self.assertFalse(claude_reader.session_running('anything', env=env))
+
+    def test_a_live_pid_with_the_matching_proc_start_is_confirmed_running(self):
+        real_start = claude_reader._proc_start_ticks(os.getpid())
+        self.assertIsNotNone(real_start, 'this process must have a readable /proc/<pid>/stat')
+        self._write_pid_file(os.getpid(), 'sess-matching-start', proc_start=real_start)
+        self.assertTrue(claude_reader.session_running('sess-matching-start', env=self.env))
+
+    def test_a_live_pid_with_a_mismatched_proc_start_is_a_reused_pid_not_this_session(self):
+        # Milestone review 2, finding 2: the pid is alive (this very process), but the
+        # recorded start time does not match -- the file names an EARLIER process the kernel
+        # has since reused this exact pid for, never this session.
+        real_start = claude_reader._proc_start_ticks(os.getpid())
+        self.assertIsNotNone(real_start)
+        self._write_pid_file(os.getpid(), 'sess-reused-pid', proc_start=real_start + 1)
+        self.assertFalse(claude_reader.session_running('sess-reused-pid', env=self.env))
+
+    def test_a_missing_proc_start_falls_back_to_liveness_alone(self):
+        # No procStart in the file at all (an older per-pid file shape, or one this reader
+        # cannot otherwise verify) -- the start-time check must not turn a genuinely live pid
+        # into "not confirmed running" just because it cannot compare.
+        self._write_pid_file(os.getpid(), 'sess-no-proc-start')
+        self.assertTrue(claude_reader.session_running('sess-no-proc-start', env=self.env))
+
+
+class PidAliveHandlerOrderTests(unittest.TestCase):
+    """Milestone review 2, finding 2's second defect: `PermissionError` is a subclass of
+    `OSError`, so a handler for the broader `OSError` listed FIRST would silently catch a
+    `PermissionError` too, reporting a live pid owned by another user as dead -- the exact
+    opposite of `_pid_alive`'s own documented contract."""
+
+    def test_permission_error_is_alive_not_dead(self):
+        import unittest.mock as mock
+        with mock.patch('os.kill', side_effect=PermissionError('fixture: owned by another user')):
+            self.assertTrue(claude_reader._pid_alive(1))
+
+    def test_process_lookup_error_is_dead(self):
+        import unittest.mock as mock
+        with mock.patch('os.kill', side_effect=ProcessLookupError('fixture: no such pid')):
+            self.assertFalse(claude_reader._pid_alive(999999))
+
+    def test_a_real_live_pid_is_alive(self):
+        self.assertTrue(claude_reader._pid_alive(os.getpid()))
+
+    def test_a_real_dead_pid_is_not_alive(self):
+        self.assertFalse(claude_reader._pid_alive(999999))
 
 
 class SessionScanCustomTitleTests(unittest.TestCase):
@@ -455,6 +503,24 @@ class CmdResumeCLITests(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         payload = json.loads(out.stdout)
         self.assertEqual(len(payload['others']), 4)
+
+    def test_other_recent_sessions_next_field_is_bounded_with_a_visible_cut_mark(self):
+        # Milestone review 2 (non-blocking): an unbounded Next field let the whole four-entry
+        # list run to kilobytes. Each one is cut to a few hundred bytes, with a visible mark;
+        # a real-sized Next field (well under the bound) passes through untouched.
+        huge_next = 'FXRESUME-HUGE-NEXT-' + ('x' * 3000)
+        self._session_with_checkpoint('fxr-pick3', '2026-01-10', _block(next_='FXRESUME-PICK3-NEXT'))
+        self._session_with_checkpoint('fxr-huge', '2026-01-09', _block(next_=huge_next))
+        self._session_with_checkpoint('fxr-small', '2026-01-08', _block(next_='FXRESUME-SMALL-NEXT'))
+        out = self.run_cli('--json', 'resume', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        payload = json.loads(out.stdout)
+        huge = next(item for item in payload['others'] if item['session_id'] == 'fxr-huge')
+        self.assertLessEqual(len(huge['next'].encode('utf-8')), 200)
+        self.assertIn('…[cut]', huge['next'])
+        self.assertIn('FXRESUME-HUGE-NEXT-', huge['next'])
+        small = next(item for item in payload['others'] if item['session_id'] == 'fxr-small')
+        self.assertEqual(small['next'], 'FXRESUME-SMALL-NEXT')
 
     def test_json_output_shape(self):
         self._session_with_checkpoint('fxr-json', '2026-01-01', _block(next_='FXRESUME-JSON-NEXT'))

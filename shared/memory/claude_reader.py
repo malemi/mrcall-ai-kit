@@ -121,29 +121,58 @@ def session_name(cursor):
 def _pid_alive(pid):
     """`True` when `pid` names a process that still exists, on this machine, right now --
     `os.kill(pid, 0)` sends no signal at all, only asks the kernel whether delivery would be
-    possible. A `PermissionError` (the pid exists, owned by someone else) still counts as
-    alive; any other `OSError` (most commonly `ProcessLookupError`, no such pid) does not."""
+    possible. `PermissionError` -- the pid exists, owned by someone else -- still counts as
+    alive, and is checked FIRST: it is itself a subclass of `OSError`, so an `OSError` handler
+    listed before it would silently swallow it and report a live pid of another user as dead.
+    Any OTHER `OSError` (most commonly `ProcessLookupError`, no such pid) does not count as
+    alive."""
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return False
     except PermissionError:
         return True
+    except OSError:
+        return False
     return True
 
 
+def _proc_start_ticks(pid):
+    """The kernel's own start-time field for `pid` (`/proc/<pid>/stat` field 22, in clock ticks
+    since boot) -- the same field the client's own per-process file records as `procStart`
+    (native probes: "procStart equals the /proc/<pid>/stat start time of the client process").
+    `None` when `/proc/<pid>/stat` cannot be read at all (the pid is already gone, or this is not
+    Linux) or does not parse as expected. `comm` (field 2) is parenthesized and can itself
+    contain spaces or `)`, so this splits on the LAST `)` rather than counting fields from the
+    start -- the standard technique for this file -- leaving `state` (field 3) at index 0 of the
+    remainder and `starttime` (field 22) at index 19."""
+    try:
+        raw = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8')
+    except OSError:
+        return None
+    fields = raw.rpartition(')')[2].split()
+    if len(fields) <= 19:
+        return None
+    try:
+        return int(fields[19])
+    except ValueError:
+        return None
+
+
 def session_running(session_id, env=None):
-    """M4 (`recall resume`, milestone review 1 finding 1's own "prefer a session known to have
-    stopped" decision): `True` only when `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` names
-    `session_id` AND that pid is still alive right now. Native probes, "Stopped signal": the
-    client writes this per-pid file while a terminal session (or a `--print` run) is active and
-    REMOVES it on a clean exit; SIGKILL leaves it behind naming a pid that no longer exists.
-    Every other case -- no file names this session at all, a file exists but its own pid is
-    dead, an unreadable `sessions` directory -- answers `False`: "not confirmed running", the
-    safe default for a live signal nothing stored in the project's own database tracks (no
-    reader records a session's own starting pid anywhere)."""
+    """M4 (`recall resume`'s own "prefer a session known to have stopped" preference): `True`
+    only when `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` names `session_id`, that pid is alive
+    right now, AND its own live `/proc/<pid>/stat` start time matches the `procStart` the file
+    itself recorded -- a plain liveness check alone cannot tell a session's own original process
+    from a LATER, unrelated process the kernel has since reused that exact pid for (confirmed
+    with a fixture: a reused pid, alive, with a different start time, must not read as this
+    session still running). When the start time cannot be read on either side -- the file carries
+    no usable `procStart`, or `/proc/<pid>/stat` cannot be read right now -- liveness alone
+    decides, same as before this check existed. Native probes, "Stopped signal": the client
+    writes this per-pid file while a terminal session (or a `--print` run) is active and REMOVES
+    it on a clean exit; SIGKILL leaves it behind, still naming the pid it always did. Every other
+    case -- no file names this session at all, its own pid is dead, an unreadable `sessions`
+    directory -- answers `False`: "not confirmed running", the safe default for a live signal
+    nothing stored in the project's own database tracks (no reader records a session's own
+    starting pid anywhere)."""
     env = os.environ if env is None else env
     sessions_dir = paths.claude_config_dir(env) / 'sessions'
     try:
@@ -160,8 +189,18 @@ def session_running(session_id, env=None):
         pid = data.get('pid')
         if isinstance(pid, bool) or not isinstance(pid, int):
             continue
-        if _pid_alive(pid):
+        if not _pid_alive(pid):
+            continue
+        recorded_start = data.get('procStart')
+        if isinstance(recorded_start, bool) or not isinstance(recorded_start, (int, float)):
+            return True  # no usable procStart to compare against; liveness alone decides.
+        live_start = _proc_start_ticks(pid)
+        if live_start is None:
+            return True  # can't read /proc/<pid>/stat right now; liveness alone decides.
+        if int(recorded_start) == live_start:
             return True
+        # Alive, but a different start time: this pid now names a LATER, unrelated process (a
+        # kernel reuse), never this session -- keep looking at any other per-pid file.
     return False
 
 
