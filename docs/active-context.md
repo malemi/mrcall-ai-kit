@@ -1,5 +1,5 @@
 ---
-doc_baseline_commit: a5085d672900170aa579ef6efa1291dd5ed5e54a
+doc_baseline_commit: dcabdb01a64c3d35c5a3191bcc642e5d32112d69
 doc_baseline_date: 2026-12-10
 ---
 
@@ -22,9 +22,11 @@ tokens by default, 200,000 on the maintainer's machine through
 whatever the script does, with a timeout, and `recall status` names an older registration; the
 maintainer's Claude Code and Codex registrations carry that form. `doc-check.py --startup` reports a
 memory health advisory for recent hook failures, a lost registration or an unreadable session file
-(`python3 ~/.config/mrcall-ai-kit/doc-check.py --repo . --startup --json`, `advisories.memory`). M4
-starts with continuity into a new session and `/ai-new`; its native checks and the build have not
-started. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
+(`python3 ~/.config/mrcall-ai-kit/doc-check.py --repo . --startup --json`, `advisories.memory`).
+M4's first deliverable ships its two commands first: `ai-new` writes the session's hand-off now and
+`recall resume [NAME]` / `ai-resume` gives a new session the project's most recent other session
+with no session identifier; a real round trip passed on Claude Code and Codex, OpenCode's is not
+run. The automatic continuity text at every start is not built. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
 
 The supervision controller and the debugger role are installed locally. Python
 observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
@@ -76,7 +78,7 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
-- On Codex the kit's memory hooks are observed from the terminal client only; a resumed session split over several files is unobserved. Its checkpoint is off: no real trial produced a hand-off. Codex runs a changed hook definition only after the operator trusts it again in `/hooks`; the maintainer's kit `Stop` hook is disabled there, and `recall status` keeps naming the trust step because it does not read Codex's trust state.
+- On Codex the kit's memory hooks are observed from the terminal client only; a resumed session split over several files is unobserved. Its checkpoint is off: no real trial produced a hand-off. Codex runs a changed hook definition only after the operator trusts it again in `/hooks`; `recall status` reads Codex's trust table and says whether an entry exists, not whether it matches the current definition.
 - Open from the independent review of the record: `--project` naming a linked worktree or a subdirectory resolves to an empty store of its own, so the startup text and the OpenCode plugin, which pass it, find nothing there, the prompt-history import is not one transaction, the startup text shows the asking session's own prompt and other sessions' requests unlabelled, and the open set only grows until M4's reconciliation lands.
 - A checkpoint is recorded from a real Claude Code session (2026-12-09, `missing_fields_json: []`); OpenCode's own round trip with a real model is still unobserved. Its mid-turn request on Claude Code is off: the API refused both real trials. Its frequency waits for M5.
 - The OpenCode memory plugin is verified with a real model in isolated homes only; in the maintainer's installation it imported one headless session whose model call failed.
@@ -116,7 +118,7 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Next
 
-- Memory plan: M4's first deliverable, continuity into a new session with `/ai-new` and `recall resume`, then the rest of M4 onward in the plan's order. M5's long task waits for the operator's spending limit after its three probe sessions.
+- Memory plan: the rest of M4's first deliverable (the automatic continuity text at every start and after a clear, and its native checks), then the rest of M4 onward in the plan's order. M5's long task waits for the operator's spending limit after its three probe sessions.
 - The [supervisor token plan](execution-plans/2026-10-27-supervisor-token-reminder.md)
   keeps its reminder in every kit message to an entrusted session, the question
   for the operator excepted; its native behavioral verification remains pending.
