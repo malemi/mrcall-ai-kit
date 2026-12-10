@@ -11,25 +11,34 @@ Release, after an optional first line naming the commit.
 - Two commands, shipped ahead of the automatic continuity text: `/ai-new` (a Claude Code and
   OpenCode command, `$ai-new` skill on Codex) writes the running session's own checkpoint right
   now, in the request's exact delimited format, then tells the operator in one line to clear or
-  start a new session and resume there; `recall resume [NAME]` (and the matching `/ai-resume`
-  command, `$ai-resume` skill on Codex) finds the project's most recent other session holding a
-  valid checkpoint, or the one the operator renamed to `NAME`, and prints its hand-off, the
-  operator's own messages after it, and its closing exchange — no session id needed. Confirmed
-  natively on Claude Code and Codex, real model, real clients, a disposable project; Codex's
-  model complies with the delimited-block request through this explicit, skill-invoked path,
-  unlike its documented non-compliance with the automatic `Stop`-hook one.
-- A checkpoint's own validity is now a shared rule, applied at read time wherever a checkpoint
-  is consulted (the re-arming baseline, the after-compaction text, `recall resume`, `recall
+  start a new session and resume there. `recall resume [NAME]` (and the matching `/ai-resume`
+  command, `$ai-resume` skill on Codex) finds the project's most recent other session — on
+  Claude Code, preferring one it can tell has stopped over one still running — or, given a
+  name (one or more words), the session the operator renamed to that; prints its hand-off when
+  it has one, otherwise its own operator messages and closing exchange; lists up to four
+  further recent sessions each named by client, name, last activity and `Next`; and tells the
+  model, in its own first line, which session it continued. Neither needs a session id.
+  Confirmed with a real model on Claude Code and Codex, a disposable project, isolated homes;
+  Codex's model complies with the delimited-block request through this explicit, skill-invoked
+  path, unlike its documented non-compliance with the automatic `Stop`-hook one. OpenCode's own
+  `/ai-new`/`/ai-resume` install the same way but are UNVERIFIED with a real model.
+- A checkpoint's own validity is a shared rule, applied at read time wherever a checkpoint is
+  consulted (the re-arming baseline, the after-compaction text, `recall resume`, `recall
   status`'s own count and `--audit`): every field must carry real text — not empty, not a bare
-  placeholder, and not the request's own field description quoted back. A session that quotes
-  the request's own template leaves a stored row (nothing is ever deleted) but is never read
-  back as a hand-off.
-- `recall status` now reads Codex's own hook-trust state from its `config.toml`, read-only: the
-  "trust the kit's hook definitions" reminder clears once every registered event has a trust
-  entry there, replaced by a note that the match itself is not verified, and a trusted event
-  Codex itself has disabled is named.
-- Claude Code's own rename (`custom-title`) now reaches the store, so `recall resume NAME` can
-  find a session by the operator's own name for it.
+  placeholder such as "..." or "tbd", and not the request's own field description quoted back.
+  "None" and "n/a" are real answers, not placeholders, in any case and with or without a
+  trailing period. A session that quotes the request's own template leaves a stored row
+  (nothing is ever deleted) but is never read back as a hand-off.
+- `recall status` reads Codex's own hook-trust state from its `config.toml`, read-only, locating
+  the kit's own hook by its command rather than assuming a fixed position (a foreign Codex hook
+  the kit itself also registers, such as the scope guard's, can sit before it): the "trust the
+  kit's hook definitions" reminder clears once every registered event has a trust entry there,
+  replaced by a note that the match itself is not verified, and a trusted event Codex itself has
+  disabled is named.
+- Claude Code's own rename (`custom-title`) reaches the store, so `recall resume NAME` can find
+  a session by the operator's own name for it. `sessions` gains this `name` column in place, at
+  the same store layout version, so an older installed copy of the memory package keeps opening
+  the same store.
 
 ## v9.11.0 — 2026-12-10
 

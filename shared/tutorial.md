@@ -231,18 +231,22 @@ itself for a full search, another session or another project. A message is `oper
 everything else is marked `kit`, `client`, `inter-agent` or `unknown`, and is
 never read back as the maintainer's own words.
 
-Reach for `/ai-new` (Claude Code), `$ai-new` (Codex) or `/ai-new` (OpenCode)
-when a session's context is getting long and there is no time to wait for an
-automatic checkpoint: it writes the session's own hand-off now, in the same
-delimited format a threshold crossing would ask for, then tells you in one
-line to clear or start a new session and resume there. `recall resume [NAME]`
-— and the matching `/ai-resume` (Claude Code), `$ai-resume` (Codex) or
-`/ai-resume` (OpenCode) — then prints the project's most recent other
-session's own hand-off (or the one you named it with the client's own rename
-command), the operator messages after it, and its closing exchange, and
-continues from its `Next` field. Neither command needs a session id typed by
-hand. A block whose fields are empty, placeholders, or the request's own
-field descriptions quoted back is never counted as a checkpoint, by `recall
+Reach for `/ai-new` (Claude Code), `$ai-new` (Codex), confirmed with a real
+model on both, when a session's context is getting long and there is no time
+to wait for an automatic checkpoint: it writes the session's own hand-off
+now, in the same delimited format a threshold crossing would ask for, then
+tells you in one line to clear or start a new session and resume there.
+`recall resume [NAME]` — and the matching `/ai-resume` (Claude Code),
+`$ai-resume` (Codex) — then prints the project's most recent other session
+(preferring, on Claude Code, one it can tell has stopped over one still
+running), its own hand-off when it has one, the operator messages after it,
+and its closing exchange, and continues from its `Next` field. Neither
+command needs a session id typed by hand. `/ai-new` and `/ai-resume` also
+install as OpenCode commands with the same feature, but OpenCode is
+UNVERIFIED with a real model — its own command and import path were only
+ever proven against a fixture provider. A block whose fields are empty,
+placeholders, or the request's own field descriptions quoted back is never
+counted as a checkpoint, by `recall
 resume` or anywhere else a checkpoint is read.
 
 <!-- capability: supervision | proof: skills/supervisor/SKILL.md | covers: supervisor -->

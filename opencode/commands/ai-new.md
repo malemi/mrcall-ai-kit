@@ -1,5 +1,5 @@
 ---
-description: Write this session's own hand-off now, as a checkpoint, then tell the operator to start a new session and resume.
+description: Write this session's own hand-off now, as a checkpoint, then tell the operator to start a new session and resume. Unverified on OpenCode with a real model.
 ---
 
 Write your own hand-off now, in exactly this delimited block, with nothing else on its open and

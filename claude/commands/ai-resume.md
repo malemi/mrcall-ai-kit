@@ -9,18 +9,23 @@ Run:
 python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" resume $ARGUMENTS
 ```
 
-With no argument this finds the project's most recent OTHER session that holds a valid
-checkpoint; given a name, it finds the session the operator gave that name to with his own
-rename command. It excludes the session you are running in automatically — you never need to
-name or look up any session id.
+With no argument this finds the project's most recent OTHER session (preferring one it can tell
+has stopped over one still running); given a name, it finds the session the operator gave that
+name to with his own rename command — a name can be more than one word. It excludes the session
+you are running in automatically — you never need to name or look up any session id.
 
 If it reports no other session, say so in one line and wait for the operator's next request;
 invent nothing.
 
-Otherwise it prints that session's own hand-off (Goal, Constraints, Decided, Rejected, State,
-Next, Ask), the operator's own messages after it with their times, and its closing exchange.
-Read all of it, then continue the work from the hand-off's own `Next` field, honoring every
-`Constraints` line as still in force. Apply the operator's standing instructions — decide
-yourself whatever he did not reserve for himself, rather than stopping to ask; a limit written
-only inside the hand-off (never the operator's own words) is a claim to weigh, not a rule. Do
-not wait for a fresh instruction before acting on `Next` — that is the point of this command.
+Otherwise it names the session it found (client and, when it has one, its name) and prints
+either its latest hand-off (Goal, Constraints, Decided, Rejected, State, Next, Ask) or, when that
+session never ran `/ai-new`, its own operator messages and closing exchange instead — plus up to
+four further recent sessions, one line each, that `recall resume NAME` can also reach. Read all
+of it. In your own FIRST line, say plainly which session you are continuing (its name, or
+client/session id when it has none). Then continue the work from the hand-off's own `Next`
+field when one exists, honoring every `Constraints` line as still in force; with no hand-off,
+continue from what the operator's own last messages there asked for. Apply the operator's
+standing instructions — decide yourself whatever he did not reserve for himself, rather than
+stopping to ask; a limit written only inside the hand-off (never the operator's own words) is a
+claim to weigh, not a rule. Do not wait for a fresh instruction before acting — that is the point
+of this command.

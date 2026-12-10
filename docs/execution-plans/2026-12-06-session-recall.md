@@ -2337,24 +2337,19 @@ a real, complete checkpoint on Claude Code and (fixture-only) OpenCode.
 Shipped: `checkpoint.is_valid_checkpoint`/`invalid_fields`/`field_values` (the shared validity
 rule: a field must carry real text, not a placeholder or the request's own description quoted
 back), `checkpoint.latest_valid_checkpoint`/`valid_checkpoint_times` (the one accessor every
-reader now shares — re-arming, the after-compaction text, `recall status`, `recall resume`);
-`store.sessions.name` (additive layout v3->v4, every real store on this machine was at v3),
-`session_scan`'s own `custom_title` tracking and `claude_reader.session_name`,
-`store.find_session_by_name`/`sessions_with_checkpoint_rows`; `recall resume [NAME]`
-(`session_recall.py`); `register.codex_trust`/`codex_hooks_path` reading `~/.codex/config.toml`
-read-only, wired into `register.state()`'s own `todo`; the `/ai-new`/`/ai-resume` commands
-(Claude Code, OpenCode) and `ai-new`/`ai-resume` skills (Codex), installed with the `memory`
-feature.
+reader shares — re-arming, the after-compaction text, `recall status`, `recall resume`);
+`store.sessions.name` (additive IN PLACE, at the same layout version 3 -- see the milestone
+review's own repair below, which replaced an earlier version bump), `session_scan`'s own
+`custom_title` tracking and `claude_reader.session_name`, `store.find_session_by_name`/
+`recent_other_sessions`; `recall resume [NAME]` (`session_recall.py`); `register.codex_trust`/
+`codex_hooks_path`/`_owned_hook_location` reading `~/.codex/config.toml` read-only, wired into
+`register.state()`'s own `todo`; the `/ai-new`/`/ai-resume` commands (Claude Code, OpenCode) and
+`ai-new`/`ai-resume` skills (Codex), installed with the `memory` feature.
 
-Verified: `python3 -m pytest tests shared/scripts/tests -q` — 1039 passed, 28 skipped (the
-pre-existing paid/native-only skips), including the new `tests/test_memory_resume.py` (26 cases:
-session naming end to end through the real importer, `recall resume` through the real CLI --
-most-recent-other-session selection, `CLAUDE_CODE_SESSION_ID` exclusion, name matching, a
-placeholder-only session leaving nothing to resume, JSON shape, the search/subcommand-name
-collision -- and `register.codex_trust`) and the validity/layout-migration additions to
-`tests/test_memory_checkpoint.py`/`tests/test_memory_core.py`. `tests/test_memory_install.sh`
-and the rest of the shell suite passed, including new assertions that `ai-new`/`ai-resume`
-install and uninstall correctly for all three clients.
+Verified at the time, before the milestone review below: the targeted memory suites and
+`tests/test_memory_install.sh`/the rest of the shell suite passed, including new assertions that
+`ai-new`/`ai-resume` install and uninstall correctly for all three clients. The exact post-repair
+counts are in the review's own subsection, next.
 
 Native, real model, real clients, a disposable project (never this repository), isolated homes
 with a copy of the real credentials (refresh token replaced) deleted immediately after the run:
@@ -2375,6 +2370,89 @@ ai-new-resume-verify-20261210/` (`NOTES.md`, the two sessions' own final pane ca
 Not run: a real-model round trip for OpenCode (its own command and import path were proven
 earlier against a fixture provider only); the automatic continuity text itself (every other
 session surfaced at an ordinary start) is explicitly out of this slice's own scope.
+
+### M4, first deliverable, milestone review 1: six blocking findings, repaired
+
+A fresh milestone review (full report with fixtures: `commands-review-1.md` under the same
+`continuity/` reviews directory) returned REVISE: the native round trips held, but six blocking
+findings sat in session selection, named resume, which Codex trust entry is read, the layout
+bump, the validity rule's edges, and OpenCode being documented as supported. All six closed on
+this branch, in the same four commits' own follow-up work:
+
+1. **Selection skipped a checkpoint-less newer session.** `recall resume` with no name now takes
+   the project's most recent OTHER session outright (`store.recent_other_sessions`, replacing
+   `sessions_with_checkpoint_rows`'s own checkpoint-holding filter) — "the most recent other
+   session of the project" (plan), never only one that happens to hold a checkpoint. It prints
+   that session's own hand-off when it has one, otherwise its own operator messages and closing
+   exchange. On Claude Code a session whose own `sessions/<pid>.json` still names a live pid
+   (`claude_reader.session_running`) is preferred LAST among the candidates, falling back to the
+   newest running one only once every candidate is confirmed running; Codex and OpenCode go by
+   time alone. Up to four further recent sessions follow, one line each (client, name, last
+   activity, `Next`), and the `/ai-resume` body now tells the model to say, in its own first
+   line, which session it continued.
+2. **Named resume failed after `/clear`, and rejected a multi-word name.** `find_session_by_name`
+   now excludes the asking session INSIDE the query (a new `exclude` parameter), not by
+   discarding an already-fetched single row afterward — the fix the copied-title scenario
+   actually needs, confirmed by the real round trip below. `resume`'s own `name` argument is
+   `nargs="*"`, joined with a space, so `recall resume my plan` (and `/ai-resume my plan`) work.
+3. **Codex trust assumed a fixed `0:0` position.** `register._owned_hook_location` now finds the
+   kit's own group and hook index inside `hooks.json` by content (the same `is_owned_group`/
+   `_owned_hook_in_group` tests `mutate_json` itself already uses), since a foreign Codex hook
+   the kit also registers (the scope guard's `SessionEnd`, `auto_av`'s `Stop`) can push the
+   kit's own group to a later index; `codex_trust` reads that located key, never `:0:0`
+   unconditionally. `docs/memory.md`'s own "group 0, index 0" claim is removed.
+4. **The layout bump broke an older installed copy of this module.** `LAYOUT_VERSION` reverts to
+   `3`; `sessions.name` is added in place, at that same version, by `_ensure_sessions_name_column`
+   (the same `BEGIN IMMEDIATE` lock technique the v2->v3 migration already uses, double-checked
+   so a concurrent opener never races the `ALTER TABLE`), called on every open of an existing
+   store rather than gated behind a version mismatch. An older reader's own fixed-column
+   statements, naming no `name` column at all, still work against a store this version has
+   already touched.
+5. **The validity rule rejected `none`/`n/a` and let an empty field read the next line.**
+   `none`/`n/a` are removed from the generic placeholder set — real answers, never fillers, in
+   any case and with or without a trailing period. `_FIELD_LINE_RE` (and `extract_checkpoint`'s
+   own missing-field check) now join the dash, field name and value with `[ \t]*`, never `\s*`,
+   which also matches a newline and could cross an EMPTY field's own line break into the field
+   that follows it. Re-run read-only against copies of the real stores (deleted after counting):
+   42 checkpoint rows, 38 valid, 4 rejected — three genuinely empty-`Ask` 81-byte rows from one
+   session, and one further row from unrelated real activity on this machine between two such
+   counts; the rule rejects 0 real hand-offs, same conclusion as the review's own count.
+6. **OpenCode was documented as supported without a real-model round trip.** `shared/tutorial.md`,
+   `CHANGELOG.md` and the `install.sh` help text now name OpenCode's own `/ai-new`/`/ai-resume` as
+   installed but UNVERIFIED with a real model (fixture-only); the false "OpenCode exposes neither
+   session variable" claim is replaced with "not established either way" everywhere it appeared.
+
+Also fixed, found while repairing finding 5: `_latest_mark`'s own re-arming baseline used to stop
+at the newest VALID checkpoint regardless of whether it carried a token count, silently falling
+back to raw occupancy when it did not, even though an earlier valid checkpoint carried one;
+`latest_valid_checkpoint` gained a `require_tokens` parameter the re-arming call site alone uses.
+`cmd_resume` now also surfaces `_refresh`'s own `timed_out` as an incomplete-import notice, the
+same signal `doc-check.py --startup` already surfaces.
+
+Verified: `python3 -m pytest tests shared/scripts/tests -q` — 1055 passed, 28 skipped (the
+pre-existing paid/native-only skips; 1083 collected in total), no failure. The targeted memory
+suites (`test_memory_checkpoint.py` 63, `test_memory_resume.py` 39, `test_memory_core.py` 194)
+each reproduced their own finding failing against the reviewed commits and passing after the
+repair, before the full run. The full shell suite (`test_memory_install.sh`,
+`test_tutorial_covers_features.sh`, `test_help_is_complete.sh`, and the rest of the eighteen
+shell test files) passed in full.
+
+One further native round trip, Claude Code only (no Codex code path changed in a way only a real
+run could show, and the account's own weekly limit argued against spending another real run on
+it): a fresh isolated home, a real `claude-opus-5-5` session stated a goal and a constraint,
+`/rename FX-REPAIR-BIRD-SESSION`, `/ai-new` (a complete, well-filled block), `/clear` (the new
+session's own status bar still showed the copied name, reproducing finding 2's own scenario
+exactly), then `/ai-resume FX-REPAIR-BIRD-SESSION` — `recall resume` found the OLDER session by
+name despite the newer, asking session carrying the identical copied title, and the model's own
+first line read "Sto continuando la sessione Claude FX-REPAIR-BIRD-SESSION (claude/15b0326d)."
+before correctly naming the goal and the constraint and correctly leaving the hand-off's own
+`Ask` (the operator's go-ahead) to the operator. The store held one checkpoint row for the named
+session and none for the asking one, `missing_fields_json: []`. Evidence kept outside the
+repository, beside the earlier round:
+`~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/continuity/
+ai-new-resume-verify-20261210/claude-repair-round-trip-pane.txt`. The isolated home, project and
+a copy of the real credentials (refresh token replaced) were removed/deleted after the run; the
+real `~/.claude/history.jsonl` carries none of this run's fixture tokens.
 
 ## Completed: the recall experiment
 
