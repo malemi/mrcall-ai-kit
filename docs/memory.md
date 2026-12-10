@@ -109,24 +109,24 @@ has since become its own Git repository, where a session once belonged here by d
 ownership and now belongs here by neither test.
 
 What survives for a session the fresh pass cannot read at all (the file is gone, or a linked
-worktree keeps it from resolving): every operator message, by its own stable reference and
-reconciliation state, as above; a turn's own final answer, files and commands; every compaction;
-every checkpoint's own hand-off text; every after-compaction delivery; and every checkpoint
-request, answered or not — `apply_preserved_store_only_records` restores all five record kinds
-verbatim whenever the fresh pass did not reproduce them itself, with no distinction between an
-answered request and one still waiting. An after-compaction delivery and a checkpoint request
-keep this guarantee unconditionally regardless of why the fresh pass found nothing, since neither
-is ever written by the import at all — only a hook or the OpenCode plugin writes them, outside any
-import — so every rebuild would otherwise empty both regardless of whether the session file
-exists. What a rebuild still cannot recover once the session file is gone is a message that is not
-the operator's own (a `kit`, `client`, `inter-agent` or `unknown` origin): only an operator message
-has the history-only path above to fall back on, so a non-operator message is lost the same way
-the whole session would be without that path. The touch-only session just above is a second,
-narrower exception for a message that IS the operator's own: the history-only path only ever
-recreates an entry under the project its own working directory resolves to, never under a project
-it merely touched, so once such a session's file is gone its own operator messages do not come
-back either, even though its turn's own final answer, files, commands, compactions, checkpoints,
-deliveries and requests all do, exactly as for any other file-gone session. `recall forget`
+worktree keeps it from resolving): every message, by its own full row — text, origin, reference,
+state and `reconciled_to` — and its own search entry; a turn's own final answer, files and
+commands; every compaction; every checkpoint's own hand-off text; every after-compaction delivery;
+and every checkpoint request, answered or not — `apply_preserved_store_only_records` restores all
+six record kinds verbatim whenever the fresh pass did not reproduce them itself, with no
+distinction between an answered request and one still waiting, and none between an operator
+message and any other origin: a touch-only session's own message comes back exactly like its
+turn already did, even though the history-only path above never covers it (that path only ever
+recreates an entry under the project a session's own working directory resolves to, never one it
+merely touched). A message the fresh pass, or that same history-only path, DID reproduce — under
+its original identity, or found again by a stable reference that still resolves to some row —
+instead gets the narrower treatment described above (`apply_preserved_reconciliation`): only its
+reconciliation state is copied back, since the fresh row already carries everything else of its
+own, and reinserting a second copy of it here would collide with the `reference` column's own
+uniqueness. An after-compaction delivery and a checkpoint request keep their own guarantee
+unconditionally regardless of why the fresh pass found nothing, since neither is ever written by
+the import at all — only a hook or the OpenCode plugin writes them, outside any import — so every
+rebuild would otherwise empty both regardless of whether the session file exists. `recall forget`
 followed by `recall import` derives everything from the client files alone, with no record left to
 fall back to.
 

@@ -2144,6 +2144,33 @@ now states the exact behavior on every `--on-exist` path. Each of the two findin
 regression test (a Python unit test for the first, a new `install.sh` shell-test block for the
 second), confirmed to fail against the reviewed commits and pass against the repair.
 
+### Milestone review 4 of the round-3 repair: one further finding, repaired
+
+A fresh milestone review of the six commits above (full text kept as `review-4.md` under the
+same `review-defects/` directory, with a further reproduction, `rev/f12.py`) confirmed both
+round-3 findings, including under an interrupted rebuild, two concurrent rebuilds and clock skew,
+and returned REVISE with one blocking finding: the operator-message loss milestone review 3
+documented for a touch-only session's own file-gone message was judged the same A3 data loss in
+another form, not an acceptable stated limit. `apply_preserved_reconciliation`
+(`_read_reconciliation_states`) only ever UPDATEs a `messages` row the fresh pass, or the
+history-only path, already reproduced -- by identity or by a still-resolving reference -- never
+INSERTs one for a message neither reproduces at all, which is exactly what a touch-only session's
+own message does once its file is gone (its history-only entries resolve to the OTHER project,
+never this one). The review's `rev/f12.py` reproduced it directly: a meta-repository session's
+message, reconciled to `docs/x.md` in the child project, vanished -- reference, origin, state and
+reconciliation all -- the moment its file was deleted and the child rebuilt, even though the
+store held the full row right up to that rebuild. Fixed by adding `messages` to the same
+preserve-and-restore shape `turns`/`compactions`/`checkpoints`/`after_compaction_deliveries`/
+`checkpoint_requests` already use (`_STORE_ONLY_TABLES`, `apply_preserved_store_only_records`,
+gated by the same `_session_moved_away` check): a message row neither the fresh pass nor
+`apply_preserved_reconciliation` (which always runs first) reproduced, under its own identity OR
+its own reference, is reinserted verbatim together with its own `search` row, for ANY origin, not
+only an operator message -- removing the non-operator-message exception along with the
+touch-only one, since every message row is restored the same way now. `docs/memory.md` and
+`CHANGELOG.md` are corrected to state this without exception. One regression test
+(`TouchOnlySessionsReconciledMessageSurvivesRebuildAfterItsFileIsGoneTests`), confirmed to fail
+against the reviewed commits and pass against the repair.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions
