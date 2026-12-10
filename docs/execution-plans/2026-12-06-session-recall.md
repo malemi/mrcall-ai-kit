@@ -2106,6 +2106,44 @@ five findings has its own regression test (a Python unit test for each of the fi
 new `install.sh` shell-test blocks for the two install-path findings), confirmed to fail against
 the reviewed commits and pass against the repair.
 
+### Milestone review 3 of the round-2 repair: two further findings, repaired
+
+A fresh milestone review of the four commits above (full text kept as `review-3.md` under the
+same `review-defects/` directory, with a further reproduction, `rev/f9.py`) returned REVISE with
+two blocking findings, each reproduced and re-checked the same way: (1) round-2 finding 4's own
+fix, `store._session_moved_away`, treated any catalog row with `own_belongs=0` as proof a session
+moved away, but that value is also the normal, PERMANENT reading for a session run from a parent
+or meta-repository that only ever belongs to a project by touching one of its files (a turn "run
+from a parent directory still reaches a child repository it touched") -- its own working
+directory resolves to that OTHER, still-existing project every time, not a different project it
+used to leave. The review's `rev/f9.py` reproduced it directly: once the client deleted such a
+session's own file, a rebuild dropped its turn, where the round-2 tip had kept it. The two cases
+are told apart by `status`, computed by the same rule that already distinguishes them
+(`belongs = bool(own_belongs or touches)`): a touch-only session reads `status='complete'` (via
+the touch) even with `own_belongs=0`; a session that genuinely moved reads `status='unrelated'`
+(no touch either). Fixed by requiring both `own_belongs=0` AND `status='unrelated'`, plus a new
+`since` parameter threaded from `import_project`'s own wall-clock start through to
+`apply_preserved_store_only_records`/`_session_moved_away`, so the check only ever trusts a
+reading from THIS SAME rebuild's own fresh pass, never a stale one an earlier run left behind for
+a session whose file this run never reached at all. `docs/memory.md` now states the touch-only
+case explicitly, including that such a session's own operator message does NOT come back once
+its file is gone (the history-only recovery path only ever recreates an entry under the project
+its own working directory resolves to, never one it merely touched), even though its turn's own
+final answer, files, commands, compactions, checkpoints, deliveries and requests all do, exactly
+as for any other file-gone session. (2) `install.sh`'s own execute-phase refresh (round-2 finding
+1) loaded whatever `register.py` was ALREADY installed, so with `--on-exist skip` (the
+interactive default) an older installed copy missing `active_clients()` raised uncaught, exiting
+the whole install under the script's own `set -e` and skipping every later step, including
+scope-guard and verification-warnings registration and the summary, even on a run that did not
+select memory at all. Fixed by loading the CHECKOUT's own, always-current `shared/memory/
+register.py` instead, which already reads the real environment (`MRCALL_KIT_HOME`,
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) this same installer run targets, so no installed copy needs to
+be current for the refresh to work; any failure is now reported as one warning line naming
+`recall on <client>` as the manual fallback, and the rest of the install still runs. `CHANGELOG.md`
+now states the exact behavior on every `--on-exist` path. Each of the two findings has its own
+regression test (a Python unit test for the first, a new `install.sh` shell-test block for the
+second), confirmed to fail against the reviewed commits and pass against the repair.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions
