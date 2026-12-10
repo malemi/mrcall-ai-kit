@@ -110,6 +110,62 @@ class CheckpointValidityTests(unittest.TestCase):
         self.assertIn('Rejected', checkpoint.invalid_fields(body))
         self.assertFalse(checkpoint.is_valid_checkpoint(body))
 
+    def test_a_bare_heading_with_indented_sub_bullets_is_real_content(self):
+        # Milestone review 2: a real 4 KB hand-off wrote several fields as a bare `- Field:`
+        # heading with the actual content as indented `  - ...` sub-bullets underneath, which
+        # the line-crossing fix above wrongly started reading as empty. The value is the
+        # heading line's own tail PLUS the indented lines directly below it.
+        text = (
+            '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
+            '- Goal: fixture goal\n'
+            '- Constraints:\n'
+            '  - keep backward compatibility\n'
+            '  - never touch the real store\n'
+            '- Decided: fixture decision\n- Rejected: fixture rejection\n- State: fixture state\n'
+            '- Next: fixture next\n- Ask: fixture ask\n'
+            '===MRCALL-CHECKPOINT-END==='
+        )
+        body, missing = checkpoint.extract_checkpoint(text)
+        self.assertEqual(missing, [])
+        value = checkpoint.field_values(body)['Constraints']
+        self.assertIn('keep backward compatibility', value)
+        self.assertIn('never touch the real store', value)
+        self.assertEqual(checkpoint.invalid_fields(body), [])
+        self.assertTrue(checkpoint.is_valid_checkpoint(body))
+
+    def test_a_bare_heading_with_no_indented_continuation_is_still_empty(self):
+        # The companion guarantee: a field with NO indented continuation at all -- just the bare
+        # heading, immediately followed by the next top-level field -- is still correctly empty,
+        # never silently satisfied by the nested-bullet allowance above.
+        text = (
+            '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
+            '- Goal: fixture goal\n- Constraints: fixture constraint\n- Decided: fixture decision\n'
+            '- Rejected:\n- State:\n- Next: fixture next\n- Ask: fixture ask\n'
+            '===MRCALL-CHECKPOINT-END==='
+        )
+        body, missing = checkpoint.extract_checkpoint(text)
+        self.assertEqual(missing, [])
+        self.assertEqual(checkpoint.field_values(body)['Rejected'], '')
+        self.assertEqual(checkpoint.field_values(body)['State'], '')
+        self.assertIn('Rejected', checkpoint.invalid_fields(body))
+        self.assertIn('State', checkpoint.invalid_fields(body))
+
+    def test_the_last_fields_indented_continuation_stops_at_the_closing_delimiter(self):
+        # Ask is the last field in the template; its own indented continuation must not reach
+        # past the body (the closing delimiter is stripped before this ever runs, so the real
+        # boundary here is simply the end of the string).
+        text = (
+            '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
+            '- Goal: fixture goal\n- Constraints: fixture constraint\n- Decided: fixture decision\n'
+            '- Rejected: fixture rejection\n- State: fixture state\n- Next: fixture next\n'
+            '- Ask:\n  - the operator must confirm the deploy window\n'
+            '===MRCALL-CHECKPOINT-END==='
+        )
+        body, missing = checkpoint.extract_checkpoint(text)
+        self.assertEqual(missing, [])
+        self.assertIn('confirm the deploy window', checkpoint.field_values(body)['Ask'])
+        self.assertTrue(checkpoint.is_valid_checkpoint(body))
+
     def test_quoted_request_template_is_entirely_invalid(self):
         # Exactly REQUEST_TEXT's own template, unfilled: every field's own line is PRESENT (so
         # extract_checkpoint's own `missing` is empty) but none carries real content.

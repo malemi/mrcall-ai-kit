@@ -130,15 +130,17 @@ def extract_checkpoint(text):
 # placeholder fields alike, with `missing_fields_json` naming only the PRESENT/ABSENT gap it has
 # always named: no stored row is ever deleted or rewritten because of this rule.
 
-# Milestone review 1, finding 5: this used to join the dash, the field name and the value with
-# `\s*`, and `\s` matches a newline exactly like any other whitespace character -- with no
-# `re.DOTALL` needed, `:\s*(.*)$` could cross the line break after an EMPTY field's own colon and
-# capture the FOLLOWING line's text as if it were this field's value (an empty `- Rejected:`
-# immediately followed by `- State: s` read `Rejected` as `"- State: s"`, which is non-empty and
-# so passed as real content). `[ \t]*` -- horizontal whitespace only -- keeps every piece of this
-# match on the one line `(?m)^...$` already anchors it to.
+# A field's own value is the rest of its `- Field:` line (group 1) plus every line directly
+# after it that is itself indented -- a real hand-off can write `- Constraints:` with nothing on
+# that line and list the actual content as indented sub-bullets underneath (`  - one\n  - two`)
+# rather than cramming it onto one line; group 2 captures that whole indented block, stopping at
+# the first line with no leading whitespace at all (never crossing into the NEXT field's own
+# `- Field:` line, which always starts at column 0). `[ \t]*`/`[ \t]+` -- horizontal whitespace
+# only, never `\s`, which also matches a newline -- is what keeps an empty field (one with
+# neither same-line text nor an indented continuation) reading as empty rather than silently
+# picking up whatever follows it.
 _FIELD_LINE_RE = {
-    field: re.compile(r'(?m)^-[ \t]*' + re.escape(field) + r'[ \t]*:[ \t]*(.*)$')
+    field: re.compile(r'(?m)^-[ \t]*' + re.escape(field) + r'[ \t]*:[ \t]*(.*)$((?:\n[ \t]+.*)*)')
     for field in HANDOFF_FIELDS
 }
 
@@ -163,23 +165,25 @@ _FIELD_PLACEHOLDER_NORM = {field: _normalize(text) for field, text in _FIELD_PLA
 
 # A bare, generic placeholder a model might write instead of the template's own words -- "the
 # format's own field descriptions" is one named case in the plan; an empty or elliptical field is
-# the other ("empty, ... placeholders such as '...'"). Milestone review 1, finding 5: `none` and
-# `n/a` are deliberately NOT here -- "nothing was rejected" and "nothing needs the operator" are
-# real, legitimate answers to `Rejected`/`Ask`, never fillers. A real checkpoint on this machine
-# used `Ask: none` and was wrongly rejected by the earlier, broader set (docs/memory.md records
-# the read-only recount against copies of the real stores).
+# the other ("empty, ... placeholders such as '...'"). `none` and `n/a` are deliberately NOT
+# here, in any case and with or without a trailing period: "nothing was rejected" and "nothing
+# needs the operator" are real, legitimate answers to `Rejected`/`Ask`, never fillers, whether or
+# not a real session has happened to write exactly that word yet.
 _GENERIC_PLACEHOLDER_NORM = {'', '...', '…', '.', '-', '–', '—', 'tbd'}
 
 
 def field_values(body):
     """`{field: raw text}` for every `HANDOFF_FIELDS` member whose own `- Field:` line is present
     in `body`, matched the same way `extract_checkpoint`'s own `missing` check already matches a
-    line. A field absent from `body` entirely is simply absent from this dict."""
+    line. The value is the line's own tail PLUS any indented continuation lines directly below
+    it (`_FIELD_LINE_RE`'s own group 2), so a field written as a bare heading with its real
+    content in indented sub-bullets underneath still reads as non-empty. A field absent from
+    `body` entirely is simply absent from this dict."""
     values = {}
     for field in HANDOFF_FIELDS:
         match_obj = _FIELD_LINE_RE[field].search(body)
         if match_obj:
-            values[field] = match_obj.group(1).strip()
+            values[field] = (match_obj.group(1) + match_obj.group(2)).strip()
     return values
 
 
