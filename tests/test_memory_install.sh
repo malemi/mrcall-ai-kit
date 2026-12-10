@@ -206,3 +206,85 @@ print(register.state()['claude']['enabled'])
 grep -q 'foreign-stop"' "$test_home/.claude/settings.json"
 grep -q '; exit 0' "$test_home/.claude/settings.json"
 echo "a second install.sh run upgrades an already-registered client's stale hook command in place: PASS"
+
+# Review round 2, finding 1(a): declining the "Proceed?" prompt must leave an existing,
+# stale registration untouched -- the upgrade runs in the execute phase now, which a decline
+# never reaches at all.
+test_home="$TEST_ROOT/decline-no-upgrade"
+mkdir -p "$test_home/.config/opencode/plugins"
+install_memory "$test_home" claude copy >/dev/null
+HOME="$test_home" python3 "$test_home/.config/mrcall-ai-kit/memory/register.py" on claude >/dev/null
+python3 -c "
+import json
+path = '$test_home/.claude/settings.json'
+value = json.load(open(path))
+entry = '$test_home/.config/mrcall-ai-kit/recall'
+for event, groups in value['hooks'].items():
+    for group in groups:
+        for hook in group.get('hooks', []):
+            if hook.get('command', '').startswith('python3 \"' + entry + '\" hook'):
+                hook['command'] = f'python3 \"{entry}\" hook {event} --client claude'
+                hook.pop('timeout', None)
+json.dump(value, open(path, 'w'), indent=2)
+"
+before_stop="$(cat "$test_home/.claude/settings.json")"
+echo n | HOME="$test_home" "$KIT_DIR/install.sh" --environment claude --features memory \
+  --mode copy --on-exist overwrite >/dev/null
+after_stop="$(cat "$test_home/.claude/settings.json")"
+[[ "$before_stop" == "$after_stop" ]] || { echo "a declined install must not touch the registration" >&2; exit 1; }
+! grep -q '; exit 0' "$test_home/.claude/settings.json"
+echo "declining the install prompt leaves an existing registration untouched: PASS"
+
+# Review round 2, finding 1(b): an update from a copy-mode install whose own installed
+# register.py predates refresh_registered_commands/active_clients must still upgrade, using
+# the FRESH register.py this same run just installed, never the stale one it ran under before
+# the Installing phase.
+test_home="$TEST_ROOT/update-from-older-copy"
+mkdir -p "$test_home/.config/opencode/plugins"
+install_memory "$test_home" claude copy >/dev/null
+HOME="$test_home" python3 "$test_home/.config/mrcall-ai-kit/memory/register.py" on claude >/dev/null
+python3 -c "
+import json
+path = '$test_home/.claude/settings.json'
+value = json.load(open(path))
+entry = '$test_home/.config/mrcall-ai-kit/recall'
+for event, groups in value['hooks'].items():
+    for group in groups:
+        for hook in group.get('hooks', []):
+            if hook.get('command', '').startswith('python3 \"' + entry + '\" hook'):
+                hook['command'] = f'python3 \"{entry}\" hook {event} --client claude'
+                hook.pop('timeout', None)
+json.dump(value, open(path, 'w'), indent=2)
+"
+# Simulate the installed copy predating this version: replace it with a stub that has neither
+# function the upgrade needs. If the upgrade used THIS file, it would fail; the fix must
+# instead see the fresh one `install.sh`'s own Installing phase is about to overwrite it with.
+printf '%s\n' 'raise RuntimeError("this stub must never run: the upgrade must use the freshly installed register.py")' \
+  > "$test_home/.config/mrcall-ai-kit/memory/register.py"
+install_memory "$test_home" claude copy --on-exist overwrite >/dev/null
+after_enabled="$(HOME="$test_home" python3 -c "
+import importlib.util
+spec = importlib.util.spec_from_file_location('register', '$test_home/.config/mrcall-ai-kit/memory/register.py')
+register = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(register)
+print(register.state()['claude']['enabled'])
+")"
+[[ "$after_enabled" == "True" ]] || { echo "an update from an older copy-mode install must still upgrade, via the fresh register.py: $after_enabled" >&2; exit 1; }
+grep -q '; exit 0' "$test_home/.claude/settings.json"
+echo "an update from an older copy-mode install upgrades using the freshly installed register.py: PASS"
+
+# Review round 2, finding 2: the upgrade must keep the set of events a client already has
+# registered -- an opted-in PostToolUse hook must survive an UNRELATED install run that does
+# not itself set the opt-in, rather than being silently re-decided away.
+test_home="$TEST_ROOT/posttooluse-survives-unrelated-install"
+mkdir -p "$test_home/.config/opencode/plugins"
+install_memory "$test_home" claude copy >/dev/null
+MRCALL_KIT_SESSION_MEMORY_CLAUDE_POSTTOOLUSE_CHECKPOINT=on HOME="$test_home" \
+  python3 "$test_home/.config/mrcall-ai-kit/memory/register.py" on claude >/dev/null
+grep -q '"PostToolUse"' "$test_home/.claude/settings.json" \
+  || { echo "setup failed: PostToolUse was not registered" >&2; exit 1; }
+HOME="$test_home" "$KIT_DIR/install.sh" --environment claude --features doc-harness \
+  --mode copy --on-exist skip --yes >/dev/null
+grep -q '"PostToolUse"' "$test_home/.claude/settings.json" \
+  || { echo "an unrelated install must not remove an opted-in PostToolUse hook" >&2; exit 1; }
+echo "an opted-in PostToolUse hook survives an unrelated install run: PASS"

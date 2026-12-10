@@ -571,31 +571,6 @@ if $DO_MEMORY; then
     add_one "$SCRIPT_DIR/opencode/plugins/memory-delivery.js" "$KIT_GLOBAL/memory-opencode/memory-delivery.js"
   fi
 fi
-# Review finding 2: an install or an update must refresh an already-registered client's own
-# memory hook/plugin to the CURRENT form (e.g. the A1 fix's trailing `; exit 0`) in place, never
-# leave a stale command silently reported healthy. Unconditional on $DO_MEMORY -- this also runs
-# an UPDATE that does not reselect the feature this time, as long as it was registered by an
-# earlier run. `register.py on CLIENT` (`mutate_json`/`mutate_opencode`) only ever rewrites the
-# kit's OWN group, leaving a foreign hook or plugin on the same event untouched, the same
-# guarantee every other call to it already gives.
-MEMORY_REGISTER_PATH="$KIT_GLOBAL/memory/register.py"
-if [[ -f "$MEMORY_REGISTER_PATH" ]]; then
-  ACTIVE_MEMORY_CLIENTS="$(python3 -c "
-import importlib.util
-spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_PATH')
-register = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(register)
-print(' '.join(register.active_clients()))
-" 2>/dev/null || true)"
-  if [[ -n "$ACTIVE_MEMORY_CLIENTS" ]]; then
-    echo "Refreshing the memory hook/plugin registration already active for: $ACTIVE_MEMORY_CLIENTS"
-    if $DRY_RUN; then
-      python3 "$MEMORY_REGISTER_PATH" on $ACTIVE_MEMORY_CLIENTS --dry-run
-    else
-      python3 "$MEMORY_REGISTER_PATH" on $ACTIVE_MEMORY_CLIENTS
-    fi
-  fi
-fi
 if $DO_SCOPE; then
   add_one "$SCRIPT_DIR/shared/scripts/scope_guard.py" "$KIT_GLOBAL/scope-guard/scope_guard.py"
   add_one "$SCRIPT_DIR/shared/scripts/scope_guard_register.py" "$KIT_GLOBAL/scope-guard/scope_guard_register.py"
@@ -954,6 +929,47 @@ if [[ "$ON_EXIST" != skip && ${#RET_DST[@]} -gt 0 ]]; then
     retire_item "${RET_DST[$i]}" "${RET_SRC[$i]}"
     i=$((i+1))
   done
+fi
+
+# Review round 2, finding 1: this must run here, in the EXECUTE phase, after the Installing
+# loop above has actually written the new files -- never in the planning phase, which ran
+# against whatever `register.py` was PREVIOUSLY on disk (an update's own `active_clients()`
+# call used to fail against an older installed copy that predates it, silently, under the
+# `2>/dev/null || true` below this comment used to carry). Everything from the Confirm gate
+# above onward never runs at all once the operator declines, so an upgrade here never writes
+# anything a declined install should not have. Finding 2: the upgrade itself
+# (`register.refresh_registered_commands`) touches only the command/timeout of an event this
+# runtime ALREADY has registered -- never the SET of events, which `register.py on CLIENT`
+# would otherwise re-derive from THIS installer's own environment (an unrelated install with
+# no PostToolUse opt-in set would silently remove an operator's own already-registered,
+# opted-in PostToolUse hook). Unconditional on $DO_MEMORY -- this also runs an UPDATE that does
+# not reselect the feature this time, as long as it was registered by an earlier run. Any
+# failure here (a malformed installed `register.py`, a permission error) is never suppressed:
+# it propagates under this script's own `set -e`, exactly like every other write below.
+MEMORY_REGISTER_PATH="$KIT_GLOBAL/memory/register.py"
+if [[ -f "$MEMORY_REGISTER_PATH" ]]; then
+  ACTIVE_MEMORY_CLIENTS="$(python3 -c "
+import importlib.util
+spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_PATH')
+register = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(register)
+print(' '.join(register.active_clients()))
+")"
+  if [[ -n "$ACTIVE_MEMORY_CLIENTS" ]]; then
+    if $DRY_RUN; then
+      echo "  [dry]    refresh the memory hook command/timeout already active for: $ACTIVE_MEMORY_CLIENTS"
+    else
+      echo "Refreshing the memory hook command/timeout already active for: $ACTIVE_MEMORY_CLIENTS"
+      python3 -c "
+import importlib.util
+spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_PATH')
+register = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(register)
+for runtime in '$ACTIVE_MEMORY_CLIENTS'.split():
+    register.refresh_registered_commands(runtime, False)
+"
+    fi
+  fi
 fi
 
 if $DO_SCOPE; then

@@ -1699,6 +1699,44 @@ class StaleRegistrationTests(unittest.TestCase):
         register.mutate_json('claude', enable=True, dry_run=False)
         self.assertEqual(register.active_clients(), ['claude'])
 
+    def test_refresh_upgrades_a_stale_command_without_touching_the_event_set(self):
+        """Review round 2, finding 2: `register.py on CLIENT` (the OLD upgrade path) re-derives
+        the whole event SET from the CALLING process's own environment, so re-running it
+        without the `PostToolUse` opt-in silently drops an already-registered, opted-in
+        `PostToolUse` hook. `refresh_registered_commands` must upgrade only the command/timeout
+        of whatever is ALREADY in the file -- scanning the file's own keys directly, never
+        `events()`/`registered_events()`, both of which share that exact same opt-in-dependent
+        blind spot."""
+        env_name = register._CLAUDE_POSTTOOLUSE_OPT_IN_ENV
+        self._previous[env_name] = os.environ.get(env_name)
+        os.environ[env_name] = 'on'
+        try:
+            register.mutate_json('claude', enable=True, dry_run=False)
+        finally:
+            os.environ.pop(env_name, None)
+        settings = register.settings_path('claude')
+        before_raw = json.loads(settings.read_text())
+        self.assertIn('PostToolUse', before_raw['hooks'], 'setup must have registered PostToolUse')
+
+        # Downgrade Stop's own command, as if it were stale; the opt-in is OFF in this process
+        # now, matching an unrelated install's own environment.
+        for group in before_raw['hooks']['Stop']:
+            for hook in group.get('hooks', []):
+                if register.is_owned_command(hook.get('command')):
+                    hook['command'] = f'python3 "{register.recall_entry()}" hook Stop --client claude'
+                    hook.pop('timeout', None)
+        settings.write_text(json.dumps(before_raw))
+
+        changed = register.refresh_registered_commands('claude', False)
+        self.assertTrue(changed)
+        after_raw = json.loads(settings.read_text())
+        self.assertIn('PostToolUse', after_raw['hooks'],
+                      'an unrelated refresh must never remove an already-registered PostToolUse hook')
+        stop_hook = next(h for g in after_raw['hooks']['Stop'] for h in g['hooks']
+                         if register.is_owned_command(h.get('command')))
+        self.assertEqual(stop_hook['command'], register.command('Stop', 'claude'))
+        self.assertEqual(stop_hook['timeout'], register.GENERIC_HOOK_TIMEOUT_SECONDS)
+
 
 class SearchOutputTests(unittest.TestCase):
     """D6: a search hit prints a citable `op-` reference (not a locator) and a readable time

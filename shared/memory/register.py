@@ -269,13 +269,21 @@ def current_events(runtime: str) -> set[str]:
     (the trailing `; exit 0`, or a timeout an earlier version never set) -- must not be reported
     the same as a genuinely current one. `registered_events` alone cannot tell the two apart: it
     only asks whether SOME owned command is present under this event, by prefix, which the old
-    and the new form share equally. This asks the stronger question, event by event."""
+    and the new form share equally. This asks the stronger question, event by event.
+
+    Iterates `registered_events(runtime)` -- what is ACTUALLY present in the file -- never
+    `events(runtime)`, the set THIS process's own current environment would expect: an event
+    registered under a different environment (Claude's own PostToolUse, present only when the
+    mid-turn opt-in was set at `recall on claude` time) would otherwise never be checked at all
+    here, and so would be reported `stale` by `state()` below even when its own command/timeout
+    are, in fact, perfectly current -- the same confusion review round 2's own finding 2 names
+    for the upgrade path, now kept out of the read path too."""
     value = read_json(settings_path(runtime))
     hooks = value.get("hooks", {})
     if not isinstance(hooks, dict):
         return set()
     found = set()
-    for event in events(runtime):
+    for event in registered_events(runtime):
         groups = hooks.get(event)
         if not isinstance(groups, list):
             continue
@@ -287,6 +295,49 @@ def current_events(runtime: str) -> set[str]:
                 found.add(event)
                 break
     return found
+
+
+def refresh_registered_commands(runtime: str, dry_run: bool) -> bool:
+    """Review round 2, finding 2: upgrades ONLY the `command`/`timeout` of each event this
+    runtime ALREADY has one of the kit's own groups under, to whatever `hook_for` would write
+    right now -- never adds or removes an event, and never consults `events(runtime)` OR
+    `registered_events(runtime)` (both of which depend on the CALLING process's own
+    environment, e.g. Claude's mid-turn `PostToolUse` opt-in: `events()` only ever NAMES
+    `PostToolUse` when the opt-in is set in THIS process, and `registered_events()` only ever
+    CHECKS a key that `events()` names, so either one would silently skip a `PostToolUse` entry
+    that is genuinely still in the file while this process's own opt-in happens to be off) to
+    decide the set of events to touch at all. Scanning every key `hooks` itself actually holds
+    -- the exact same reason `mutate_json`'s own loop already scans `set(hooks) | expected`,
+    never `expected` alone -- is what lets an unrelated install (no opt-in set) still find and
+    refresh an opted-in `PostToolUse` hook instead of leaving it untouched by accident or,
+    through the OLDER upgrade path this replaces (`recall on RUNTIME`, which re-derives the
+    whole event SET from the same environment), removing it outright. `opencode` has no
+    per-event command/timeout to refresh at all (its own group is a single symlink,
+    `mutate_opencode`'s own concern); this is always a no-op for it. Returns whether anything
+    actually changed."""
+    if runtime == "opencode":
+        return False
+    path = settings_path(runtime)
+    value = read_json(path)
+    hooks = value.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    changed = False
+    for event, groups in hooks.items():
+        if not isinstance(groups, list):
+            continue
+        expected = hook_for(event, runtime)
+        for group in groups:
+            owned = _owned_hook_in_group(group)
+            if owned is None:
+                continue
+            if owned.get("command") != expected.get("command") or owned.get("timeout") != expected.get("timeout"):
+                owned["command"] = expected["command"]
+                owned["timeout"] = expected["timeout"]
+                changed = True
+    if changed:
+        atomic_json(path, value, dry_run)
+    return changed
 
 
 def json_enabled(runtime: str) -> bool:
