@@ -343,6 +343,23 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
     historical = store.get_file_state(catalog, client, entry.path, entry.session_id, root)
     previous = None if rebuild else historical
     if previous and previous.get('inode') == token_a and previous.get('size') == token_b and previous.get('status') in ('complete', 'unrelated'):
+        if previous.get('own_belongs') is None:
+            # Review round 2, finding 3: a catalog row written before the `own_belongs` column
+            # existed (migrated in as NULL, never a live decision) -- or whose own live
+            # resolution simply could not decide at that earlier time -- stays NULL forever once
+            # this exact file stops changing, since THIS skip-check is precisely what keeps it
+            # from ever being read again. This is the one remaining chance to backfill it: a
+            # cheap, no-file-read live resolution from the SAME `working_dir` this row already
+            # stored, written back through `put_file_state`'s own COALESCE (never clobbering a
+            # row some other call already resolved in the meantime). A resolution that still
+            # cannot decide leaves it NULL, exactly as before, tried again on the next skip.
+            backfilled = _belongs(previous.get('working_dir'), root)
+            if backfilled is not None:
+                store.put_file_state(catalog, client, entry.path, root, previous.get('kind') or 'session',
+                                     entry.session_id, token_a, token_b, previous.get('cursor'),
+                                     previous['status'], time.time(), previous.get('working_dir'),
+                                     own_belongs=backfilled)
+                catalog.commit()
         return {'files_skipped': 1}
     cursor = previous.get('cursor') if previous else None
     cursor = json.loads(cursor) if isinstance(cursor, str) else None
