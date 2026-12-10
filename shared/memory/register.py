@@ -226,20 +226,52 @@ def _codex_trust_table() -> dict[str, object]:
     return state if isinstance(state, dict) else {}
 
 
+def _owned_hook_location(runtime: str, event: str) -> "tuple[int, int] | None":
+    """`(group_index, hook_index)` of the kit's OWN hook inside `event`'s own list of groups in
+    `runtime`'s hooks file, located by content (`is_owned_group`'s own test, and a `command`
+    match against the exact entry `_owned_hook_in_group` already extracts) -- never assumed to
+    sit at `0, 0`. Milestone review 1, finding 3: `mutate_json` appends the kit's own group
+    AFTER every group already present for that event, so a foreign hook the kit itself also
+    registers in the same file (the scope guard's own `SessionEnd`, `auto_av`'s own `Stop`) can
+    push the kit's group to index 1 or later; a fixed `0:0` would then read THAT foreign group's
+    own trust entry and report it as the kit's. `None` when this event has no owned group in
+    the file at all."""
+    value = read_json(settings_path(runtime))
+    hooks = value.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return None
+    groups = hooks.get(event)
+    if not isinstance(groups, list):
+        return None
+    for group_index, group in enumerate(groups):
+        owned = _owned_hook_in_group(group)
+        if owned is None:
+            continue
+        hook_list = group.get("hooks") if isinstance(group, dict) else None
+        if isinstance(hook_list, list):
+            for hook_index, item in enumerate(hook_list):
+                if item is owned:
+                    return group_index, hook_index
+        return group_index, 0
+    return None
+
+
 def codex_trust(events_to_check: "tuple[str, ...] | None" = None) -> dict[str, object]:
     """Whether the operator has trusted the kit's own Codex hook definitions, read from Codex's
-    own `config.toml` (never written here). The kit's own hook always sits at group 0, hook 0 of
-    its event (`mutate_json` always writes exactly one group of one hook per event), so this
-    reads that one composite key per event -- it never computes or compares a hash itself,
-    because how Codex derives its own `trusted_hash` from a hook's definition is not established
-    (docs/memory.md: "current definition match not verified").
+    own `config.toml` (never written here). The kit's own hook's actual position within its own
+    event -- never assumed to be group 0, hook 0 -- is located first (`_owned_hook_location`,
+    milestone review 1, finding 3), then that one composite key is read; this never computes or
+    compares a hash itself, because how Codex derives its own `trusted_hash` from a hook's
+    definition is not established (docs/memory.md: "current definition match not verified").
 
     Returns `{"entries": {event: {"trusted_hash": str|None, "enabled": bool}}, "missing": [...],
     "disabled": [...]}`: `missing` names an event in `events_to_check` (default `CODEX_EVENTS`)
-    with no trust entry at all; `disabled` names one whose own entry sets `enabled = false`
-    (Codex's own default, absent `enabled`, is trusted and on -- real evidence: this machine's
-    own `config.toml` entries with no `enabled` key sit right beside one that explicitly sets
-    `enabled = false`)."""
+    with no owned group registered at all, or none at the key its own located position names;
+    `disabled` names one whose own entry sets `enabled = false` (Codex's own `config.toml` makes
+    this field optional per entry, defaulting to trusted and on when absent -- a real `config.
+    toml` on this machine has shown an entry with no `enabled` key sitting beside one that
+    explicitly sets `enabled = false`, confirming the field is genuinely per-entry rather than
+    file-wide)."""
     events_to_check = events_to_check if events_to_check is not None else CODEX_EVENTS
     table = _codex_trust_table()
     hooks_path = str(codex_hooks_path())
@@ -248,8 +280,13 @@ def codex_trust(events_to_check: "tuple[str, ...] | None" = None) -> dict[str, o
     disabled: list[str] = []
     for event in events_to_check:
         snake = _CODEX_EVENT_SNAKE_CASE.get(event)
-        key = f"{hooks_path}:{snake}:0:0" if snake else None
-        row = table.get(key) if key else None
+        location = _owned_hook_location("codex", event) if snake else None
+        if location is None:
+            missing.append(event)
+            continue
+        group_index, hook_index = location
+        key = f"{hooks_path}:{snake}:{group_index}:{hook_index}"
+        row = table.get(key)
         if not isinstance(row, dict):
             missing.append(event)
             continue
