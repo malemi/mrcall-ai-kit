@@ -360,27 +360,40 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
     model = model or entry.model
     session_id = (result.cursor or {}).get('session_id') if isinstance(result.cursor, dict) else None
     session_id = session_id or entry.session_id
-    own_belongs = _belongs(working_dir, root)
-    if own_belongs is None and historical and historical.get('status') in ('complete', 'partial'):
-        # Task A3/e10: this project's own catalog already recorded this exact file as belonging
-        # here, from an earlier import -- read above into `historical` specifically for this
-        # fallback, unconditionally of `rebuild`. A LIVE resolution that cannot decide at all
-        # (`_belongs` returning `None`: no working directory recorded, or `paths.project_root`
-        # itself failing -- most often because a linked worktree was removed after the session
-        # ran) must not retract that earlier, positive finding: "`--rebuild` re-derives every
-        # record from the client files again" (docs/memory.md) describes re-reading the SAME
-        # client files, not re-litigating a project's own membership against whatever the
-        # filesystem happens to look like today -- the session's own record is the only copy of
-        # it once its worktree is gone, so losing it here is data loss, never a legitimate
-        # correction (docs/memory.md, "Limits": "a `--rebuild`" clause). A live resolution that
-        # actually succeeds and confidently names a DIFFERENT, still-existing project (`_belongs`
-        # returning `False`) still overrides history: that is a real move, not a vanished path.
-        own_belongs = True
+    # `live_own_belongs` is kept distinct from `effective_own_belongs` below and is the ONLY
+    # value ever persisted to the catalog's own `own_belongs` column (`store.put_file_state`):
+    # review finding 1 found the previous fallback borrowing `status` instead -- 'complete' is
+    # written just as readily for a session that only TOUCHED one of this project's files from
+    # an unrelated directory (`belongs = bool(effective_own_belongs or turns)` below), and, since task A4,
+    # 'partial' is written for a session that does not belong at all whenever its read is cut
+    # short -- neither is evidence that the directory itself ever belonged here. Persisting the
+    # raw, undecorated result of THIS call's own resolution, never the fallback's own borrowed
+    # answer, is what keeps that column honest for every future call to consult.
+    live_own_belongs = _belongs(working_dir, root)
+    effective_own_belongs = live_own_belongs
+    if live_own_belongs is None and historical and historical.get('own_belongs') == 1:
+        # Task A3/e10: this project's own catalog already recorded, from an EARLIER call whose
+        # own live resolution reached a definite `True` (never borrowed from `status`), that
+        # this exact file's own working directory belonged here -- read above into `historical`
+        # specifically for this fallback, unconditionally of `rebuild`. A LIVE resolution that
+        # cannot decide at all now (`_belongs` returning `None`: no working directory recorded,
+        # or `paths.project_root` itself failing -- most often because a linked worktree was
+        # removed after the session ran) must not retract that earlier, positive finding:
+        # "`--rebuild` re-derives every record from the client files again" (docs/memory.md)
+        # describes re-reading the SAME client files, not re-litigating a project's own
+        # membership against whatever the filesystem happens to look like today -- the
+        # session's own record is the only copy of it once its worktree is gone, so losing it
+        # here is data loss, never a legitimate correction (docs/memory.md, "Limits": "a
+        # `--rebuild`" clause). A live resolution that actually succeeds and confidently names a
+        # DIFFERENT, still-existing project (`_belongs` returning `False`) still overrides
+        # history: that is a real move, not a vanished path.
+        effective_own_belongs = True
     # A turn whose working directory is elsewhere still belongs to `root` when it changed one of
     # this project's own files (gap I: "a session started in a parent directory" — a turn run
     # from a meta-repository that edited a file inside this child repository).
-    turns = result.turns if own_belongs else [turn for turn in result.turns if _touches(turn, root, working_dir)]
-    belongs = bool(own_belongs or turns)
+    turns = (result.turns if effective_own_belongs
+            else [turn for turn in result.turns if _touches(turn, root, working_dir)])
+    belongs = bool(effective_own_belongs or turns)
     for finding in result.findings:
         detail = finding.get('detail') if isinstance(finding, dict) else finding.detail
         kind = finding.get('kind') if isinstance(finding, dict) else finding.kind
@@ -399,7 +412,7 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
         # all, exactly as if that call had not run, and the next one redoes it from scratch.
         project_db.execute('BEGIN')
         turn_ids = {turn.id for turn in turns}
-        messages = result.messages if own_belongs else [message for message in result.messages if message.turn_id in turn_ids]
+        messages = result.messages if effective_own_belongs else [message for message in result.messages if message.turn_id in turn_ids]
         ats = [message.at for message in messages if message.at is not None]
         ats += [turn.started_at for turn in turns if turn.started_at is not None]
         first_at = min(ats) if ats else None
@@ -484,12 +497,12 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
         for turn in turns:
             if store.upsert_turn(project_db, client, session_id, turn):
                 stats['turns_added'] += 1
-        if own_belongs:
+        if effective_own_belongs:
             for compaction in result.compactions:
                 if store.insert_compaction(project_db, client, session_id, compaction):
                     stats['compactions_added'] += 1
             # M3: every turn's own final answer is checked for the delimited hand-off -- scoped
-            # to `own_belongs`, like compactions just above, because a checkpoint is the SESSION's
+            # to `effective_own_belongs`, like compactions just above, because a checkpoint is the SESSION's
             # own account, which belongs to the project that is its own working directory, never
             # to a project it only happened to touch a file in. Checked on every client alike,
             # whether the hand-off arrived as a continuation turn the Stop-block asked for
@@ -525,8 +538,15 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
     # so an incomplete read is always resumed from `result.cursor` regardless of what little it
     # managed to classify so far.
     status = 'partial' if result.incomplete else ('unrelated' if not belongs else 'complete')
+    # Review finding 1: `own_belongs=live_own_belongs`, never `effective_own_belongs` or
+    # `belongs` -- only this call's own, undecorated live resolution is ever written to the
+    # catalog's `own_belongs` column, so a later call's fallback can trust it as genuine
+    # evidence rather than something an earlier fallback (or a touch-only `belongs`) already
+    # laundered into looking the same. `put_file_state` itself preserves the existing stored
+    # value whenever this round's own resolution is `None` (COALESCE), so a worktree's removal
+    # never erases what an earlier, successful resolution already established.
     store.put_file_state(catalog, client, entry.path, root, 'session', session_id, token_a, token_b,
-                         result.cursor, status, time.time(), working_dir)
+                         result.cursor, status, time.time(), working_dir, own_belongs=live_own_belongs)
     catalog.commit()
     return stats
 

@@ -3596,6 +3596,124 @@ class HistoricalBelongingSurvivesARemovedWorktreeTests(unittest.TestCase):
                                    'worktree directory is gone -- the record is the only copy left')
 
 
+class HistoricalBelongingFallbackDoesNotMisattributeTests(unittest.TestCase):
+    """Milestone review finding 1: the e10 fallback above must rest on evidence that the
+    session's OWN working directory resolved to this project at an earlier import -- never on
+    `status`, which is written 'complete' just as readily for a session that only touched one
+    of this project's files from an unrelated directory (review f1), and, since task A4, written
+    'partial' for a session that does not belong at all whenever its read is cut short (review
+    f2). Both reproductions are the review's own `rev/f1.py`/`rev/f2.py`, inlined here."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.outside = self.base / 'not-a-repo'
+        self.outside.mkdir()
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects/-fxattr').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+        # The reader takes a session's own id from its FILE's name when the cursor carries none
+        # of its own -- the filename must equal each test's own `sessionId` field exactly.
+        self.session_path = self.claude_home / 'projects/-fxattr/sx.jsonl'
+
+    def test_f1_a_touch_only_complete_status_does_not_grant_later_unrelated_turns(self):
+        """A session outside any repository (own_belongs can never resolve True for it) whose
+        FIRST turn edits a project file -- real belonging via `_touches`, not via its own
+        directory -- must not let a LATER, unrelated turn of the same session in just because
+        the catalog row the first turn earned reads 'complete'."""
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'u1', 'sessionId': 'sx', 'timestamp': '2026-02-01T00:00:00Z',
+                'cwd': str(self.outside), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXATTR-ONE edits the project'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'a1', 'sessionId': 'sx', 'timestamp': '2026-02-01T00:00:05Z',
+                'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn', 'content': [
+                    {'type': 'text', 'text': 'edited'},
+                    {'type': 'tool_use', 'id': 't1', 'name': 'Edit',
+                     'input': {'file_path': str(self.repo / 'f'), 'old_string': 'a', 'new_string': 'b'}}]}}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        texts = [row[0] for row in conn.execute('SELECT text FROM messages ORDER BY at')]
+        conn.close()
+        self.assertEqual(texts, ['FXATTR-ONE edits the project'])
+
+        with open(self.session_path, 'a') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'u2', 'sessionId': 'sx', 'timestamp': '2026-02-01T00:10:00Z',
+                'cwd': str(self.outside), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXATTR-TWO private unrelated work'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'a2', 'sessionId': 'sx', 'timestamp': '2026-02-01T00:10:05Z',
+                'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn',
+                           'content': [{'type': 'text', 'text': 'unrelated answer'}]}}) + '\n')
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        texts = [row[0] for row in conn.execute('SELECT text FROM messages ORDER BY at')]
+        conn.close()
+        self.assertEqual(texts, ['FXATTR-ONE edits the project'],
+                         'the unrelated second turn must never be attributed to this project')
+
+        importer.import_project(self.repo, env=self.env, clients=['claude'], rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        texts = [row[0] for row in conn.execute('SELECT text FROM messages ORDER BY at')]
+        conn.close()
+        self.assertEqual(texts, ['FXATTR-ONE edits the project'],
+                         'a rebuild must not resurrect the unrelated turn either')
+
+    def test_f2_a_cut_short_partial_status_does_not_grant_an_unrelated_session(self):
+        """A session outside any repository that never touches the project at all, whose first
+        read is cut short (task A4's own 'partial' status), must not be treated as belonging
+        here later just because 'partial' is in the same fallback-eligible set 'complete' is."""
+        session_path = self.claude_home / 'projects/-fxattr/sy.jsonl'
+        with open(session_path, 'w') as handle:
+            for index in range(150):
+                handle.write(json.dumps({
+                    'type': 'user', 'uuid': f'u{index}', 'sessionId': 'sy',
+                    'timestamp': f'2026-02-01T00:{index // 60:02d}:{index % 60:02d}Z', 'cwd': str(self.outside),
+                    'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                    'message': {'role': 'user', 'content': f'FXATTR-UNRELATED-{index:03d}'}}) + '\n')
+                handle.write(json.dumps({
+                    'type': 'assistant', 'uuid': f'a{index}', 'sessionId': 'sy',
+                    'timestamp': f'2026-02-01T00:{index // 60:02d}:{index % 60:02d}Z',
+                    'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn',
+                               'content': [{'type': 'text', 'text': 'ok'}]}}) + '\n')
+
+        from memory import importer as importer_module
+        real_import_entry = importer_module._import_entry
+
+        def forced_expired_deadline(*args, **kwargs):
+            kwargs['deadline'] = time.monotonic() - 1
+            return real_import_entry(*args, **kwargs)
+
+        importer_module._import_entry = forced_expired_deadline
+        try:
+            importer.import_project(self.repo, env=self.env, clients=['claude'])
+        finally:
+            importer_module._import_entry = real_import_entry
+        catalog = store.open_catalog_db(self.env)
+        try:
+            row = catalog.execute(
+                "SELECT status, own_belongs FROM files WHERE client='claude' AND session_id='sy'").fetchone()
+        finally:
+            catalog.close()
+        self.assertEqual(row['status'], 'partial')
+        self.assertNotEqual(row['own_belongs'], 1,
+                            "a cut-short read of an unrelated session must never record own_belongs=1")
+
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        count = conn.execute("SELECT count(*) FROM messages WHERE session_id='sy'").fetchone()[0]
+        conn.close()
+        self.assertEqual(count, 0, 'the unrelated session must never land in this project store')
+
+
 class StableReferenceAcrossRebuildTests(unittest.TestCase):
     """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
     message's reference "survives ... a `--rebuild` of the store") must hold even when the

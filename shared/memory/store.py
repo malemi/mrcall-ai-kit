@@ -147,10 +147,20 @@ def _migrate_v2_to_v3(conn):
 
 CATALOG_SCHEMA = """
 PRAGMA journal_mode=WAL;
+-- `own_belongs` (review finding 1): the last time `importer._belongs` reached a DEFINITE
+-- answer for this exact (client, path, session_id, project_root) row -- 1 when a live
+-- resolution of the session's own working directory actually named this project, 0 when it
+-- named a different one, NULL when it has never been decided either way (including every row
+-- written before this column existed, by a plain `ALTER TABLE ... ADD COLUMN`, which SQLite
+-- fills with NULL). Never set to 1 merely because `status` happened to be 'complete' or
+-- 'partial': both of those are written just as readily for a session that only TOUCHED one of
+-- this project's files from an unrelated working directory (`belongs = bool(own_belongs or
+-- turns)`), or, since task A4, for a session that does not belong at all whose read was cut
+-- short -- neither is evidence that the directory itself ever belonged here.
 CREATE TABLE IF NOT EXISTS files(
     client TEXT NOT NULL, path TEXT NOT NULL, session_id TEXT NOT NULL, project_root TEXT NOT NULL,
     kind TEXT NOT NULL, inode INTEGER, size INTEGER, cursor TEXT, status TEXT, last_scanned_at REAL,
-    working_dir TEXT,
+    working_dir TEXT, own_belongs INTEGER,
     PRIMARY KEY(client, path, session_id, project_root));
 CREATE TABLE IF NOT EXISTS findings(
     client TEXT, path TEXT, kind TEXT, detail TEXT, at REAL);
@@ -387,6 +397,14 @@ def open_catalog_db(env=None):
     path = paths.catalog_db_path(env)
     conn = _busy_connect(path)
     conn.executescript(CATALOG_SCHEMA)
+    # Additive migration (review finding 1): `CREATE TABLE IF NOT EXISTS` above never alters an
+    # existing `files` table, so a catalog from before this column existed needs its own
+    # `ALTER TABLE`. Every existing row gets NULL -- "never decided" -- exactly the same meaning
+    # `own_belongs` already gives a row this version writes fresh but whose live resolution
+    # could not decide; nothing in `_import_entry`'s own fallback ever treats NULL as 1.
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(files)')}
+    if 'own_belongs' not in columns:
+        conn.execute('ALTER TABLE files ADD COLUMN own_belongs INTEGER')
     paths.ensure_private_file_mode(path)
     return conn
 
@@ -612,16 +630,26 @@ def get_file_state(catalog_conn, client, path, session_id, project_root):
     return dict(row) if row else None
 
 
-def put_file_state(catalog_conn, client, path, project_root, kind, session_id, inode, size, cursor, status, now, working_dir=None):
+def put_file_state(catalog_conn, client, path, project_root, kind, session_id, inode, size, cursor, status, now,
+                   working_dir=None, own_belongs=None):
+    """`own_belongs` (review finding 1) is the ONE piece of evidence `_import_entry`'s own
+    worktree-removal fallback may ever trust: `True`/`False` when this call's own live
+    resolution of the session's working directory reached a definite answer this round (written
+    through, overwriting whatever was there), or `None` when it could not decide at all (the
+    existing stored value, including a genuine earlier `True`, is preserved rather than
+    overwritten with "unknown") -- never conflated with `status`, which is written the same way
+    regardless of whether the directory itself ever belonged here."""
+    own_belongs_value = None if own_belongs is None else int(bool(own_belongs))
     catalog_conn.execute("""
-        INSERT INTO files(client, path, session_id, project_root, kind, inode, size, cursor, status, last_scanned_at, working_dir)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO files(client, path, session_id, project_root, kind, inode, size, cursor, status, last_scanned_at, working_dir, own_belongs)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(client, path, session_id, project_root) DO UPDATE SET
             inode=excluded.inode, size=excluded.size,
             cursor=excluded.cursor, status=excluded.status, last_scanned_at=excluded.last_scanned_at,
-            working_dir=COALESCE(excluded.working_dir, working_dir)
+            working_dir=COALESCE(excluded.working_dir, working_dir),
+            own_belongs=COALESCE(excluded.own_belongs, own_belongs)
     """, (client, str(path), session_id, str(project_root), kind, inode, size,
-          json.dumps(cursor) if cursor is not None else None, status, now, working_dir))
+          json.dumps(cursor) if cursor is not None else None, status, now, working_dir, own_belongs_value))
 
 
 def forget_project(catalog_conn, project_root):
