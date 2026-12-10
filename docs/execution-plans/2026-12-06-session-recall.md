@@ -2065,6 +2065,47 @@ verification log and reproduction scripts are now actually kept there too, under
 paragraph itself names. Each of the four findings has its own regression test, confirmed to fail
 against the reviewed commits and pass against the repair.
 
+### Milestone review 2 of the round-1 repair: five further findings, repaired
+
+A fresh milestone review of the four commits above (full text kept as `review-2.md` under the
+same `review-defects/` directory, with three further reproductions, `f6`/`f7`/`f8`) returned
+REVISE with five blocking findings and one still-false documentation sentence, each reproduced
+and re-checked the same way: (1) `install.sh`'s own auto-upgrade ran in the planning phase,
+before the operator confirmed and before the new files were on disk, so a declined install
+still rewrote the client's configuration, and an update from a copy-mode install ran the OLD
+installed `register.py` (no `active_clients`), with the resulting error suppressed and nothing
+upgraded or reported -- fixed by moving the whole step into the execute phase, after the
+Installing/Retiring loops, where everything past the Confirm gate already never runs for a
+decline, using the register.py the SAME run just installed, with the suppression removed so a
+genuine failure now propagates under the script's own `set -e`. (2) The upgrade re-registered
+with `recall on CLIENT`, which re-derives the whole event set from the INSTALLER's own
+environment, so an unrelated install with no `PostToolUse` opt-in set silently removed an
+operator's own already-registered, opted-in `PostToolUse` hook -- fixed by a new, narrower
+function, `register.refresh_registered_commands`, that rewrites only the command/timeout of
+whatever event the file ALREADY has a group under, found by scanning the file's own keys
+directly (the same reason `mutate_json`'s own loop already does this, never `events()`/
+`registered_events()`, both of which share the installer-environment blind spot this finding is
+about). (3) The migration fills `files.own_belongs` with NULL for a catalog row an earlier
+version of the kit already wrote, and the unchanged-file skip check never rewrites a finished
+session's own row, so every session recorded before this column existed kept NULL forever and
+lost e10's own protection -- the review's own `rev/f6.py` reproduced it directly against a real
+pre-fix catalog. Fixed by backfilling `own_belongs`, from the row's own already-stored
+`working_dir`, with no file read at all, at the exact point the skip check is about to pass the
+row by. (4) `apply_preserved_store_only_records` restored a turn/compaction/checkpoint whenever
+the fresh pass simply did not reproduce it, which included a session the fresh pass READ and
+correctly decided had genuinely moved to a different, still-existing project (the review's own
+`rev/f7.py`: a session's own working directory became its own git repository) -- leaving an
+orphan turn, still searchable, that only `recall forget` could ever remove. Fixed by a new
+check, `store._session_moved_away`, consulting this project's own catalog for a confident,
+live `own_belongs=0` for that exact session before restoring anything of its at all. (5) The
+documentation still claimed a rebuild never discards what no client file can reproduce, directly
+contradicted two paragraphs later by its own admission that a non-operator message is lost, and
+separately claimed only a "still-unanswered" checkpoint request survives when the code restores
+every one, answered or not -- both corrected to state exactly what the code does. Each of the
+five findings has its own regression test (a Python unit test for each of the five, plus three
+new `install.sh` shell-test blocks for the two install-path findings), confirmed to fail against
+the reviewed commits and pass against the repair.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

@@ -91,24 +91,29 @@ id — does not always survive a rebuild either: a session whose own file has si
 recreated by the history-only path under its own, always-different numbering, never the original
 file-sourced id; that recreated row is found by its stable reference and keeps its own
 reconciliation record exactly as if the identity triple had matched directly. **What `--rebuild`
-means when the client's own source is gone:** the record is the only copy of that session once
-its file or its worktree is gone, so re-deriving "from the client files alone" never means
-discarding what no client file can reproduce any more. A session whose own working directory was
-a linked worktree later removed keeps the record this project's own catalog already built for it,
-even though a live resolution of that directory can no longer decide anything at all; a live
-resolution that genuinely succeeds and names a different, still-existing project still overrides
-it, since that is a real move, not a vanished path. Everything else the store alone holds for a
-turn — its final answer, the files and commands it recorded — and every compaction, checkpoint,
-after-compaction delivery and still-unanswered checkpoint request survives the same way: a
-rebuild keeps whichever of these the fresh pass could not reproduce, verbatim, rather than
-dropping it because no client file can reproduce it any more. An after-compaction delivery and a
-checkpoint request keep this guarantee unconditionally, session file present or not, since
-neither is ever written by the import at all — only a hook or the OpenCode plugin writes them,
-outside any import — so every rebuild would otherwise empty both regardless. What a rebuild still
-cannot recover once the session file is gone is a message that is not the operator's own (a
-`kit`, `client`, `inter-agent` or `unknown` origin): only an operator message has the
-history-only path above to fall back on, so a non-operator message is lost the same way the
-whole session would be without that path. `recall forget` followed by `recall import` derives
+means when the client's own source is gone:** a session whose own file is simply gone, or whose
+own working directory was a linked worktree later removed, keeps everything the store alone holds
+for it, since the record is the only copy left and no fresh pass can tell it apart from one the
+file genuinely never had. A session whose own working directory the fresh pass CAN still
+resolve, and resolves to a different, still-existing project, is the opposite case: that is a real
+move, and nothing of that session's own is kept in a project it just, correctly, left — a
+`--rebuild` is exactly how a genuine move is reflected here, the one way these records are ever
+removed short of `recall forget`.
+
+What survives for a session the fresh pass cannot read at all (the file is gone, or a linked
+worktree keeps it from resolving): every operator message, by its own stable reference and
+reconciliation state, as above; a turn's own final answer, files and commands; every compaction;
+every checkpoint's own hand-off text; every after-compaction delivery; and every checkpoint
+request, answered or not — `apply_preserved_store_only_records` restores all five record kinds
+verbatim whenever the fresh pass did not reproduce them itself, with no distinction between an
+answered request and one still waiting. An after-compaction delivery and a checkpoint request
+keep this guarantee unconditionally regardless of why the fresh pass found nothing, since neither
+is ever written by the import at all — only a hook or the OpenCode plugin writes them, outside any
+import — so every rebuild would otherwise empty both regardless of whether the session file
+exists. What a rebuild still cannot recover once the session file is gone is a message that is not
+the operator's own (a `kit`, `client`, `inter-agent` or `unknown` origin): only an operator message
+has the history-only path above to fall back on, so a non-operator message is lost the same way
+the whole session would be without that path. `recall forget` followed by `recall import` derives
 everything from the client files alone, with no record left to fall back to.
 
 A Claude Code session whose own file the client has already deleted is still imported from
@@ -213,13 +218,19 @@ older `recall on` run must be re-registered**: `recall status` (`register.state(
 registered event's own command and timeout against what this version would write right now, not
 only whether the kit's own prefix is present, and reports `enabled: false` with a `todo` entry
 naming the exact fix whenever they differ — an old-form registration is never shown as healthy.
-Running `recall on` again for each already-active client replaces the stored command with the
-current form in place, leaving a foreign hook on the same event untouched; `install.sh` now does
-this on its own, for every client it finds already registered, on every install or update of the
-kit, so the usual path needs no manual step. On Codex specifically, re-registering changes the
-hashed hook definition the operator trusted before (`command`, `timeout` and the rest; see the
-hook-trust paragraph above), so it must be trusted again there too — the same one-time step as a
-fresh registration. A command a person runs (`recall import`, a search, `recall status`) creates the project's store
+The operator's own manual fix, `recall on` run again for the named client, re-derives and
+replaces the whole registration, event set included, under whatever environment that run itself
+sees. `install.sh`, on every install or update, instead calls a narrower upgrade
+(`register.refresh_registered_commands`) for every client it finds already registered, in the
+execute phase, after the operator has confirmed and the new files are on disk: it rewrites only
+the `command`/`timeout` of an event that client already has, by scanning the registration file's
+own keys directly, never the set `recall on` would derive from the installer's own environment —
+an unrelated install run, with no mid-turn opt-in set, must not silently remove an operator's own
+already-registered, opted-in `PostToolUse` hook, which re-running `recall on` under that same
+environment would. Either way leaves a foreign hook on the same event untouched. On Codex
+specifically, either path changes the hashed hook definition the operator trusted before
+(`command`, `timeout` and the rest; see the hook-trust paragraph above), so it must be trusted
+again there too — the same one-time step as a fresh registration. A command a person runs (`recall import`, a search, `recall status`) creates the project's store
 on first use, in any repository. A hook and the OpenCode plugin create one at their first event
 only when the repository carries the harness profile (`docs/.doc-profile`). The startup text never
 creates one.
