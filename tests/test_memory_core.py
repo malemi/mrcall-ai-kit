@@ -3561,20 +3561,22 @@ class LayoutMigrationV2ToV3Tests(unittest.TestCase):
         conn.close()
 
 
-def _build_v3_store(root, env):
-    """A v3-shaped store (every real project store on this machine before M4): the CURRENT
-    `PROJECT_SCHEMA` minus `sessions.name`, which M4 adds. Built by hand, never by reusing the
-    current schema, so `test_v3_store_opens_without_rebuild_and_keeps_every_row` actually
-    exercises `_migrate_v3_to_v4` rather than starting from the already-current shape."""
+def _build_pre_name_store(root, env):
+    """A store shaped exactly like every real project store on this machine before M4's
+    `sessions.name`: the CURRENT `PROJECT_SCHEMA` minus that one column, still at layout
+    version 3 (milestone review 1, finding 4: `sessions.name` is additive at the SAME layout
+    version, never a bump -- this builds the pre-column shape by hand, never by reusing the
+    current schema, so the tests below actually exercise `_ensure_sessions_name_column` rather
+    than starting from the already-current shape)."""
     path = paths.project_db_path(root, env)
     conn = store._busy_connect(path)
-    v3_schema = store.PROJECT_SCHEMA.replace(
+    pre_name_schema = store.PROJECT_SCHEMA.replace(
         'first_at REAL, last_at REAL, last_context_tokens INTEGER, last_context_window INTEGER,\n'
         '    name TEXT,\n    PRIMARY KEY(client, session_id));',
         'first_at REAL, last_at REAL, last_context_tokens INTEGER, last_context_window INTEGER,\n'
         '    PRIMARY KEY(client, session_id));')
-    assert 'name TEXT' not in v3_schema, 'the v3 fixture schema must not already carry sessions.name'
-    conn.executescript(v3_schema)
+    assert 'name TEXT' not in pre_name_schema, 'the fixture schema must not already carry sessions.name'
+    conn.executescript(pre_name_schema)
     conn.execute('INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at) '
                 "VALUES('claude', 's1', '/tmp/x', 'interactive', 'm', 1.0, 2.0)")
     conn.execute("INSERT INTO checkpoints(client, session_id, at, text, state, turn_id, context_tokens, "
@@ -3585,11 +3587,13 @@ def _build_v3_store(root, env):
     conn.close()
 
 
-class LayoutMigrationV3ToV4Tests(unittest.TestCase):
-    """M4 ("First deliverable"): every real project store on this machine was at layout version
-    3 when this milestone added `sessions.name` -- opening one must not raise `LayoutMismatch`
-    and must not require `--rebuild`, the same guarantee `LayoutMigrationV2ToV3Tests` already
-    pins for the v2->v3 step."""
+class SessionsNameColumnIsAdditiveAtTheSameLayoutVersionTests(unittest.TestCase):
+    """Milestone review 1, finding 4: a version BUMP for `sessions.name` made an installed OLDER
+    copy of this module refuse every store this version had touched (`LayoutMismatch`, with no
+    real incompatibility -- the older code never selects the column by name at all), breaking
+    the plan's own rollback claim ("the stored names are additive"). `sessions.name` is instead
+    added in place at the SAME layout version (3), under the same `BEGIN IMMEDIATE` lock
+    technique `LayoutMigrationV2ToV3Tests` already pins for the v2->v3 step."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -3598,15 +3602,17 @@ class LayoutMigrationV3ToV4Tests(unittest.TestCase):
         Path(self.root).mkdir()
         self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store')}
 
-    def test_v3_store_opens_without_rebuild_and_keeps_every_row(self):
-        _build_v3_store(self.root, self.env)
+    def test_the_column_is_added_in_place_with_no_version_change(self):
+        _build_pre_name_store(self.root, self.env)
         before = store._busy_connect(paths.project_db_path(self.root, self.env))
         session_cols_before = {row[1] for row in before.execute('PRAGMA table_info(sessions)')}
         self.assertNotIn('name', session_cols_before)
         before.close()
 
         conn = store.open_project_db(self.root, self.env)  # must NOT raise LayoutMismatch
-        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], store.LAYOUT_VERSION)
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 3,
+                         'adding the column must never bump the layout version')
+        self.assertEqual(store.LAYOUT_VERSION, 3)
         session_cols_after = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
         self.assertIn('name', session_cols_after)
         session_row = conn.execute("SELECT working_dir, name FROM sessions WHERE session_id='s1'").fetchone()
@@ -3617,12 +3623,52 @@ class LayoutMigrationV3ToV4Tests(unittest.TestCase):
         self.assertEqual(checkpoint_row['text'], 'v3-shape checkpoint text')
         conn.close()
 
-    def test_explicit_rebuild_on_a_v3_store_still_works(self):
-        _build_v3_store(self.root, self.env)
+    def test_explicit_rebuild_on_a_pre_name_store_still_works(self):
+        _build_pre_name_store(self.root, self.env)
         conn = store.open_project_db(self.root, self.env, rebuild=True)
         self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], store.LAYOUT_VERSION)
         session_cols = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
         self.assertIn('name', session_cols)
+        conn.close()
+
+    def test_an_older_readers_fixed_column_statements_still_work_against_the_gained_column(self):
+        """Milestone review 1, finding 4, "to close": "test that an older reader opens a store
+        carrying the column." Simulates the OLDER `upsert_session` -- its own fixed, nine-column
+        `INSERT`/`ON CONFLICT` statement, naming no `name` column at all -- run directly against
+        a store this version has already added the column to; it must succeed exactly as it did
+        before the column existed, because SQLite never requires a statement to name every
+        column, and `ON CONFLICT ... DO UPDATE` here touches only the columns it names."""
+        _build_pre_name_store(self.root, self.env)
+        conn = store.open_project_db(self.root, self.env)
+        self.assertIn('name', {row[1] for row in conn.execute('PRAGMA table_info(sessions)')})
+        old_upsert_session_sql = """
+            INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at,
+                                 last_context_tokens, last_context_window)
+            VALUES(?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(client, session_id) DO UPDATE SET
+                working_dir=COALESCE(excluded.working_dir, working_dir),
+                front_end=COALESCE(excluded.front_end, front_end),
+                model=COALESCE(excluded.model, model),
+                first_at=MIN(COALESCE(first_at, excluded.first_at), COALESCE(excluded.first_at, first_at)),
+                last_at=MAX(COALESCE(last_at, excluded.last_at), COALESCE(excluded.last_at, last_at)),
+                last_context_tokens=COALESCE(excluded.last_context_tokens, last_context_tokens),
+                last_context_window=COALESCE(excluded.last_context_window, last_context_window)
+        """
+        conn.execute(old_upsert_session_sql, ('claude', 's2', '/tmp/y', 'interactive', 'm', 9.0, 9.0, None, None))
+        conn.commit()
+        row = conn.execute("SELECT working_dir, name FROM sessions WHERE session_id='s2'").fetchone()
+        self.assertEqual(row['working_dir'], '/tmp/y')
+        self.assertIsNone(row['name'])
+        # Re-running the SAME old statement for the already-touched 's1' row (an "older reader"
+        # re-reading a session the current code already named) must leave the name untouched,
+        # never clear it back to NULL -- the old statement's own ON CONFLICT never mentions
+        # `name` at all, so SQLite leaves that column exactly as it was.
+        conn.execute("UPDATE sessions SET name='FIXTURE-OLDER-READER-KEPT-THIS' WHERE session_id='s1'")
+        conn.commit()
+        conn.execute(old_upsert_session_sql, ('claude', 's1', '/tmp/x', 'interactive', 'm', 1.0, 3.0, None, None))
+        conn.commit()
+        row = conn.execute("SELECT name FROM sessions WHERE session_id='s1'").fetchone()
+        self.assertEqual(row['name'], 'FIXTURE-OLDER-READER-KEPT-THIS')
         conn.close()
 
 

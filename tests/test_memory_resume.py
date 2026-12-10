@@ -33,6 +33,39 @@ def _block(goal='fixture goal', constraints='fixture constraint', decided='fixtu
     )
 
 
+class ClaudeSessionRunningTests(unittest.TestCase):
+    """M4 (`recall resume`, milestone review 1 finding 1's own "prefer a session known to have
+    stopped" decision): `claude_reader.session_running` reads the client's own per-process
+    `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.claude_home = Path(self.tmp.name) / 'claude-home'
+        (self.claude_home / 'sessions').mkdir(parents=True)
+        self.env = {'CLAUDE_CONFIG_DIR': str(self.claude_home)}
+
+    def _write_pid_file(self, pid, session_id, name='proc'):
+        (self.claude_home / 'sessions' / f'{name}.json').write_text(
+            json.dumps({'pid': pid, 'sessionId': session_id}), encoding='utf-8')
+
+    def test_no_matching_file_is_not_confirmed_running(self):
+        self.assertFalse(claude_reader.session_running('no-such-session', env=self.env))
+
+    def test_a_dead_pid_is_not_confirmed_running(self):
+        # A pid vanishingly unlikely to exist on this machine right now.
+        self._write_pid_file(999999, 'sess-dead')
+        self.assertFalse(claude_reader.session_running('sess-dead', env=self.env))
+
+    def test_a_live_pid_is_confirmed_running(self):
+        self._write_pid_file(os.getpid(), 'sess-live')
+        self.assertTrue(claude_reader.session_running('sess-live', env=self.env))
+
+    def test_an_unreadable_sessions_directory_is_not_confirmed_running(self):
+        env = {'CLAUDE_CONFIG_DIR': str(Path(self.tmp.name) / 'no-such-home')}
+        self.assertFalse(claude_reader.session_running('anything', env=env))
+
+
 class SessionScanCustomTitleTests(unittest.TestCase):
     """`session_scan.scan_claude_session`'s own `custom_title` state, and
     `claude_reader.session_name` reading it back -- the reader side of `recall resume NAME`."""
@@ -153,7 +186,13 @@ class ImporterRecordsSessionNameTests(unittest.TestCase):
             conn.close()
 
 
-class SessionsWithCheckpointRowsTests(unittest.TestCase):
+class RecentOtherSessionsTests(unittest.TestCase):
+    """Milestone review 1, finding 1: `store.recent_other_sessions` replaces the earlier
+    `sessions_with_checkpoint_rows`, which only ever considered a session holding a checkpoint
+    row -- skipping a genuinely more recent session that simply never ran `/ai-new` and
+    resuming an older, stale one instead. This one returns every OTHER session, checkpoint or
+    not; `cmd_resume` decides what to show once it has picked one."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -167,17 +206,17 @@ class SessionsWithCheckpointRowsTests(unittest.TestCase):
         store.upsert_session(self.conn, 'claude', 'older', None, None, None, 1.0, 1.0)
         store.upsert_session(self.conn, 'claude', 'newer', None, None, None, 2.0, 2.0)
         store.upsert_session(self.conn, 'codex', 'excluded-me', None, None, None, 3.0, 3.0)
-        store.insert_checkpoint(self.conn, 'claude', 'older', 't1', 1.0, _block(), 100, [])
-        store.insert_checkpoint(self.conn, 'claude', 'newer', 't1', 2.0, _block(), 100, [])
-        store.insert_checkpoint(self.conn, 'codex', 'excluded-me', 't1', 3.0, _block(), 100, [])
         self.conn.commit()
-        result = store.sessions_with_checkpoint_rows(self.conn, {('codex', 'excluded-me')})
-        self.assertEqual(result, [('claude', 'newer'), ('claude', 'older')])
+        result = store.recent_other_sessions(self.conn, {('codex', 'excluded-me')})
+        self.assertEqual([(row['client'], row['session_id']) for row in result],
+                         [('claude', 'newer'), ('claude', 'older')])
 
-    def test_a_session_with_no_checkpoint_row_is_not_a_candidate(self):
+    def test_a_session_with_no_checkpoint_row_is_still_a_candidate(self):
         store.upsert_session(self.conn, 'claude', 'no-checkpoint', None, None, None, 1.0, 1.0)
         self.conn.commit()
-        self.assertEqual(store.sessions_with_checkpoint_rows(self.conn, set()), [])
+        result = store.recent_other_sessions(self.conn, set())
+        self.assertEqual([(row['client'], row['session_id']) for row in result],
+                         [('claude', 'no-checkpoint')])
 
 
 class CmdResumeCLITests(unittest.TestCase):
@@ -235,6 +274,20 @@ class CmdResumeCLITests(unittest.TestCase):
                          'content': [{'type': 'text', 'text': f'FXRESUME-ANSWER-{session_id} closing answer'}]}},
         ])
 
+    def _session_with_no_checkpoint(self, session_id, day, trailing_text='no checkpoint here'):
+        cwd = str(self.repo)
+        self.write_session(session_id, [
+            {'type': 'user', 'uuid': f'{session_id}-op-1', 'sessionId': session_id,
+             'timestamp': f'{day}T00:00:00Z', 'cwd': cwd, 'entrypoint': 'cli',
+             'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': f'FXRESUME-PLAIN-{session_id} {trailing_text}'}},
+            {'type': 'assistant', 'uuid': f'{session_id}-asst-1', 'sessionId': session_id,
+             'timestamp': f'{day}T00:00:01Z',
+             'message': {'role': 'assistant', 'model': 'fixture-model', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': f'FXRESUME-PLAIN-ANSWER-{session_id}'}]}},
+        ])
+
     def test_no_other_session_says_so_in_one_line(self):
         out = self.run_cli('resume', env=self.env)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -249,7 +302,6 @@ class CmdResumeCLITests(unittest.TestCase):
         self.assertIn('FXRESUME-NEWER-NEXT', out.stdout)
         self.assertIn('FXRESUME-AFTER-fxr-newer', out.stdout)
         self.assertIn('FXRESUME-ANSWER-fxr-newer', out.stdout)
-        self.assertNotIn('fxr-older', out.stdout)
 
     def test_excludes_the_asking_session_by_claude_session_id(self):
         self._session_with_checkpoint('fxr-older', '2026-01-01', _block(next_='FXRESUME-OLDER-NEXT'))
@@ -260,14 +312,64 @@ class CmdResumeCLITests(unittest.TestCase):
         self.assertIn('fxr-older', out.stdout)
         self.assertIn('FXRESUME-OLDER-NEXT', out.stdout)
 
-    def test_a_placeholder_only_session_leaves_no_checkpoint_to_resume(self):
+    def test_a_placeholder_only_session_is_still_selected_but_shows_no_checkpoint(self):
+        # Milestone review 1: a session that quotes the format leaves no CHECKPOINT, never no
+        # SESSION -- it is still "the most recent other session" and must be selected, just
+        # shown with its own operator messages and closing exchange instead of a hand-off.
         placeholder = ('===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n- Goal: ...\n- Constraints: ...\n'
                        '- Decided: ...\n- Rejected: ...\n- State: ...\n- Next: ...\n- Ask: ...\n'
                        '===MRCALL-CHECKPOINT-END===')
         self._session_with_checkpoint('fxr-quoted', '2026-01-01', placeholder)
         out = self.run_cli('resume', env=self.env)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn('No other session', out.stdout)
+        self.assertIn('fxr-quoted', out.stdout)
+        self.assertIn('No valid checkpoint recorded', out.stdout)
+        self.assertIn('FXRESUME-AFTER-fxr-quoted', out.stdout)
+
+    def test_a_newer_session_with_no_checkpoint_is_preferred_over_an_older_one_with_a_checkpoint(self):
+        # Milestone review 1, finding 1's own reproduction: the operator worked in a session
+        # without ever running /ai-new, then cleared. The newer, checkpoint-less session must
+        # still be the MAIN one `/ai-resume` continues (the stale hand-off's own `Next` may
+        # still appear further down, in the "other recent sessions" footer -- that is the one
+        # place it belongs, never as the primary resumed content).
+        self._session_with_checkpoint('fxr-stale', '2026-01-01', _block(next_='FXRESUME-STALE-NEXT'))
+        self._session_with_no_checkpoint('fxr-fresh', '2026-01-09')
+        out = self.run_cli('resume', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-fresh', out.stdout)
+        self.assertIn('No valid checkpoint recorded', out.stdout)
+        self.assertIn('FXRESUME-PLAIN-fxr-fresh', out.stdout)
+        primary, _, footer = out.stdout.partition('Other recent sessions')
+        self.assertNotIn('FXRESUME-STALE-NEXT', primary)
+        self.assertIn('FXRESUME-STALE-NEXT', footer)
+
+    def test_a_still_running_claude_session_is_passed_over_for_a_stopped_one(self):
+        # Milestone review 1, finding 1's own decision: "On Claude Code prefer a session known
+        # to have stopped ... over one still running". fxr-running is the NEWEST by last_at but
+        # its own per-pid file names a live pid; fxr-stopped is older but not confirmed running,
+        # and must be the one selected.
+        self._session_with_checkpoint('fxr-stopped', '2026-01-01', _block(next_='FXRESUME-STOPPED-NEXT'))
+        self._session_with_checkpoint('fxr-running', '2026-01-09', _block(next_='FXRESUME-RUNNING-NEXT'))
+        (self.claude_home / 'sessions').mkdir(parents=True, exist_ok=True)
+        (self.claude_home / 'sessions' / 'proc.json').write_text(
+            json.dumps({'pid': os.getpid(), 'sessionId': 'fxr-running'}), encoding='utf-8')
+        out = self.run_cli('resume', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-stopped', out.stdout)
+        self.assertIn('FXRESUME-STOPPED-NEXT', out.stdout)
+
+    def test_every_other_session_confirmed_running_still_picks_the_newest(self):
+        # With nothing left unconfirmed, the newest running session is still picked -- the
+        # preference only ever breaks a tie in favour of NOT choosing a running session when a
+        # real alternative exists, never a refusal to pick anything at all.
+        self._session_with_checkpoint('fxr-only-running', '2026-01-01', _block(next_='FXRESUME-ONLY-NEXT'))
+        (self.claude_home / 'sessions').mkdir(parents=True, exist_ok=True)
+        (self.claude_home / 'sessions' / 'proc.json').write_text(
+            json.dumps({'pid': os.getpid(), 'sessionId': 'fxr-only-running'}), encoding='utf-8')
+        out = self.run_cli('resume', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-only-running', out.stdout)
+        self.assertIn('FXRESUME-ONLY-NEXT', out.stdout)
 
     def test_resume_by_name(self):
         self._session_with_checkpoint('fxr-named', '2026-01-01', _block(next_='FXRESUME-NAMED-NEXT'))
@@ -279,12 +381,80 @@ class CmdResumeCLITests(unittest.TestCase):
         self.assertIn('fxr-named', out.stdout)
         self.assertIn('FXRESUME-NAMED-NEXT', out.stdout)
 
+    def test_resume_by_a_multi_word_name(self):
+        self._session_with_checkpoint('fxr-named3', '2026-01-01', _block(next_='FXRESUME-MULTI-NEXT'))
+        with open(self.session_path('fxr-named3'), 'a') as handle:
+            handle.write(json.dumps({'type': 'custom-title', 'customTitle': 'my plan',
+                                     'sessionId': 'fxr-named3'}) + '\n')
+        out = self.run_cli('resume', 'my', 'plan', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-named3', out.stdout)
+        self.assertIn('FXRESUME-MULTI-NEXT', out.stdout)
+
     def test_resume_by_an_unknown_name_says_so(self):
         self._session_with_checkpoint('fxr-named2', '2026-01-01', _block())
         out = self.run_cli('resume', 'NO-SUCH-NAME', env=self.env)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn('No other session', out.stdout)
         self.assertIn('NO-SUCH-NAME', out.stdout)
+
+    def test_resume_by_name_after_clear_copied_the_title_to_the_asking_session(self):
+        # Milestone review 1, finding 2's own reproduction: after /clear, Claude Code copies the
+        # cleared session's own custom-title into the NEW session's file (native probes,
+        # "Operator-given name" caveat) -- the asking session then carries the SAME name and
+        # the newest last_at. The query must still find the OLDER session with that name, not
+        # report that no session has it just because the newest match is excluded.
+        self._session_with_checkpoint('fxr-old-named', '2026-01-01', _block(next_='FXRESUME-OLD-NAMED-NEXT'))
+        with open(self.session_path('fxr-old-named'), 'a') as handle:
+            handle.write(json.dumps({'type': 'custom-title', 'customTitle': 'FX-COPIED-NAME',
+                                     'sessionId': 'fxr-old-named'}) + '\n')
+        # The new (asking) session's own file carries only the copied title records and the
+        # in-flight /ai-resume prompt -- the post-/clear shape the native probe recorded.
+        self.write_session('fxr-new-asking', [
+            {'type': 'custom-title', 'customTitle': 'FX-COPIED-NAME', 'sessionId': 'fxr-new-asking'},
+            {'type': 'agent-name', 'agentName': 'FX-COPIED-NAME', 'sessionId': 'fxr-new-asking'},
+            {'type': 'user', 'uuid': 'fxr-new-asking-op-1', 'sessionId': 'fxr-new-asking',
+             'timestamp': '2026-01-02T00:00:00Z', 'cwd': str(self.repo), 'entrypoint': 'cli',
+             'origin': {'kind': 'human'}, 'promptSource': 'typed', 'turnOrigin': True,
+             'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': '/ai-resume FX-COPIED-NAME'}},
+        ])
+        asking_env = dict(self.env, CLAUDE_CODE_SESSION_ID='fxr-new-asking')
+        out = self.run_cli('resume', 'FX-COPIED-NAME', env=asking_env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-old-named', out.stdout)
+        self.assertIn('FXRESUME-OLD-NAMED-NEXT', out.stdout)
+
+    def test_other_recent_sessions_are_listed_below_the_chosen_one(self):
+        # Each line names client, name (if any), last activity and Next (if any) -- never the
+        # raw session id, which an unnamed session has no operator-facing handle for at all;
+        # these two are named so the fixture can tell them apart in the printed line.
+        self._session_with_checkpoint('fxr-pick', '2026-01-05', _block(next_='FXRESUME-PICK-NEXT'))
+        self._session_with_checkpoint('fxr-older-a', '2026-01-04', _block(next_='FXRESUME-OLDER-A-NEXT'))
+        self._session_with_checkpoint('fxr-older-b', '2026-01-03', _block(next_='FXRESUME-OLDER-B-NEXT'))
+        with open(self.session_path('fxr-older-a'), 'a') as handle:
+            handle.write(json.dumps({'type': 'custom-title', 'customTitle': 'FX-OLDER-A-NAME',
+                                     'sessionId': 'fxr-older-a'}) + '\n')
+        with open(self.session_path('fxr-older-b'), 'a') as handle:
+            handle.write(json.dumps({'type': 'custom-title', 'customTitle': 'FX-OLDER-B-NAME',
+                                     'sessionId': 'fxr-older-b'}) + '\n')
+        out = self.run_cli('resume', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-pick', out.stdout)
+        self.assertIn('Other recent sessions', out.stdout)
+        self.assertIn('FX-OLDER-A-NAME', out.stdout)
+        self.assertIn('FXRESUME-OLDER-A-NEXT', out.stdout)
+        self.assertIn('FX-OLDER-B-NAME', out.stdout)
+        self.assertIn('FXRESUME-OLDER-B-NEXT', out.stdout)
+
+    def test_other_recent_sessions_list_is_capped_at_four(self):
+        self._session_with_checkpoint('fxr-pick2', '2026-01-10', _block())
+        for index in range(6):
+            self._session_with_checkpoint(f'fxr-extra-{index}', f'2026-01-0{index + 1}', _block())
+        out = self.run_cli('--json', 'resume', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        payload = json.loads(out.stdout)
+        self.assertEqual(len(payload['others']), 4)
 
     def test_json_output_shape(self):
         self._session_with_checkpoint('fxr-json', '2026-01-01', _block(next_='FXRESUME-JSON-NEXT'))
@@ -344,7 +514,12 @@ class CodexHookTrustReadingTests(unittest.TestCase):
         self.assertEqual(trust['disabled'], [])
         self.assertEqual(trust['entries'], {})
 
+    def _register_codex(self):
+        (self.fake_kit_home / 'recall').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+        self.assertEqual(register.main(['on', 'codex']), 0)
+
     def test_every_event_trusted_and_enabled_clears_missing(self):
+        self._register_codex()
         hooks_path = str(register.codex_hooks_path())
         self._write_config_toml(
             '[hooks.state]\n\n'
@@ -362,6 +537,7 @@ class CodexHookTrustReadingTests(unittest.TestCase):
         self.assertTrue(trust['entries']['Stop']['enabled'])
 
     def test_a_disabled_entry_is_named(self):
+        self._register_codex()
         hooks_path = str(register.codex_hooks_path())
         self._write_config_toml(
             f'[hooks.state."{hooks_path}:stop:0:0"]\n'
@@ -373,6 +549,7 @@ class CodexHookTrustReadingTests(unittest.TestCase):
         self.assertFalse(trust['entries']['Stop']['enabled'])
 
     def test_one_missing_one_present_is_partial(self):
+        self._register_codex()
         hooks_path = str(register.codex_hooks_path())
         self._write_config_toml(
             f'[hooks.state."{hooks_path}:stop:0:0"]\n'
@@ -381,6 +558,48 @@ class CodexHookTrustReadingTests(unittest.TestCase):
         trust = register.codex_trust(('Stop', 'SessionEnd'))
         self.assertEqual(trust['missing'], ['SessionEnd'])
         self.assertIn('Stop', trust['entries'])
+
+    def test_no_owned_group_at_all_is_missing_even_with_a_matching_config_toml_entry(self):
+        # No `recall on codex` ran at all, so `hooks.json` never names the kit's own hook --
+        # the `:0:0` entry below belongs to nobody the kit can claim, and must never be read as
+        # if it did.
+        hooks_path = str(register.codex_hooks_path())
+        self._write_config_toml(
+            f'[hooks.state."{hooks_path}:stop:0:0"]\n'
+            'trusted_hash = "sha256:aaa"\n'
+        )
+        trust = register.codex_trust(('Stop',))
+        self.assertEqual(trust['missing'], ['Stop'])
+        self.assertEqual(trust['entries'], {})
+
+    def test_a_foreign_group_registered_before_the_kit_pushes_its_own_index(self):
+        """Milestone review 1, finding 3's own reproduction: a foreign hook already registered
+        for `Stop` before the kit's own `recall on codex` runs pushes the kit's own group to
+        index 1, never 0. Reading a fixed `:0:0` would read the FOREIGN group's own trust entry
+        and report it as the kit's; this must read the kit's own, real position instead."""
+        hooks_path_obj = register.settings_path('codex')
+        hooks_path_obj.parent.mkdir(parents=True, exist_ok=True)
+        hooks_path_obj.write_text(json.dumps({
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/usr/bin/true", "timeout": 10}]}]}
+        }), encoding='utf-8')
+        self._register_codex()
+        value = register.read_json(hooks_path_obj)
+        stop_groups = value["hooks"]["Stop"]
+        self.assertEqual(len(stop_groups), 2, 'the foreign group must still be there, kit appended after')
+        self.assertFalse(register.is_owned_group(stop_groups[0]), 'the foreign group stays at index 0')
+        self.assertTrue(register.is_owned_group(stop_groups[1]), "the kit's own group lands at index 1")
+        hooks_path = str(register.codex_hooks_path())
+        self._write_config_toml(
+            f'[hooks.state."{hooks_path}:stop:0:0"]\n'
+            'trusted_hash = "sha256:foreign"\n'
+            'enabled = false\n\n'
+            f'[hooks.state."{hooks_path}:stop:1:0"]\n'
+            'trusted_hash = "sha256:kit"\n'
+        )
+        trust = register.codex_trust(('Stop',))
+        self.assertEqual(trust['entries']['Stop']['trusted_hash'], 'sha256:kit')
+        self.assertTrue(trust['entries']['Stop']['enabled'])
+        self.assertEqual(trust['disabled'], [], "the DISABLED entry belongs to the foreign hook, never the kit's")
 
     def test_unreadable_config_toml_is_silent_not_raised(self):
         (self.fake_codex_home / 'config.toml').write_text('not = [valid toml', encoding='utf-8')

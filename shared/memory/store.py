@@ -85,14 +85,26 @@ CREATE TABLE IF NOT EXISTS incomplete_imports(
     client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, PRIMARY KEY(client, session_id));
 """
 
-# Bumped whenever PROJECT_SCHEMA changes an existing table's own shape (a column added,
-# removed or retyped) rather than only adding a new, independent table: `CREATE TABLE IF NOT
-# EXISTS` never alters a table that is already there, so opening an older store with a newer
-# version of this module left it silently on its old shape until a query against the gained
-# column failed with a raw database error (task item 4: a store built by an earlier commit hit
-# "table search has no column named reference" on every `import`/`search`). `PRAGMA
-# user_version` records which shape a given project database was last written in.
-LAYOUT_VERSION = 4
+# Bumped whenever PROJECT_SCHEMA changes an existing table's own shape in a way an OLDER
+# installed copy of this module could not simply keep working against unaware -- a column
+# removed or retyped, or one a query of that older code could not tolerate being there.
+# `CREATE TABLE IF NOT EXISTS` never alters a table that is already there, so opening an older
+# store with a newer version of this module left it silently on its old shape until a query
+# against the gained column failed with a raw database error (task item 4: a store built by an
+# earlier commit hit "table search has no column named reference" on every `import`/`search`).
+# `PRAGMA user_version` records which shape a given project database was last written in.
+#
+# Milestone review 1, finding 4: `sessions.name` (M4, "First deliverable") does NOT bump this.
+# A plain, nullable column an older reader never selects by name costs that reader nothing --
+# every one of its own fixed-column `INSERT`/`SELECT` lists simply ignores it -- so there is no
+# reason to make an installed OLDER copy of this module refuse a store this version has already
+# touched, which a version bump would (the older code's own `mismatch = version !=
+# LAYOUT_VERSION` check has no way to know an additive, backward-compatible column from a
+# genuinely incompatible shape change; it refuses both alike, and the plan's own rollback for
+# this deliverable -- "the stored names are additive" -- depends on NOT needing a rebuild to
+# revert). `_ensure_sessions_name_column` below adds it in place, under the same lock technique
+# this function already uses for the v2->v3 migration, independent of `LAYOUT_VERSION` entirely.
+LAYOUT_VERSION = 3
 
 _PROJECT_TABLES = ('sessions', 'turns', 'messages', 'compactions', 'search', 'checkpoints',
                    'after_compaction_deliveries', 'checkpoint_requests')
@@ -169,15 +181,34 @@ def _migrate_v2_to_v3(conn):
     """)
 
 
-def _migrate_v3_to_v4(conn):
-    """Additive only (M4, "First deliverable: continuity into a new session"): `sessions` gains
-    `name`, the operator's own name for a session (`recall resume NAME`). `ALTER TABLE ... ADD
-    COLUMN` fills every existing row with `NULL` -- "not yet observed", the same meaning
-    `last_context_tokens`/`last_context_window` already carry for a session no reader has filled
-    in yet. No existing row's own data is dropped or rewritten."""
+def _ensure_sessions_name_column(conn):
+    """Additive, idempotent, and deliberately NOT tied to `LAYOUT_VERSION` (milestone review 1,
+    finding 4): `sessions` gains `name`, the operator's own name for a session (`recall resume
+    NAME`). `ALTER TABLE ... ADD COLUMN` fills every existing row with `NULL` -- "not yet
+    observed", the same meaning `last_context_tokens`/`last_context_window` already carry for a
+    session no reader has filled in yet. No existing row's own data is dropped or rewritten.
+
+    Called on every `open_project_db`, not only during a version-mismatch migration, since there
+    is no version bump to gate it on any more. The cheap column-existence read happens TWICE --
+    once here, uncontended, before any lock is taken (the common case: the column is already
+    there, costing one extra `PRAGMA` per open and nothing else), and once again after
+    `BEGIN IMMEDIATE` actually acquires the write lock, in case a concurrent opener's own call
+    already added it while this one was waiting -- the same double-checked-locking shape
+    `open_project_db`'s own v2->v3 migration already uses `BEGIN IMMEDIATE` for, so concurrent
+    first opens of the same store never race the `ALTER TABLE` itself."""
     session_cols = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
-    if 'name' not in session_cols:
-        conn.execute('ALTER TABLE sessions ADD COLUMN name TEXT')
+    if 'name' in session_cols:
+        return
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        session_cols = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
+        if 'name' not in session_cols:
+            conn.execute('ALTER TABLE sessions ADD COLUMN name TEXT')
+    except Exception:
+        conn.execute('ROLLBACK')
+        raise
+    else:
+        conn.execute('COMMIT')
 
 
 CATALOG_SCHEMA = """
@@ -633,31 +664,23 @@ def open_project_db(root, env=None, rebuild=False):
     conn = _busy_connect(path)
     if _table_exists(conn, 'messages'):
         version = conn.execute('PRAGMA user_version').fetchone()[0]
-        if version in (2, 3):
+        if version == 2:
             # Milestone review of M3, round 3, non-blocking note 1: a plain `BEGIN` is DEFERRED
             # -- it takes no lock until the migration's own first write -- so when several
             # processes open the same real version-2 store at once, more than one can pass the
-            # `version in (2, 3)` check and then race to upgrade to a write lock together; whichever
+            # `version == 2` check and then race to upgrade to a write lock together; whichever
             # loses that race got `OperationalError: database is locked` even with the 10s
             # `busy_timeout` `_busy_connect` already sets (reproduced: 18 of 30 concurrent first
             # opens of 10 real stores failed this way). `BEGIN IMMEDIATE` takes the write lock up
-            # front, before either migration function ever runs, so a second process blocks
-            # cleanly on acquiring it -- honouring the existing busy_timeout instead of racing a
-            # lock upgrade -- until the first one commits. Both migration functions are
-            # themselves idempotent (every step is already guarded by an existence check), so a
-            # process that blocked here and only then sees the store already at the current
-            # version just re-sets the same version number rather than re-doing either migration.
-            # M4 ("First deliverable"): a v2 store chains through BOTH additive steps (v2->v3,
-            # then v3->v4) in the same transaction; a v3 store (every real store on this machine
-            # before this change) only needs the second -- `sessions` gaining `name` -- never a
-            # `--rebuild`: "a store from an earlier layout version predates this version" must
-            # stay reserved for a layout change this module cannot migrate in place, not for an
-            # additive one it already knows how to.
+            # front, before `_migrate_v2_to_v3` ever runs, so a second process blocks cleanly on
+            # acquiring it -- honouring the existing busy_timeout instead of racing a lock
+            # upgrade -- until the first one commits. `_migrate_v2_to_v3` is itself idempotent
+            # (every step is already guarded by an existence check), so a process that blocked
+            # here and only then sees the store already at version 3 just re-sets the same
+            # version number rather than re-doing the migration.
             conn.execute('BEGIN IMMEDIATE')
             try:
-                if version == 2:
-                    _migrate_v2_to_v3(conn)
-                _migrate_v3_to_v4(conn)
+                _migrate_v2_to_v3(conn)
                 conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')
             except Exception:
                 conn.execute('ROLLBACK')
@@ -670,6 +693,15 @@ def open_project_db(root, env=None, rebuild=False):
             conn.close()
             raise LayoutMismatch(
                 f"store layout at {path} predates this version; run `recall import --rebuild`")
+        if not rebuild:
+            # Milestone review 1, finding 4: additive, NOT tied to `LAYOUT_VERSION` at all (see
+            # that constant's own comment) -- runs on every open of an existing store, version 3
+            # included, so an INSTALLED OLDER copy of this module (one that predates
+            # `sessions.name`) still opens the exact same store this version just touched, with
+            # no `LayoutMismatch` and no rebuild, which a version bump would have broken. Skipped
+            # when about to rebuild: `PROJECT_SCHEMA` below already creates the column fresh, so
+            # adding it here first would only be dropped a moment later.
+            _ensure_sessions_name_column(conn)
         if rebuild:
             # Milestone review 5, finding 1's own repair exposed a pre-existing race this
             # project's own non-blocking "two rebuilds at once" case had always had, masked by
@@ -799,31 +831,48 @@ def session_front_end(conn, client, session_id):
     return row['front_end'] if row else None
 
 
-def find_session_by_name(conn, name):
+def find_session_by_name(conn, name, exclude=()):
     """M4 (`recall resume NAME`): the most recently active session whose own operator-given
     `name` matches `name` exactly, as `dict`, or `None`. Only Claude Code's `custom-title` ever
     fills `sessions.name` today (`claude_reader.session_name`); Codex and OpenCode sessions have
-    no row here to match, by design (see `sessions.name`'s own schema comment)."""
+    no row here to match, by design (see `sessions.name`'s own schema comment).
+
+    `exclude` (`{(client, session_id), ...}`, the asking session) is applied INSIDE this query,
+    never by the caller filtering a single already-fetched row afterward (milestone review 1,
+    finding 2): after `/clear`, Claude Code copies the cleared session's own `custom-title` into
+    the NEW session's file (native probes, "Operator-given name" caveat), so the asking session
+    can carry the very same name and, being newer, is exactly what a bare `ORDER BY last_at DESC
+    LIMIT 1` with no exclusion would return -- which a caller that only checks the row it got
+    back against `exclude` AFTER the fact can never recover from: there is no older match left
+    to fall back to once the one row the query returned is thrown away. Excluding inside the
+    query instead lets the real, older session with the same name still be found."""
+    if not exclude:
+        row = conn.execute(
+            'SELECT client, session_id, name, last_at FROM sessions WHERE name=? '
+            'ORDER BY last_at DESC LIMIT 1', (name,)).fetchone()
+        return dict(row) if row else None
+    exclusion = ' OR '.join(['(client=? AND session_id=?)'] * len(exclude))
+    params = [name]
+    for client, session_id in exclude:
+        params.extend((client, session_id))
     row = conn.execute(
-        'SELECT client, session_id, name, last_at FROM sessions WHERE name=? ORDER BY last_at DESC LIMIT 1',
-        (name,)).fetchone()
+        f'SELECT client, session_id, name, last_at FROM sessions WHERE name=? AND NOT ({exclusion}) '
+        'ORDER BY last_at DESC LIMIT 1', params).fetchone()
     return dict(row) if row else None
 
 
-def sessions_with_checkpoint_rows(conn, exclude):
-    """M4 (`recall resume` with no NAME): `[(client, session_id), ...]`, newest `last_at` first,
-    for every session this project's store knows that is not one of `exclude` (`{(client,
-    session_id), ...}`, the asking session when its identifier is known) and holds at least one
-    row in `checkpoints` at all -- a cheap pre-filter only; a row's mere existence is not
-    validity, so the caller still walks this list, calling the shared validity rule
-    (`checkpoint.latest_valid_checkpoint`) on each candidate in turn and moving on to the next
-    one when a candidate's own checkpoints turn out to be all placeholder/quoted-format rows."""
+def recent_other_sessions(conn, exclude):
+    """M4 (`recall resume` with no NAME): every session this project's store knows, newest
+    `last_at` first, excluding `exclude` (`{(client, session_id), ...}`, the asking session) --
+    "the most recent other session of the project" (plan), regardless of whether it happens to
+    hold a checkpoint at all (milestone review 1, finding 1: the earlier version filtered to
+    sessions with a checkpoint row first, which skipped a genuinely more recent session that
+    simply never ran `/ai-new` and resumed an older, stale one instead). The caller decides what
+    to show for whichever session it picks -- its latest valid checkpoint when it has one,
+    otherwise its own operator messages and closing exchange."""
     rows = conn.execute(
-        'SELECT DISTINCT s.client, s.session_id, s.last_at FROM sessions s '
-        'JOIN checkpoints c ON c.client=s.client AND c.session_id=s.session_id '
-        'ORDER BY s.last_at DESC').fetchall()
-    return [(row['client'], row['session_id']) for row in rows
-            if (row['client'], row['session_id']) not in exclude]
+        'SELECT client, session_id, name, last_at FROM sessions ORDER BY last_at DESC').fetchall()
+    return [dict(row) for row in rows if (row['client'], row['session_id']) not in exclude]
 
 
 def get_turn(conn, client, session_id, turn_id):

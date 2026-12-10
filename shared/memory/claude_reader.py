@@ -118,6 +118,53 @@ def session_name(cursor):
     return cursor.get('custom_title')
 
 
+def _pid_alive(pid):
+    """`True` when `pid` names a process that still exists, on this machine, right now --
+    `os.kill(pid, 0)` sends no signal at all, only asks the kernel whether delivery would be
+    possible. A `PermissionError` (the pid exists, owned by someone else) still counts as
+    alive; any other `OSError` (most commonly `ProcessLookupError`, no such pid) does not."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def session_running(session_id, env=None):
+    """M4 (`recall resume`, milestone review 1 finding 1's own "prefer a session known to have
+    stopped" decision): `True` only when `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` names
+    `session_id` AND that pid is still alive right now. Native probes, "Stopped signal": the
+    client writes this per-pid file while a terminal session (or a `--print` run) is active and
+    REMOVES it on a clean exit; SIGKILL leaves it behind naming a pid that no longer exists.
+    Every other case -- no file names this session at all, a file exists but its own pid is
+    dead, an unreadable `sessions` directory -- answers `False`: "not confirmed running", the
+    safe default for a live signal nothing stored in the project's own database tracks (no
+    reader records a session's own starting pid anywhere)."""
+    env = os.environ if env is None else env
+    sessions_dir = paths.claude_config_dir(env) / 'sessions'
+    try:
+        entries = list(sessions_dir.glob('*.json'))
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            data = json.loads(entry.read_text(encoding='utf-8'))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(data, dict) or data.get('sessionId') != session_id:
+            continue
+        pid = data.get('pid')
+        if isinstance(pid, bool) or not isinstance(pid, int):
+            continue
+        if _pid_alive(pid):
+            return True
+    return False
+
+
 def _pastes_incomplete(item):
     """True when the entry holds a paste placeholder whose body the history did not keep.
 

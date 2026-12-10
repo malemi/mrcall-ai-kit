@@ -340,18 +340,27 @@ def cmd_session(args, importer, mpaths, mstore):
 
 def cmd_resume(args, importer, mpaths, mstore):
     """M4 ("First deliverable: continuity into a new session"): `recall resume [NAME]` prints,
-    for the project's most recent OTHER session that holds a valid checkpoint (or, when `NAME`
-    is given, the session with that operator-given name), its latest valid checkpoint, the
-    operator messages after it with their times, and its closing exchange. Needs no session
-    identifier: the asking session is found and excluded through whichever of
+    for the project's most recent OTHER session (or, when `NAME` is given, the session with
+    that operator-given name), its latest valid checkpoint when it has one, or else its own
+    operator messages and closing exchange -- never requiring a checkpoint to be selected at
+    all (milestone review 1, finding 1: the earlier version only considered a session that held
+    one, which could skip a genuinely more recent session and resume an older, stale one). On
+    Claude Code, a session a per-process `sessions/<pid>.json` file still names a live pid for
+    (`claude_reader.session_running`) is preferred LAST among equally-recent candidates --
+    "prefer a session known to have stopped over one still running"; elsewhere selection is by
+    time alone. Up to four further recent sessions follow, one line each.
+
+    Needs no session identifier: the asking session is found and excluded through whichever of
     `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the running client sets in this process's own
-    environment (OpenCode exposes neither to a command it runs, per the native probes, so an
-    OpenCode caller is never excluded by this and could in principle see itself; this command's
-    own `ai-resume` wiring is only ever run right after a fresh clear/new, before any checkpoint
-    of the NEW session could exist yet, so this has no real effect today)."""
+    environment (OpenCode's own command-environment session id is not established either way,
+    per the native probes, so an OpenCode caller is never excluded by this and could in
+    principle see itself; this command's own `ai-resume` wiring is only ever run right after a
+    fresh clear/new, before any checkpoint of the NEW session could exist yet, so this has no
+    real effect today)."""
     import memory.checkpoint as checkpoint
     root = _resolve_project(args, mpaths)
-    _refresh(root, importer)
+    refreshed = _refresh(root, importer)
+    import_incomplete = bool(refreshed and refreshed.get("timed_out"))
     conn = mstore.open_project_db(root)
     try:
         exclude = set()
@@ -361,25 +370,37 @@ def cmd_resume(args, importer, mpaths, mstore):
         codex_tid = os.environ.get("CODEX_THREAD_ID")
         if codex_tid:
             exclude.add(("codex", codex_tid))
-        name = getattr(args, "name", None)
+        name_tokens = getattr(args, "name", None) or []
+        name = " ".join(name_tokens) if name_tokens else None
         target = None
+        others = []
         if name:
-            row = mstore.find_session_by_name(conn, name)
-            if row is not None and (row["client"], row["session_id"]) not in exclude:
+            row = mstore.find_session_by_name(conn, name, exclude=exclude)
+            if row is not None:
                 target = (row["client"], row["session_id"])
         else:
-            for candidate in mstore.sessions_with_checkpoint_rows(conn, exclude):
-                _at, _tokens, text = checkpoint.latest_valid_checkpoint(conn, *candidate)
-                if text is not None:
-                    target = candidate
-                    break
+            candidates = mstore.recent_other_sessions(conn, exclude)
+            if candidates:
+                import memory.claude_reader as claude_reader
+
+                def confirmed_running(row):
+                    return row["client"] == "claude" and claude_reader.session_running(row["session_id"])
+
+                preferred = [row for row in candidates if not confirmed_running(row)]
+                pool = preferred if preferred else candidates
+                chosen = pool[0]
+                target = (chosen["client"], chosen["session_id"])
+                others = [row for row in candidates
+                         if (row["client"], row["session_id"]) != target][:4]
         if target is None:
             message = (f"No other session of this project is named {name!r}." if name else
-                       "No other session of this project holds a valid checkpoint.")
+                       "No other session of this project exists yet.")
             if args.json:
-                print(json.dumps({"found": False, "message": message}))
+                print(json.dumps({"found": False, "message": message, "import_incomplete": import_incomplete}))
             else:
                 print(message)
+                if import_incomplete:
+                    print("(the import behind this answer is incomplete; the next run picks up the rest.)")
             return
         client, session_id = target
         at, _tokens, text = checkpoint.latest_valid_checkpoint(conn, client, session_id)
@@ -395,12 +416,21 @@ def cmd_resume(args, importer, mpaths, mstore):
         if closing and closing["turn_id"]:
             turn = mstore.get_turn(conn, client, session_id, closing["turn_id"])
             closing_answer = turn["final_answer"] if turn else None
+        other_summaries = []
+        for row in others:
+            _oat, _otok, other_text = checkpoint.latest_valid_checkpoint(conn, row["client"], row["session_id"])
+            next_value = checkpoint.field_values(other_text).get("Next") if other_text else None
+            other_summaries.append({
+                "client": row["client"], "session_id": row["session_id"], "name": row["name"],
+                "last_at": row["last_at"], "next": next_value or None,
+            })
         if args.json:
             print(json.dumps({
                 "found": True, "client": client, "session_id": session_id, "name": name,
                 "checkpoint": {"at": at, "text": text} if text else None,
                 "messages_after": [dict(row) for row in after_rows],
                 "closing": {"operator": dict(closing) if closing else None, "answer": closing_answer},
+                "others": other_summaries, "import_incomplete": import_incomplete,
             }))
             return
         label = f"{client}/{session_id}" + (f" ({name})" if name else "")
@@ -410,7 +440,7 @@ def cmd_resume(args, importer, mpaths, mstore):
         else:
             print("No valid checkpoint recorded for this session.\n")
         if after_rows:
-            print("Operator messages after the checkpoint:")
+            print("Operator messages after the checkpoint:" if text else "Operator messages:")
             for row in after_rows:
                 print(f"[{row['reference']}] {_readable_time(row['at'])}\n{row['text']}\n")
         if closing:
@@ -420,6 +450,18 @@ def cmd_resume(args, importer, mpaths, mstore):
                 print(f"\nAnswer:\n{closing_answer}")
         else:
             print("No operator message recorded for this session.")
+        if other_summaries:
+            print("\nOther recent sessions (`recall resume NAME` to reach a named one):")
+            for item in other_summaries:
+                bits = [item["client"]]
+                if item["name"]:
+                    bits.append(item["name"])
+                bits.append(_readable_time(item["last_at"]))
+                if item["next"]:
+                    bits.append(f"Next: {item['next']}")
+                print("  - " + ", ".join(bits))
+        if import_incomplete:
+            print("\n(the import behind this answer is incomplete; the next run picks up the rest.)")
     finally:
         conn.close()
 
@@ -1105,7 +1147,11 @@ def recall_main(argv):
     session_p.add_argument("id", nargs="?")
 
     resume_p = sub.add_parser("resume", parents=[common_sub])
-    resume_p.add_argument("name", nargs="?")
+    # Milestone review 1, finding 2: a name is one or more words (Claude Code's own rename
+    # accepts a sentence, e.g. "my plan"); `nargs="*"` collects every token, joined with a
+    # single space in `cmd_resume`, rather than `nargs="?"`'s single token, which rejected
+    # `recall resume my plan` outright as an unrecognised extra argument.
+    resume_p.add_argument("name", nargs="*")
 
     show_p = sub.add_parser("show", parents=[common_sub])
     show_p.add_argument("ref")
