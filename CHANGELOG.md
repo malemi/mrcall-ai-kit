@@ -15,7 +15,7 @@ Release, after an optional first line naming the commit.
   silent when none applies and detailed, with its exact rules and limits, in `docs/memory.md`.
   `recall status` also reports the hook log's own recent-failure count alongside its existing
   fields.
-- Fix defects five independent reviews of the `memory` feature found that could stop a session
+- Fix defects six independent reviews of the `memory` feature found that could stop a session
   or lose data, or misattribute one project's record to another. A registered hook's own
   command now ends with `; exit 0`, so the client always sees a clean exit even when the script
   it names is missing, unreadable, or an older revision — the one failure no code inside that
@@ -47,22 +47,29 @@ Release, after an optional first line naming the commit.
   worktree's later removal can still be recognized — without that evidence ever being confused
   with a session that merely touched one of the project's files, or one whose read was cut short
   — on a machine that already has a catalog, not only a freshly created one. `import --rebuild`
-  now trusts its own fresh pass completely for a session whose file it actually read this round:
-  a message, turn, compaction or checkpoint the current reader would not have written (a retired
-  id scheme, a record a later reader fix now correctly excludes) no longer survives by being
-  restored from before, matching the "drops and re-derives every record" promise this had already
-  held for turns, compactions and checkpoints since round 2 but not, until now, for messages. Only
-  for a session the fresh pass could NOT read at all this round — its file is gone, or a linked
-  worktree keeps it from resolving, including a session run from a parent or meta-repository that
-  only ever belongs by touching a project's own files, whose working directory permanently
-  resolves elsewhere — does the store's previous copy still matter: it keeps a message's own
+  now trusts its own fresh pass completely for a session every known file of which it actually
+  read this round (not merely one, since a Codex session can span several rollout files under
+  one id): a message, turn, compaction or checkpoint the current reader would not have written
+  (a retired id scheme, a record a later reader fix now correctly excludes) no longer survives by
+  being restored from before, matching the "drops and re-derives every record" promise this had
+  already held for turns, compactions and checkpoints since round 2 but not, until now, for
+  messages. The moment even one known file of a session could NOT be read this round — its file
+  is gone, or a linked worktree keeps it from resolving, including a session run from a parent or
+  meta-repository that only ever belongs by touching a project's own files, whose working
+  directory permanently resolves elsewhere — the store's previous copy still matters: it keeps a
+  message's own
   stable reference and reconciliation record when the fresh pass still reproduces that message
   itself (even under a different id, or with its matched prompt-history entry since rotated out),
   and restores the full message row and its own search entry, any origin, when the fresh pass does
   not reproduce it at all — the same guarantee a turn's own final answer, files and commands,
-  every compaction and checkpoint already had. An after-compaction delivery and a checkpoint
-  request keep their own guarantee unconditionally either way, since the import never writes
-  either at all. None of this applies to a session this SAME rebuild's own fresh pass read and
+  every compaction and checkpoint already had. Neither a turn nor a message records which of a
+  multi-segment Codex session's own files produced it, so there is no way to restore only a
+  missing segment's own rows and re-derive the rest: a session with one segment's file gone keeps
+  that segment's own rows exactly as they last stood for as long as it stays unreadable, while a
+  segment whose file still exists keeps getting re-derived fresh every time. An after-compaction
+  delivery and a checkpoint request keep their own guarantee unconditionally either way, since
+  the import never writes either at all. None of this applies to a session this SAME rebuild's
+  own fresh pass read and
   found has genuinely moved to a different, still-existing project. A `--rebuild` of the same
   project started from two processes at once now takes an exclusive lock around dropping and
   recreating the tables, so a second one blocks cleanly instead of racing a second drop into the

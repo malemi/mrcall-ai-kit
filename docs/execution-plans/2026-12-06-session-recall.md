@@ -2210,6 +2210,35 @@ read this round from one that was not. One regression test
 commits and pass against the repair; `f9`, `f12` and the `e10` worktree case all re-confirmed
 passing.
 
+### Milestone review 6 of the round-5 repair: one further finding, repaired
+
+A fresh milestone review of the two commits above (full text kept as `review-6.md` under the
+same `review-defects/` directory, with a further reproduction, `rev/f14.py`) confirmed the
+round-5 finding was fixed, the new locking did not hurt a concurrent hook import (801 error-free
+calls against a rebuild of the largest real store), and the lock phase itself took 1.3s on that
+same 47.5 MB store, then returned REVISE with one blocking finding: the round-5 gate decided
+"read this rebuild" per SESSION, but a Codex session can span several rollout files under one
+session id (a resumed thread, chained by the client's own `history_base` -- 55 of 4,499 live
+threads on the review's own machine). The review's `rev/f14.py` reproduced it directly: once one
+segment's file was gone while the other segment's file was still read, the fresh pass -- which
+never even attempts the gone segment, regardless of how many other segments it did read -- had
+the round-5 gate trust it completely the moment it found ANY one segment's file read, silently
+dropping the gone segment's own question and answer; the same A3 loss review-5 finding 1 was
+fixed against, and a regression from round 5. Fixed by counting a session's own catalog file
+rows two ways (scanned this rebuild versus the total recorded for it) and trusting the fresh pass
+only when they are equal: `_session_file_read_this_rebuild` is renamed
+`_session_fully_read_this_rebuild` for the new contract. When any known file of a session was NOT
+read this round, the preserved snapshot is restored for the session as a whole; the existing
+identity/reference checks already in `apply_preserved_store_only_records` skip whatever the fresh
+pass DID reproduce for a segment it could still read, so only the unreadable segment's own rows
+actually come back. Neither a turn nor a message records which of a session's own files produced
+it, so true per-file attribution is not possible; `docs/memory.md` now says exactly that a session
+with a missing segment keeps that segment's own rows verbatim for as long as it stays unreadable,
+while a segment whose file still exists keeps getting re-derived fresh every time. One regression
+test (`RebuildDoesNotDropAMissingSegmentOfAMultiFileSessionTests`), confirmed to fail against the
+reviewed commits and pass against the repair; `f9`, `f12`, `f13` and the `e10` worktree case all
+re-confirmed passing.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

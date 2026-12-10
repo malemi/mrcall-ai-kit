@@ -108,23 +108,31 @@ as simply unrelated to this project now, by either test: the tested case is a su
 has since become its own Git repository, where a session once belonged here by directory
 ownership and now belongs here by neither test.
 
-**What a rebuild re-derives versus keeps, and exactly when:** for a session whose file THIS
-`--rebuild`'s own fresh pass actually read — present, reachable, scanned this round, whatever it
-turned out to contain — every message, turn, compaction and checkpoint of that session is
-re-derived from scratch and trusted completely, with nothing of the store's previous copy ever
-competing with it. A row the current reader would not have written — a message kept under a
-retired id scheme, a record an import fix now correctly excludes, an answer an old reader
-extracted wrongly — does not survive, exactly as "drops and re-derives every record" promises;
-restoring it from a stale snapshot instead would defeat the one thing a `--rebuild` exists to do
-after a reader fix. Only for a session the fresh pass could NOT read at all this round — its file
-is gone, or a linked worktree keeps it from resolving — is the store's previous copy still the
-only one left, and every message (by its own full row: text, origin, reference, state and
+**What a rebuild re-derives versus keeps, and exactly when:** for a session every one of whose
+KNOWN files THIS `--rebuild`'s own fresh pass actually read — present, reachable, scanned this
+round, whatever each turned out to contain — every message, turn, compaction and checkpoint of
+that session is re-derived from scratch and trusted completely, with nothing of the store's
+previous copy ever competing with it. A row the current reader would not have written — a
+message kept under a retired id scheme, a record an import fix now correctly excludes, an answer
+an old reader extracted wrongly — does not survive, exactly as "drops and re-derives every record"
+promises; restoring it from a stale snapshot instead would defeat the one thing a `--rebuild`
+exists to do after a reader fix. The moment even ONE known file of the session could NOT be read
+this round — its file is gone, or a linked worktree keeps it from resolving — the store's previous
+copy still matters: every message (by its own full row: text, origin, reference, state and
 `reconciled_to`, plus its own search entry), every turn's own final answer, files and commands,
 every compaction and every checkpoint's own hand-off text survive verbatim
 (`apply_preserved_store_only_records`), with no distinction between an operator message and any
 other origin: a touch-only session's own message comes back exactly like its turn already did,
 even though the history-only path above never covers it (that path only ever recreates an entry
 under the project a session's own working directory resolves to, never one it merely touched). A
+Codex session can span several rollout files under the one session id (a resumed thread, chained
+by the client's own `history_base`): neither a turn nor a message records which of a session's
+own files produced it, so there is no way to restore only the missing segment's own rows and
+re-derive the rest — a session with one segment's file gone keeps that segment's own rows exactly
+as they last stood, verbatim, for as long as that segment stays unreadable, while a segment
+whose file still exists keeps getting re-derived fresh every time, the existing identity and
+reference checks telling the two apart (a row the fresh pass for the still-readable segment DID
+reproduce is never duplicated by the restore). A
 message the fresh pass, or that same history-only path, DID reproduce this round — under its
 original identity, or found again by a stable reference that still resolves to some row — instead
 gets the narrower treatment described above (`apply_preserved_reconciliation`): only its
