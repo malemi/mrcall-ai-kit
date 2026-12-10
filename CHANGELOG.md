@@ -15,7 +15,7 @@ Release, after an optional first line naming the commit.
   silent when none applies and detailed, with its exact rules and limits, in `docs/memory.md`.
   `recall status` also reports the hook log's own recent-failure count alongside its existing
   fields.
-- Fix defects seven independent reviews of the `memory` feature found that could stop a session
+- Fix defects eight independent reviews of the `memory` feature found that could stop a session
   or lose data, or misattribute one project's record to another. A registered hook's own
   command now ends with `; exit 0`, so the client always sees a clean exit even when the script
   it names is missing, unreadable, or an older revision — the one failure no code inside that
@@ -73,7 +73,12 @@ Release, after an optional first line naming the commit.
   renamed to `X.jsonl.zst`, still read normally) is the one case this does not apply to: the old,
   now-unreachable `X.jsonl` catalog row is retired the moment its `.zst` successor is read, so a
   compressed session returns to being fully re-derived and trusted completely, same as one whose
-  file never moved. An after-compaction delivery and a checkpoint request keep their own
+  file never moved — carrying the predecessor's own `own_belongs`/`working_dir`/`status` into the
+  successor's own row first, never overwriting a value the successor's own resolution already
+  set, so a session whose linked worktree was removed before Codex later compressed its rollout
+  (the usual order) keeps the one recorded evidence its own fallback above rests on, instead of a
+  plain delete losing it and a rebuild dropping the session outright. An after-compaction
+  delivery and a checkpoint request keep their own
   guarantee unconditionally either way, since the import never writes either at all. None of this
   applies to a session this SAME rebuild's own fresh pass read and
   found has genuinely moved to a different, still-existing project. A `--rebuild` of the same

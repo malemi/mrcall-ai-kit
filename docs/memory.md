@@ -144,7 +144,15 @@ from on its own. A Codex rollout the client COMPRESSES rather than deletes (rena
 `X.jsonl.zst`, still read normally) is the one case this does NOT apply to:
 `store.retire_compressed_predecessor` retires the old, now-unreachable `X.jsonl` catalog row the
 moment its `.zst` successor is read, so a compressed session returns to being fully re-derived
-and trusted completely, exactly like one whose file never moved at all. A
+and trusted completely, exactly like one whose file never moved at all. The predecessor's own
+`own_belongs`/`working_dir`/`status` are carried into the successor's own row first, with
+`COALESCE(<successor's own value>, <predecessor's value>)` so the successor's own, already-
+persisted finding always wins and the predecessor's only ever fills a gap: a worktree is usually
+removed long before its rollout is ever compressed, so by the time the `.zst` successor is first
+read its own live resolution can no longer decide at all either, and the predecessor's row was the
+only recorded evidence the e10 fallback above has to trust -- a plain delete would lose it and a
+`--rebuild` would drop the session outright, the same loss review 6 had already fixed for every
+other reason a file goes missing. A
 message the fresh pass, or that same history-only path, DID reproduce this round — under its
 original identity, or found again by a stable reference that still resolves to some row — instead
 gets the narrower treatment described above (`apply_preserved_reconciliation`): only its

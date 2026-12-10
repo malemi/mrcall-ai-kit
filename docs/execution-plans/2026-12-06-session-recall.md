@@ -2275,6 +2275,33 @@ to normal. One regression test (`RebuildDropsStaleRowsOfASessionCodexLaterCompre
 confirmed to fail against the reviewed commits and pass against the repair; `f9`, `f12`, `f13`,
 `f14`, `f7`, `f10`, `f11` and the `e10` worktree case all re-confirmed passing.
 
+### Milestone review 8 of the round-7 repair: one further finding, repaired
+
+A fresh milestone review of the two commits above (full text kept as `review-8.md` under the
+same `review-defects/` directory, with a further reproduction, `rev/f16.py`) confirmed `f15`
+fixed in both modes and every earlier reproduction still holding, then returned REVISE with one
+blocking finding: `store.retire_compressed_predecessor`'s plain `DELETE` of the predecessor row
+also threw away the only recorded evidence of `own_belongs=1` -- the one piece of history the
+e10 fallback (task A3) rests on for a session whose own working directory was a linked worktree
+later removed. A worktree is normally removed long before its rollout is ever compressed, so by
+the time the `.zst` successor is first read, its own live resolution can no longer decide either
+(the worktree is still gone), and with the predecessor's row gone too, the fallback found nothing
+to trust: a `--rebuild` dropped the session outright, the exact review-6 loss review 7 had just
+fixed for every OTHER reason a compressed session's catalog row could go stale, reopened for this
+one normal order of events. The review's own `rev/f16.py` reproduced it directly, both with the
+plain file removed and with both files present at once (`zstd -k`): a rebuild gave an empty
+session where the uncompressed case (`e10`) kept it. Fixed by reading the predecessor's own
+`kind`/`status`/`working_dir`/`own_belongs` before deleting it, and carrying them into the
+successor's own row (creating it now if this is the `.zst` path's first appearance) with
+`COALESCE(<successor's existing value>, <predecessor's value>)` -- the successor's own,
+already-persisted finding always wins over whatever came from the file it replaced, so a value a
+live resolution later confirms for the `.zst` file itself is never downgraded by an older,
+carried-over one. Two regression tests
+(`RebuildKeepsAWorktreeSessionOnceItsRolloutIsLaterCompressedTests`, one file removed and one
+with both present), confirmed to fail against the reviewed commit and pass against the repair;
+`f1`-`f15`, `f6` (run against the pre-`own_belongs`-column baseline and this repair), and `e7`-`e10`
+all re-confirmed passing.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions
