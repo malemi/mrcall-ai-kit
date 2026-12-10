@@ -2171,6 +2171,45 @@ touch-only one, since every message row is restored the same way now. `docs/memo
 (`TouchOnlySessionsReconciledMessageSurvivesRebuildAfterItsFileIsGoneTests`), confirmed to fail
 against the reviewed commits and pass against the repair.
 
+### Milestone review 5 of the round-4 repair: one further finding, repaired
+
+A fresh milestone review of the two commits above (full text kept as `review-5.md` under the
+same `review-defects/` directory, with a further reproduction, `rev/f13.py`) confirmed the
+round-4 finding was fixed and returned REVISE with one blocking finding: the round-4 fix's own
+restore applied to EVERY session `_session_moved_away` did not exclude, including one whose file
+THIS rebuild's own fresh pass had just read -- so a stale message row an older reader wrote under
+a retired id scheme, and a record a later reader fix now correctly excludes, never went away,
+surviving every later `--rebuild` short of `recall forget` and contradicting the documented
+contract ("`--rebuild` drops and re-derives every record"). The review's `rev/f13.py` reproduced
+it directly: after renaming the stored message ids to an older scheme and inserting one record
+the current reader no longer extracts, three rebuilds in a row kept both the stale duplicate and
+the wrong row, identical every time. The review noted the same rule has applied to `turns`,
+`compactions` and `checkpoints` since round 2, under the same restore function; a copy of this
+machine's real project store rebuilt with the tip and with the round-4 code showed the defect was
+latent there (no rows the current readers would drop, today). Fixed by a new gate,
+`_session_file_read_this_rebuild`, checked alongside `_session_moved_away` for exactly the four
+tables the importer itself ever writes (`turns`/`compactions`/`checkpoints`/`messages`): when the
+session's file was read this round (`last_scanned_at>=since`), the fresh pass is trusted
+completely and nothing of a preserved row competes with it; `after_compaction_deliveries`/
+`checkpoint_requests` stay unconditional, exactly as review finding 3 first set them up, since the
+importer never writes either regardless of whether the file was read. Closing this exposed a
+second, pre-existing defect the old, broader restore had been silently masking: two concurrent
+`--rebuild` runs of the same project could interleave their own unguarded drop-and-recreate of the
+project tables, one wiping out what the other's fresh import had already written mid-scan, with
+no restore left to paper over the loss once the new gate stopped restoring sessions the fresh pass
+had read. Fixed by wrapping `open_project_db`'s rebuild branch in `BEGIN IMMEDIATE`/`COMMIT` (the
+same technique the version-2 migration above it already uses), with `PROJECT_SCHEMA` now run
+statement-by-statement rather than via `executescript` (which issues an implicit `COMMIT` the
+instant a transaction is already open, regardless of `isolation_level`, verified directly) so the
+lock actually holds across the whole sequence; confirmed across 18 concurrent runs with zero data
+loss, versus a reliable, repeatable loss of up to a dozen turns per run before this part of the
+fix. `docs/memory.md` now states the exact rule -- what a rebuild re-derives versus keeps, and
+exactly when -- replacing the earlier wording that never distinguished a session whose file was
+read this round from one that was not. One regression test
+(`RebuildTrustsTheFreshPassForASessionItJustReadTests`), confirmed to fail against the reviewed
+commits and pass against the repair; `f9`, `f12` and the `e10` worktree case all re-confirmed
+passing.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

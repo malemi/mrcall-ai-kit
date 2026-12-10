@@ -108,27 +108,36 @@ as simply unrelated to this project now, by either test: the tested case is a su
 has since become its own Git repository, where a session once belonged here by directory
 ownership and now belongs here by neither test.
 
-What survives for a session the fresh pass cannot read at all (the file is gone, or a linked
-worktree keeps it from resolving): every message, by its own full row — text, origin, reference,
-state and `reconciled_to` — and its own search entry; a turn's own final answer, files and
-commands; every compaction; every checkpoint's own hand-off text; every after-compaction delivery;
-and every checkpoint request, answered or not — `apply_preserved_store_only_records` restores all
-six record kinds verbatim whenever the fresh pass did not reproduce them itself, with no
-distinction between an answered request and one still waiting, and none between an operator
-message and any other origin: a touch-only session's own message comes back exactly like its
-turn already did, even though the history-only path above never covers it (that path only ever
-recreates an entry under the project a session's own working directory resolves to, never one it
-merely touched). A message the fresh pass, or that same history-only path, DID reproduce — under
-its original identity, or found again by a stable reference that still resolves to some row —
-instead gets the narrower treatment described above (`apply_preserved_reconciliation`): only its
+**What a rebuild re-derives versus keeps, and exactly when:** for a session whose file THIS
+`--rebuild`'s own fresh pass actually read — present, reachable, scanned this round, whatever it
+turned out to contain — every message, turn, compaction and checkpoint of that session is
+re-derived from scratch and trusted completely, with nothing of the store's previous copy ever
+competing with it. A row the current reader would not have written — a message kept under a
+retired id scheme, a record an import fix now correctly excludes, an answer an old reader
+extracted wrongly — does not survive, exactly as "drops and re-derives every record" promises;
+restoring it from a stale snapshot instead would defeat the one thing a `--rebuild` exists to do
+after a reader fix. Only for a session the fresh pass could NOT read at all this round — its file
+is gone, or a linked worktree keeps it from resolving — is the store's previous copy still the
+only one left, and every message (by its own full row: text, origin, reference, state and
+`reconciled_to`, plus its own search entry), every turn's own final answer, files and commands,
+every compaction and every checkpoint's own hand-off text survive verbatim
+(`apply_preserved_store_only_records`), with no distinction between an operator message and any
+other origin: a touch-only session's own message comes back exactly like its turn already did,
+even though the history-only path above never covers it (that path only ever recreates an entry
+under the project a session's own working directory resolves to, never one it merely touched). A
+message the fresh pass, or that same history-only path, DID reproduce this round — under its
+original identity, or found again by a stable reference that still resolves to some row — instead
+gets the narrower treatment described above (`apply_preserved_reconciliation`): only its
 reconciliation state is copied back, since the fresh row already carries everything else of its
 own, and reinserting a second copy of it here would collide with the `reference` column's own
-uniqueness. An after-compaction delivery and a checkpoint request keep their own guarantee
-unconditionally regardless of why the fresh pass found nothing, since neither is ever written by
-the import at all — only a hook or the OpenCode plugin writes them, outside any import — so every
-rebuild would otherwise empty both regardless of whether the session file exists. `recall forget`
-followed by `recall import` derives everything from the client files alone, with no record left to
-fall back to.
+uniqueness. An after-compaction delivery and a checkpoint request are the one exception to "only
+when the file could not be read": both keep their own guarantee unconditionally, whether or not
+the file was read this round, since neither is ever written by the import at all — only a hook or
+the OpenCode plugin writes them, outside any import — so every rebuild would otherwise empty both
+regardless of whether the session file exists. A session the fresh pass found has genuinely
+moved to a different, still-existing project (above) keeps none of this, for any record kind,
+whether or not its file was read this round. `recall forget` followed by `recall import` derives
+everything from the client files alone, with no record left to fall back to.
 
 A Claude Code session whose own file the client has already deleted is still imported from
 whatever its prompt history still holds, under the reference it would have carried had the file

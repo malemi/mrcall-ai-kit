@@ -15,7 +15,7 @@ Release, after an optional first line naming the commit.
   silent when none applies and detailed, with its exact rules and limits, in `docs/memory.md`.
   `recall status` also reports the hook log's own recent-failure count alongside its existing
   fields.
-- Fix defects four independent reviews of the `memory` feature found that could stop a session
+- Fix defects five independent reviews of the `memory` feature found that could stop a session
   or lose data, or misattribute one project's record to another. A registered hook's own
   command now ends with `; exit 0`, so the client always sees a clean exit even when the script
   it names is missing, unreadable, or an older revision — the one failure no code inside that
@@ -47,17 +47,27 @@ Release, after an optional first line naming the commit.
   worktree's later removal can still be recognized — without that evidence ever being confused
   with a session that merely touched one of the project's files, or one whose read was cut short
   — on a machine that already has a catalog, not only a freshly created one. `import --rebuild`
-  keeps a message's own stable reference and reconciliation record when the fresh pass still
-  reproduces that message itself (even under a different id, or with its matched prompt-history
-  entry since rotated out), and now also restores the FULL message row and its own search entry,
-  any origin, when the fresh pass does not reproduce it at all — the same guarantee a turn's own
-  final answer, files and commands, every compaction, checkpoint, after-compaction delivery and
-  checkpoint request already had — for a session the fresh pass could not read at all, including
-  a session run from a parent or meta-repository that only ever belongs by touching a project's
-  own files, whose working directory permanently resolves elsewhere; never for one this SAME
-  rebuild's own fresh pass read and found has genuinely moved to a different, still-existing
-  project AND does not touch this one at all. A session started in a parent repository whose
-  first read is cut by the time budget is now marked resumable rather than permanently unrelated
+  now trusts its own fresh pass completely for a session whose file it actually read this round:
+  a message, turn, compaction or checkpoint the current reader would not have written (a retired
+  id scheme, a record a later reader fix now correctly excludes) no longer survives by being
+  restored from before, matching the "drops and re-derives every record" promise this had already
+  held for turns, compactions and checkpoints since round 2 but not, until now, for messages. Only
+  for a session the fresh pass could NOT read at all this round — its file is gone, or a linked
+  worktree keeps it from resolving, including a session run from a parent or meta-repository that
+  only ever belongs by touching a project's own files, whose working directory permanently
+  resolves elsewhere — does the store's previous copy still matter: it keeps a message's own
+  stable reference and reconciliation record when the fresh pass still reproduces that message
+  itself (even under a different id, or with its matched prompt-history entry since rotated out),
+  and restores the full message row and its own search entry, any origin, when the fresh pass does
+  not reproduce it at all — the same guarantee a turn's own final answer, files and commands,
+  every compaction and checkpoint already had. An after-compaction delivery and a checkpoint
+  request keep their own guarantee unconditionally either way, since the import never writes
+  either at all. None of this applies to a session this SAME rebuild's own fresh pass read and
+  found has genuinely moved to a different, still-existing project. A `--rebuild` of the same
+  project started from two processes at once now takes an exclusive lock around dropping and
+  recreating the tables, so a second one blocks cleanly instead of racing a second drop into the
+  middle of the first's own fresh import. A session started in a parent repository whose first read is cut
+  by the time budget is now marked resumable rather than permanently unrelated
   to a child project it later touches.
 
 ## v9.10.0 — 2026-12-09
