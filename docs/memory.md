@@ -44,9 +44,11 @@ installed and leaves the store; the store itself is removed only by `recall forg
 
 The kit never writes Codex's own hook-trust state (`~/.codex/config.toml`). On Codex the operator
 still trusts the kit's hook definitions once, in the client itself: the TUI's "Trust all and
-continue" at startup, or `/hooks` to review and trust them individually. `recall status` cannot
-read whether that trust was given — Codex keeps no readable record the kit consults — so it names
-this as an outstanding step whenever Codex's hooks are registered at all, trusted or not.
+continue" at startup, or `/hooks` to review and trust them individually. Codex records that trust
+readably, in `~/.codex/config.toml` under `[hooks.state."<hooks file path>:<event>:<group>:
+<index>"]`, with a `trusted_hash` and an optional `enabled`; the kit does not read it, so `recall
+status` cannot tell whether trust was given and names this as an outstanding step whenever
+Codex's hooks are registered at all, trusted or not.
 
 ## What it stores
 
@@ -96,17 +98,24 @@ reconciliation record exactly as if the identity triple had matched directly.
 every message, turn, compaction and checkpoint of a session whose every known file this rebuild's
 own fresh pass actually read, trusting that fresh pass completely: a row the current reader would
 not write -- a message kept under a retired id scheme, a record the current import excludes --
-does not survive (`store._session_fully_read_this_rebuild`).
+does not survive (`store._session_fully_read_this_rebuild`). A session whose own working directory
+was a linked worktree later removed is re-derived this same way, not restored: its own file is
+still there and still read in full; a live resolution of the now-gone worktree directory cannot
+decide whether it belongs here, so the fresh pass falls back to the catalog's own recorded
+`own_belongs=1` from an earlier, confident read (`importer._belongs`, the e10 fallback) to trust
+it as belonging and re-derive it fresh, exactly as if the directory still existed. A session whose
+catalog row never reached that confident `own_belongs=1` before its worktree disappeared has no
+such fallback to trust, and is not kept by this rule either.
 
-The moment any one of a session's own known files was not read this round -- its file is gone, or
-a linked worktree keeps it from resolving -- the store's previous copy of that session is restored
-instead: every message (its full row -- text, origin, reference, state, `reconciled_to` -- plus
-its own search entry), every turn's own final answer, files and commands, every compaction, and
-every checkpoint's own hand-off text, verbatim (`store.apply_preserved_store_only_records`). A
-Codex session can span several rollout files chained by the client's own `history_base`; since
-neither a turn nor a message records which file produced it, this restores the WHOLE session once
-any one of its files is unreadable, a stale row from a segment that is still readable included --
-there is no way to restore only the gone segment's own rows while re-deriving the readable one's.
+The moment a session's own known file is simply gone -- never replaced, nothing left on disk for
+any client to read at all -- the store's previous copy of that session is restored instead: every
+message (its full row -- text, origin, reference, state, `reconciled_to` -- plus its own search
+entry), every turn's own final answer, files and commands, every compaction, and every
+checkpoint's own hand-off text, verbatim (`store.apply_preserved_store_only_records`). A Codex
+session can span several rollout files chained by the client's own `history_base`; since neither a
+turn nor a message records which file produced it, this restores the WHOLE session once any one
+of its files is gone this way, a stale row from a segment that is still readable included -- there
+is no way to restore only the gone segment's own rows while re-deriving the readable one's.
 
 A catalog row for a path that is simply gone, never replaced, keeps its session in this state on
 every rebuild until `recall forget` derives it from nothing instead. A rollout Codex compresses
@@ -237,9 +246,7 @@ sees. `install.sh`, on every install or update, instead calls a narrower upgrade
 (`register.refresh_registered_commands`) for every client it finds already registered, in the
 execute phase, after the operator has confirmed: it rewrites only the `command`/`timeout` of an
 event that client already has, by scanning the registration file's own keys directly, never the
-set `recall on` would derive from the installer's own environment — an unrelated install run,
-with no mid-turn opt-in set, must not silently remove an operator's own already-registered,
-opted-in `PostToolUse` hook, which re-running `recall on` under that same environment would. The
+full set a fresh `recall on` would derive from the installer's own environment. The
 upgrade always runs the checkout's own `register.py`, never whatever copy is or is not installed
 at the time, so `--on-exist skip` (the interactive default, which leaves an older installed copy
 exactly as it was) refreshes the hook just the same as `overwrite` or `backup`; a failure is one
@@ -277,13 +284,18 @@ installed.
 The same `recall slice startup` call also carries a **health** check (`memory.slices.
 startup_health`), independent of whether this repository has a store of its own:
 
-- A recent `hook.log` failure (any line inside the last 24 hours; a missing log counts as none,
-  a log nobody can read becomes its own warning instead of a false "no failures").
+- A recent `hook.log` failure (any line that opens with its own ISO-8601 timestamp and falls
+  inside the last 24 hours, including the one a broken or incompatible installed `memory`
+  package writes on the hook path; a line written before every line carried a timestamp has
+  none and is never counted; a missing log counts as none, a log nobody can read becomes its own
+  warning instead of a false "no failures").
 - A client whose own entry in the kit's per-client activation record (`recall on CLIENT`/`recall
   off CLIENT` write it; a bare `recall on` writes only the two it activates by default, Claude
   Code and OpenCode, while a bare `recall off` clears all three, Codex included, matching the
   asymmetry of registration itself described above) says `true` while its current registration
-  is not fully present — total or partial, Claude/Codex/OpenCode alike. A client with NO entry
+  is not fully present — total or partial, or present only in an older form (a stale command or
+  timeout the operator has not yet refreshed reads `enabled: false` the exact same way as one
+  genuinely missing), Claude/Codex/OpenCode alike. A client with NO entry
   yet is never reported, however this project's own store looks: a project's store is filled
   from every client's own session files on every import regardless of whether that client's
   hooks were ever registered, so it is never read as evidence of activation. Only a WRITE path
@@ -302,16 +314,12 @@ startup_health`), independent of whether this repository has a store of its own:
   then, exactly like one that was simply never activated; the two are indistinguishable from
   any evidence the check can read, and this cannot be closed with anything the code has to
   read, since no snapshot exists from before the loss — see "Limits" below.
-- A session file the readers lost most or all of: an unfamiliar record type or a whole file
+- A session file the readers lost most or all of, recorded in the last 7 days: an unfamiliar record type or a whole file
   `recall status` already lists as a finding (minus its own benign `vanished before read`
   detail, a client's own retention deleting a file between its discovery and its read) count
   unconditionally; a file with unparsable lines counts once, never once per bad line, when it
   produced no message at all, or when at least two of its own bad lines sit on ADJACENT lines of
-  the file — a reader failing twice right after itself is not the same as the rare, isolated bad
-  line real evidence ties to a one-off write race or a long-closed file, and unlike comparing
-  the bad-line count to the whole file's own message count, adjacency does not let the messages
-  from before a format change outnumber whatever came after it, however severe the loss. Each
-  reader carries the line's own true, absolute position across however many separate reads
+  the file. Each reader carries the line's own true, absolute position across however many separate reads
   reached it, never a number relative to just one read, so the count behind this rule does not
   depend on how a file was imported. OpenCode's own reader emits no finding at all except one: a
   user record whose own `text` field is ABSENT, or present but not a string (a schema change
@@ -388,8 +396,7 @@ client:
   100,000). No reader records a per-compaction window size, so there is no client-reported
   figure to prefer; this default is derived read-only (sqlite3 `mode=ro`) from the automatic
   Claude Code compactions this machine's own stores hold as of 2026-12-09 -- 63 across 12
-  sessions (`hb` 27, `mrcall-ai-kit` 15, `124-cs` 19, `octopus` 2; `mrcall-cs` and `sottocorno`
-  hold none) -- the smallest of which is 202,575 tokens. 200,000 is the largest round number
+  sessions -- the smallest of which is 202,575 tokens. 200,000 is the largest round number
   still below that smallest real reading, giving a threshold (100,000) with a 102,575-token
   margin to the smallest compaction itself — comfortably below half of even that smallest
   reading (101,287), covering the one-response lag between the hand-off firing and the model's
@@ -442,8 +449,7 @@ not satisfy on its second crossing. M5, which "decides which automatic behaviour
 default", is where a change to the threshold VALUE itself (not the re-arming formula) belongs;
 no such change is made here.
 
-Replayed read-only (`sqlite3 mode=ro`; `replay_checkpoint_frequency.py`, kept under
-`~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/m3/frequency-replay/`) over the
+Replayed read-only (`sqlite3 mode=ro`; `replay_checkpoint_frequency.py`) over the
 automatic Claude Code compactions this machine's own stores hold as of 2026-12-09 — 63 across
 12 sessions, the same figures "Threshold" above cites — the fixed-step rule shipped today gives
 202 requests total, about 3.2 per growth cycle (a cycle runs from one compaction's own
@@ -756,6 +762,13 @@ installed binary is.
   repository's tracked files cite a reference and a generic paraphrase, never record text.
 - A search covers only sessions the importer has already read; a slow or partial import, or a
   disabled feature, can make an empty result look like silence that was never there.
+- `--project PATH` takes `PATH` literally rather than resolving it to a repository's main
+  worktree the way running without the flag does (`session_recall.py`'s own `_resolve_project`
+  skips `paths.project_root` entirely once `--project` is given): naming a linked worktree or a
+  subdirectory of a project resolves to its own, separate, empty store rather than the main
+  project's. `doc-check.py --startup` passes `--project` at the directory it is run from's own
+  Git toplevel, so inside a linked worktree the startup text reads that worktree's own, empty
+  store rather than the main project's; the OpenCode plugin always passes `--project` too.
 - Codex's prompt history is written by its TUI only; `codex exec` and a raw app-server client
   contribute no typed-prompt evidence beyond the rollout itself, so their user messages are
   `unknown` rather than `operator`.
@@ -805,9 +818,10 @@ installed binary is.
   or finding problem on the maintainer's machine gets no warning through a repository that lacks
   the profile, even though the three signals it reads are themselves machine-wide.
 - Whether the operator has trusted the kit's own hook definitions inside Codex is not covered:
-  Codex keeps no readable record of that trust (the same limit `recall status`'s own `todo` line
-  already names), so a Codex hook or plugin registration going missing is the one condition the
-  health check can still see there -- an untrusted-but-registered Codex hook reads as healthy.
+  Codex records that trust readably (`~/.codex/config.toml`'s `[hooks.state...]`), but the kit
+  does not read it (the same limit `recall status`'s own `todo` line already names), so a Codex
+  hook or plugin registration going missing is the one condition the health check can still see
+  there -- an untrusted-but-registered Codex hook reads as healthy.
 - The per-client activation record (`memory-activated-clients.json` in the kit home) answers
   nothing for a client it has no entry for -- not a false warning, but not a detected loss
   either -- until one of the three WRITE-capable paths next runs and fills it in from that
@@ -822,11 +836,10 @@ installed binary is.
   runs `recall on <client>` by hand, exactly as if nothing had ever been lost. There is no
   evidence inside this machine that tells the two cases apart: the kit's own `memory.on` flag
   only says the FEATURE was activated for at least one client at some point, never which one,
-  and the hooks present for the OTHER clients say nothing about this one either. This is not a
-  bug to fix later; no snapshot exists from before the loss for any future version of this
-  check to read, so it stays a stated limit.
+  and the hooks present for the OTHER clients say nothing about this one either. No snapshot
+  exists from before the loss for any future version of this check to read.
 - A session-file finding beyond `unparsable-line`, `unfamiliar-record-type`, `unreadable`, and
   OpenCode's own absent-or-non-string-`text` case is invisible to this check entirely: a Claude
   Code or Codex record that still parses as JSON but has a field renamed or moved inside it, and
   any OpenCode record change other than a user message's own `text` field going missing, are
-  silent. This gap predates this health check; nothing here closes it.
+  silent.

@@ -37,11 +37,14 @@ Release, after an optional first line naming the commit.
   words around it stay searchable instead of the write failing outright.
 - `import --rebuild` trusts its own fresh pass completely for a session only when every one of
   its known files was actually read this round (a Codex session can span several rollout files
-  chained under one id); the moment one of those files cannot be read — gone, or a linked
-  worktree keeps it from resolving — the store's previous copy of that session (every message,
-  turn, compaction and checkpoint) survives instead, a stale row of a still-readable segment
-  included, until the file is readable again or `recall forget` clears it outright. A catalog
-  now separately tracks, per file, whether a session's own working directory was ever
+  chained under one id). A session whose own working directory was a linked worktree later
+  removed is read and re-derived this same way, not restored: its file is still there and still
+  read; the catalog's own recorded belonging attributes it to the project once a live
+  resolution of the now-gone directory can no longer decide on its own. The moment a session's
+  own file is simply gone — nothing left to read at all — the store's previous copy of that
+  session (every message, turn, compaction and checkpoint) survives instead, a stale row of a
+  still-readable segment included, until the file is readable again or `recall forget` clears
+  it outright. A catalog now separately tracks, per file, whether a session's own working directory was ever
   confirmed to belong to the project, backfilled for a row an earlier version of the kit
   already wrote so an existing installation gains this too, never confused with a session that
   merely touched one of the project's files or one whose read was cut short. A rollout Codex

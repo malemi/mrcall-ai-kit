@@ -947,14 +947,24 @@ def _emergency_hook_log(detail):
     its own minimal, standalone fallback rather than depending on anything that just failed to
     import: a second, narrower attempt at only `memory.paths` (lighter than the full `_load_
     memory()`, and the one module every other hook-logging path already depends on), silently
-    giving up if even that fails."""
+    giving up if even that fails.
+
+    doc-critic (session close, 2026-12-10), finding 3a: this line used to open with a literal
+    `"- -"` instead of `_hook_log`'s own ISO-8601 UTC timestamp, so `slices.recent_hook_failures`
+    -- which only ever counts a line whose own first token parses as one -- silently skipped it
+    forever; a broken or incompatible installed `memory` package never raised the startup health
+    advisory's own hook-log sentence at all, however many times it failed. Stamped the same way
+    `_hook_log` stamps every other line, client and event stay `-` since neither has been parsed
+    out of `argv` yet at this point in `recall_main` -- only `detail` (the import exception) is
+    known here."""
     try:
         sys.path.insert(0, _memory_sys_path())
         import memory.paths as mpaths
         log_path = mpaths.store_root() / "hook.log"
         mpaths.ensure_private_dir(log_path.parent)
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
         with open(log_path, "a") as handle:
-            handle.write(f"- - could not load the memory package for a hook call: {detail}\n")
+            handle.write(f"{stamp} - - could not load the memory package for a hook call: {detail}\n")
         mpaths.ensure_private_file_mode(log_path)
     except Exception:
         pass  # this fallback itself must never raise; the registered command's own `; exit 0` is the last line of defence.

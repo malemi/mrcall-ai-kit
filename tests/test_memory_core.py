@@ -1236,6 +1236,23 @@ class BrokenMemoryPackageHookTests(unittest.TestCase):
         self.assertTrue(log_path.exists(), 'the fallback must still log the failure')
         self.assertIn('could not load the memory package', log_path.read_text())
 
+    def test_the_logged_failure_is_counted_recent_and_raises_the_health_advisory(self):
+        """doc-critic (session close, 2026-12-10), finding 3a: `_emergency_hook_log` used to
+        write a line with no ISO-8601 timestamp, so `slices.recent_hook_failures` -- which skips
+        any line whose first token does not parse as one -- never counted it, and a broken or
+        incompatible installed `memory` package warned nobody no matter how many hooks it
+        failed. Stamping the line the same way `_hook_log` stamps every other one is what lets
+        the startup health advisory see it."""
+        result = subprocess.run(
+            [sys.executable, str(self.kit / 'recall'), 'hook', 'Stop', '--client', 'claude'],
+            cwd=str(self.repo), input=json.dumps({'session_id': 's', 'cwd': str(self.repo)}),
+            text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(slices.recent_hook_failures(self.env), 1)
+        warnings = slices.startup_health(self.repo, self.env)
+        self.assertTrue(any('hook failure' in item and 'recall status' in item for item in warnings),
+                        warnings)
+
 
 class ActivationTimeTests(unittest.TestCase):
     """D4: the activation flag is written as ISO-8601 text (`register.write_flag`) and must be
@@ -5167,6 +5184,30 @@ class StartupHealthTests(unittest.TestCase):
         settings_path = register.settings_path('claude')
         value = json.loads(settings_path.read_text(encoding='utf-8'))
         value['hooks'].pop('PreCompact', None)
+        settings_path.write_text(json.dumps(value), encoding='utf-8')
+        losses = slices._registration_losses(self.repo, self.env)
+        self.assertEqual(losses, [('claude', 'hook')])
+        warnings = slices.startup_health(self.repo, self.env)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn('claude hook registration is missing', warnings[0])
+        self.assertIn('recall status', warnings[0])
+
+    def test_claude_old_form_registration_warns_the_same_as_missing(self):
+        """doc-critic (session close, 2026-12-10), finding 3c: `_registration_losses` reads
+        `register.state()`'s own `enabled` flag, which `state()` already sets `False` for a
+        STALE registration (the owned command present but in an older form, command or timeout
+        no longer matching what this version would write -- `register.py`'s own precedent,
+        `tests/test_memory_core.py`'s `test_an_old_form_registration_is_not_reported_enabled`),
+        not only for one genuinely missing or partial. `docs/memory.md` used to describe this
+        condition as firing only when the registration is "not fully present"; an old-form one
+        IS fully present, just stale, and fires the exact same sentence."""
+        self.mark_installed('claude')
+        self.assertEqual(register.main(['on', 'claude']), 0)
+        settings_path = register.settings_path('claude')
+        value = json.loads(settings_path.read_text(encoding='utf-8'))
+        old_command = f'python3 "{register.recall_entry()}" hook Stop --client claude'
+        value['hooks']['Stop'][0]['hooks'][0]['command'] = old_command
+        value['hooks']['Stop'][0]['hooks'][0].pop('timeout', None)
         settings_path.write_text(json.dumps(value), encoding='utf-8')
         losses = slices._registration_losses(self.repo, self.env)
         self.assertEqual(losses, [('claude', 'hook')])
