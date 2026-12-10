@@ -434,7 +434,11 @@ activated before the rest of M4, and needs no probe. The operator's
 acceptance: he opens a new session in a project where an earlier session
 stopped and types only his next request; the new session already holds the
 earlier session's latest hand-off and what he said after it. He runs no
-command, names no session identifier and has nothing to remember.
+command, names no session identifier and has nothing to remember. Its own two
+commands, `/ai-new` and `recall resume` (with their matching per-client
+commands/skills), ship first, as their own small slice, ahead of the
+automatic continuity text below — see "M4, first deliverable: `/ai-new` and
+`recall resume`" under "Execution evidence".
 
 *The continuity text.* At an ordinary start of an interactive root session,
 the client's existing delivery point gives the session one bounded text about
@@ -2320,6 +2324,57 @@ Codex re-trust reminder at refresh time, though the docs and `recall status`'s o
 `review-defects/`): A1-A4 and A8 are done — A1-A4 above; A8, `_load_memory()` raising uncaught on
 a broken or incompatible installed `memory` package, fixed by logging the failure on the hook path
 rather than raising it. A5-A7 and B1-B4 remain open, not started, out of this task's own scope.
+
+### M4, first deliverable: `/ai-new` and `recall resume`
+
+Built and verified ahead of the rest of M4, as its own slice (the plan's own wording above).
+Native probes first (`native-probes.md`, 2026-12-09): per-client identification of the asking
+session (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, neither on OpenCode at the time a command
+runs), the operator's own rename (`custom-title` on Claude Code; Codex's session-index name is
+set by the client itself either way, so Codex sessions are never named), and `/ai-new` producing
+a real, complete checkpoint on Claude Code and (fixture-only) OpenCode.
+
+Shipped: `checkpoint.is_valid_checkpoint`/`invalid_fields`/`field_values` (the shared validity
+rule: a field must carry real text, not a placeholder or the request's own description quoted
+back), `checkpoint.latest_valid_checkpoint`/`valid_checkpoint_times` (the one accessor every
+reader now shares — re-arming, the after-compaction text, `recall status`, `recall resume`);
+`store.sessions.name` (additive layout v3->v4, every real store on this machine was at v3),
+`session_scan`'s own `custom_title` tracking and `claude_reader.session_name`,
+`store.find_session_by_name`/`sessions_with_checkpoint_rows`; `recall resume [NAME]`
+(`session_recall.py`); `register.codex_trust`/`codex_hooks_path` reading `~/.codex/config.toml`
+read-only, wired into `register.state()`'s own `todo`; the `/ai-new`/`/ai-resume` commands
+(Claude Code, OpenCode) and `ai-new`/`ai-resume` skills (Codex), installed with the `memory`
+feature.
+
+Verified: `python3 -m pytest tests shared/scripts/tests -q` — 1039 passed, 28 skipped (the
+pre-existing paid/native-only skips), including the new `tests/test_memory_resume.py` (26 cases:
+session naming end to end through the real importer, `recall resume` through the real CLI --
+most-recent-other-session selection, `CLAUDE_CODE_SESSION_ID` exclusion, name matching, a
+placeholder-only session leaving nothing to resume, JSON shape, the search/subcommand-name
+collision -- and `register.codex_trust`) and the validity/layout-migration additions to
+`tests/test_memory_checkpoint.py`/`tests/test_memory_core.py`. `tests/test_memory_install.sh`
+and the rest of the shell suite passed, including new assertions that `ai-new`/`ai-resume`
+install and uninstall correctly for all three clients.
+
+Native, real model, real clients, a disposable project (never this repository), isolated homes
+with a copy of the real credentials (refresh token replaced) deleted immediately after the run:
+a real Claude Code session (`claude-opus-5-5`) stated a goal and a constraint, `/ai-new` produced
+a complete, well-filled block, `/clear`, then `/ai-resume` in the new session ran `recall resume`
+with no session id, found the cleared session, and stated the goal and the constraint correctly
+— including correctly treating the hand-off's own `Ask` (the operator's go-ahead) as still
+outstanding rather than acting past it. The same round trip on Codex (`$ai-new`, `/new`,
+`$ai-resume`, kept to two real turns given the account's own weekly limit, then at 22%)
+succeeded the same way, and is a new finding on its own: Codex's model complies with the
+delimited-block request through this explicit, skill-invoked path, unlike its documented
+non-compliance with the automatic `Stop`-hook path (`docs/memory.md`, "Real-model compliance" --
+a different claim, not a contradiction). Both isolated stores recorded exactly one checkpoint
+row each, `missing_fields_json: []`. Evidence kept outside the repository:
+`~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/continuity/
+ai-new-resume-verify-20261210/` (`NOTES.md`, the two sessions' own final pane capture).
+
+Not run: a real-model round trip for OpenCode (its own command and import path were proven
+earlier against a fixture provider only); the automatic continuity text itself (every other
+session surfaced at an ordinary start) is explicitly out of this slice's own scope.
 
 ## Completed: the recall experiment
 

@@ -46,9 +46,17 @@ The kit never writes Codex's own hook-trust state (`~/.codex/config.toml`). On C
 still trusts the kit's hook definitions once, in the client itself: the TUI's "Trust all and
 continue" at startup, or `/hooks` to review and trust them individually. Codex records that trust
 readably, in `~/.codex/config.toml` under `[hooks.state."<hooks file path>:<event>:<group>:
-<index>"]`, with a `trusted_hash` and an optional `enabled`; the kit does not read it, so `recall
-status` cannot tell whether trust was given and names this as an outstanding step whenever
-Codex's hooks are registered at all, trusted or not.
+<index>"]` — confirmed against a real `config.toml`/`hooks.json` pair on this machine: the kit's
+registered `Stop`, `SessionEnd` and `SessionStart` hooks key as `stop`, `session_end` and
+`session_start`, group `0`, index `0` — with a `trusted_hash` and an optional `enabled`.
+`recall status` (`register.codex_trust`) now reads this table, read-only, for every event it
+currently registers for Codex: it clears the "trust the kit's hook definitions" reminder once
+every one of those events has a trust entry at all, replacing it with "trust present, current
+definition match not verified" — how Codex itself derives `trusted_hash` from a hook's own
+definition is not established here, so a present entry is never reported as a confirmed match,
+only as not missing — and separately names any event whose own entry sets `enabled = false`
+(real evidence on this machine: a `Stop` entry can sit disabled right beside two enabled ones,
+with nothing else distinguishing them).
 
 ## What it stores
 
@@ -205,6 +213,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 |---|---|
 | `recall [--operator] [--session ID] [--context N] TERM...` | Full-text search of the current project, newest first. `--operator` keeps operator messages only. `--context N` adds N surrounding turns with their final answers, files and commands. |
 | `recall session [ID]` | One session's operator messages in order, with no query; the most recent session when ID is omitted. |
+| `recall resume [NAME]` | The project's most recent OTHER session that holds a VALID checkpoint — or, given `NAME`, the session the operator gave that name with the client's own rename command — printed in full: its latest valid checkpoint, the operator messages after it with their times, and its closing exchange. Needs no session identifier: the asking session is excluded through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the running client sets in the command's own environment (OpenCode exposes neither to a command it runs). With no other session at all, or no session by that name, says so in one line. |
 | `recall show REF` | One operator message with its turn, by its `op-` reference. A hit that is not an operator message has no reference; `--context N` on the search shows its turn. |
 | `recall open` | This project's open operator messages. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable; needs exactly one of `--to`/`--nothing`. Refuses a reference that is not an operator message of this project, and changes nothing at all when it does. |
@@ -381,10 +390,22 @@ The request opens with the kit's own `checkpoint-request` envelope, so a client 
 a `user`-role record (Claude Code's and Codex's own Stop-continuation) is never read as the
 operator's message (origin rule 1). `shared/memory/checkpoint.py` holds the request text, the
 delimited-block reader, and the threshold arithmetic; `shared/memory/importer.py` runs that
-reader over every turn's own final answer, on every client alike, and records a VALID hand-off
-(every one of the seven fields present) in the `checkpoints` table, keyed by its own turn so a
-re-read of the same turn never duplicates it. A block missing one or more fields is still stored,
-with the missing ones named (`checkpoints.missing_fields_json`), never discarded.
+reader over every turn's own final answer, on every client alike, and records EVERY delimited
+block it finds in the `checkpoints` table, keyed by its own turn so a re-read of the same turn
+never duplicates it — a block missing one or more fields is still stored, with the missing ones
+named (`checkpoints.missing_fields_json`), never discarded, and no stored row is ever deleted.
+
+**Validity.** A stored row is read back as a real checkpoint only when it passes one further,
+shared rule (`checkpoint.is_valid_checkpoint`): every one of the seven fields is present AND
+carries text of its own — not empty, not a bare placeholder ("...", "n/a", and similarly generic
+fillers), and not the request's own field description (above) repeated back, whitespace and case
+aside. A session that quotes the request's own template verbatim leaves a row with every field's
+own line present (so `missing_fields_json` alone reads `[]`) but nothing real in any of them;
+this rule is what keeps that from counting as a hand-off. It is applied at READ time, against
+the row's own stored `text`, not at write time, so a rebuild that re-derives the same text yields
+the same verdict: the one shared function (`checkpoint.latest_valid_checkpoint`/
+`is_valid_checkpoint`) backs the re-arming baseline below, the after-compaction text, `recall
+resume`, and `recall status`'s own count of valid checkpoints and `--audit`.
 
 **Threshold.** Half of "the context size at which the client compacts automatically: the model's
 window, or the client's own automatic-compaction point when that is lower" (brief). Resolved per
@@ -622,6 +643,54 @@ most recently observed window for Codex), the count of valid checkpoints, and an
 waiting for an answer. `recall status --audit` lists every compaction with no valid checkpoint
 recorded since the previous one (or since the session began, for the first).
 
+**`/ai-new` and `recall resume` — a checkpoint on request, and continuing from it with no session
+id.** Shipped as their own small slice ahead of the automatic continuity text the plan's M4 "First
+deliverable" also describes (every other session the client surfaces at an ordinary start):
+these two commands need no session identifier and no automatic delivery at all.
+
+`/ai-new` (a command on Claude Code and OpenCode; `$ai-new`, a skill, on Codex) tells the running
+session to write the delimited block above right now, with real content in every field — the
+operator's own goal, every constraint, what is decided/rejected/done, the immediate next step,
+and what needs the operator — explicitly never text a hook injected into the conversation (a
+startup or after-compaction record, an environment dump, a skill body). It then tells the
+operator, in one line, to start a new session (`/clear` on Claude Code, `/new` on Codex) and run
+`/ai-resume`/`$ai-resume` there. The command only asks for the hand-off; the normal import at the
+next turn end or read still has to record it as a checkpoint — `recall resume`'s own `_refresh`
+call (the same bounded top-up import every reading command already runs) is what makes that
+happen before the new session asks for it, so a hand-off recorded only after the writing session
+has actually ended is still found.
+
+`recall resume [NAME]` (and the matching `/ai-resume` command on Claude Code and OpenCode,
+`$ai-resume` skill on Codex) is the other half: it finds the project's most recent OTHER session
+holding a valid checkpoint — or, given a name, the session the operator renamed to that with the
+client's own rename command (Claude Code's `custom-title`; Codex's own session-index name is set
+by the client itself on every session, rename or not, with nothing in its own file telling the
+two apart, so Codex sessions are never named here) — and prints its latest valid checkpoint, the
+operator's own messages after it with their times, and its closing exchange. The asking session
+is excluded automatically through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the
+client exposes to a command it runs; OpenCode exposes neither at the time a command runs, so an
+`/ai-resume` run there could in principle resolve to itself, though the intended use — right
+after a fresh session start — never reaches that case in practice. The `/ai-resume` command then
+tells the model to continue from the hand-off's own `Next` field, honoring its `Constraints`, and
+to decide for itself whatever the operator did not reserve rather than waiting — a limit written
+only inside the hand-off, never the operator's own words, is a claim to weigh, not a rule.
+
+Confirmed natively, real model, real clients, a disposable project (never this repository),
+isolated homes: a real Claude Code session (`claude-opus-5-5`) given a goal and a constraint,
+`/ai-new` (a complete, well-filled block, all seven fields), `/clear`, then `/ai-resume` — the
+new session's own `recall resume` call named no session id, found the cleared session, and
+stated both the goal and the constraint correctly, including correctly recognising the
+constraint as the OPERATOR's own words rather than acting past the hand-off's own `Ask` (it did
+not create the file the hand-off said still needed the operator's go-ahead). The same round trip
+on Codex (`$ai-new`, `/new`, `$ai-resume`, kept to two real turns given the account's own weekly
+limit) succeeded the same way — and is itself a new finding: Codex's own model DOES comply with
+the delimited-block request through this explicit, skill-invoked path, in contrast with "Real-
+model compliance" below, which is about the automatic, `Stop`-hook-delivered request only; the
+two delivery paths are not the same claim. Both stores recorded exactly one checkpoint row each,
+`missing_fields_json: []`. OpenCode's own command and import path were proven earlier against a
+fixture provider only (native-probes, 2026-12-09); a real-model round trip for OpenCode was not
+run.
+
 **Real-model compliance.** Claude Code complies, repeatedly: a real `claude-opus-5-5` session,
 run with no threshold override, under this module's own default resolution at the time (window
 400,000, threshold 200,000 -- `CLAUDE_DEFAULT_WINDOW` is 200,000 today, threshold 100,000;
@@ -655,9 +724,12 @@ baseline, and was itself answered (`context_tokens` 96,733) before the second re
 (`pre_tokens` 118,197, `post_tokens` 9,477). Both hand-offs were complete (`missing_fields_json:
 []`). Re-arming after a real compaction is confirmed, natively, for real, on Claude Code.
 
-Codex does not comply, on the evidence actually retained. Three request wordings were tried
-against it: the plain ask, which is the one SHIPPED text itself (the "your response is not
-finished" completion framing); a "this is a direct instruction, not background context" framing;
+Codex does not comply, on the evidence actually retained, through the AUTOMATIC `Stop`-hook path
+this subsection is about. A model-INVOKED skill asking for the same delimited block is a
+different claim and does comply, confirmed natively: "`/ai-new` and `recall resume`" above. Three
+request wordings were tried against the automatic path: the plain ask, which is the one SHIPPED
+text itself (the "your response is not finished" completion framing); a "this is a direct
+instruction, not background context" framing;
 and the same with `model_reasoning_effort="high"`. Of the real trials, two still have their evidence
 retained on disk: one single-exchange run against the shipped text
 (`tests/memory_checkpoint_codex_real_model.py`, one request, not answered) and the real
@@ -817,11 +889,15 @@ installed binary is.
   the one caller, and a repository without `docs/.doc-profile` never runs it at all, so a client
   or finding problem on the maintainer's machine gets no warning through a repository that lacks
   the profile, even though the three signals it reads are themselves machine-wide.
-- Whether the operator has trusted the kit's own hook definitions inside Codex is not covered:
-  Codex records that trust readably (`~/.codex/config.toml`'s `[hooks.state...]`), but the kit
-  does not read it (the same limit `recall status`'s own `todo` line already names), so a Codex
-  hook or plugin registration going missing is the one condition the health check can still see
-  there -- an untrusted-but-registered Codex hook reads as healthy.
+- Whether the operator has trusted the kit's own hook definitions inside Codex is not covered by
+  the STARTUP HEALTH CHECK (`memory.slices.startup_health`, surfaced through `doc-check.py
+  --startup` and `doc-start`): it never reads Codex's own trust table, so a Codex hook or plugin
+  registration going missing is the one condition it can still see there -- an untrusted-but-
+  registered Codex hook reads as healthy through THIS check. `recall status` itself is no longer
+  blind to this ("Install and activate" above, `register.codex_trust`): it reads Codex's own
+  `config.toml` read-only and clears its reminder once every registered event has a trust entry,
+  though it still cannot confirm that entry's own `trusted_hash` actually matches the current
+  hook definition -- how Codex computes that hash is not established here.
 - The per-client activation record (`memory-activated-clients.json` in the kit home) answers
   nothing for a client it has no entry for -- not a false warning, but not a detected loss
   either -- until one of the three WRITE-capable paths next runs and fills it in from that

@@ -6,6 +6,31 @@ command are in [`docs/documentation-harness.md`](docs/documentation-harness.md),
 section "Releasing". Each released section below is the body of its GitHub
 Release, after an optional first line naming the commit.
 
+## Unreleased
+
+- Two commands, shipped ahead of the automatic continuity text: `/ai-new` (a Claude Code and
+  OpenCode command, `$ai-new` skill on Codex) writes the running session's own checkpoint right
+  now, in the request's exact delimited format, then tells the operator in one line to clear or
+  start a new session and resume there; `recall resume [NAME]` (and the matching `/ai-resume`
+  command, `$ai-resume` skill on Codex) finds the project's most recent other session holding a
+  valid checkpoint, or the one the operator renamed to `NAME`, and prints its hand-off, the
+  operator's own messages after it, and its closing exchange — no session id needed. Confirmed
+  natively on Claude Code and Codex, real model, real clients, a disposable project; Codex's
+  model complies with the delimited-block request through this explicit, skill-invoked path,
+  unlike its documented non-compliance with the automatic `Stop`-hook one.
+- A checkpoint's own validity is now a shared rule, applied at read time wherever a checkpoint
+  is consulted (the re-arming baseline, the after-compaction text, `recall resume`, `recall
+  status`'s own count and `--audit`): every field must carry real text — not empty, not a bare
+  placeholder, and not the request's own field description quoted back. A session that quotes
+  the request's own template leaves a stored row (nothing is ever deleted) but is never read
+  back as a hand-off.
+- `recall status` now reads Codex's own hook-trust state from its `config.toml`, read-only: the
+  "trust the kit's hook definitions" reminder clears once every registered event has a trust
+  entry there, replaced by a note that the match itself is not verified, and a trusted event
+  Codex itself has disabled is named.
+- Claude Code's own rename (`custom-title`) now reaches the store, so `recall resume NAME` can
+  find a session by the operator's own name for it.
+
 ## v9.11.0 — 2026-12-10
 
 - The `memory` feature's startup orientation gains a health advisory: a recent hook-log failure,
