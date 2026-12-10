@@ -15,25 +15,34 @@ Release, after an optional first line naming the commit.
   silent when none applies and detailed, with its exact rules and limits, in `docs/memory.md`.
   `recall status` also reports the hook log's own recent-failure count alongside its existing
   fields.
-- Fix four defects an independent review of the `memory` feature found that could stop a
-  session or lose data. A registered hook's own command now ends with `; exit 0`, so the
-  client always sees a clean exit even when the script it names is missing, unreadable, or an
-  older revision — the one failure no code inside that script could ever catch — while a due
-  checkpoint's own blocking JSON still reaches the client unchanged; every hook also gets an
-  explicit timeout. `uninstall.sh` no longer lets a `recall` run's own `__pycache__` make it
-  skip unregistering the hooks before removing the entry point they point at, and its own
-  digest excludes `__pycache__` outright. A broken or incompatible installed copy of the
-  `memory` package can no longer make a hook process raise uncaught. One unreadable or
-  malformed session file is now a finding rather than an abort: a lone surrogate escape in
-  stored text (a cut UTF-16 pair) is replaced with the Unicode replacement character before
-  the write, text around it stays searchable, and any other per-file exception is caught at
-  that file's own boundary so the import continues with the next file. `import --rebuild`
-  keeps a message's own stable reference and reconciliation record even when its session file
-  is gone or its matched prompt-history entry has since rotated out, and no longer drops a
-  session whose own linked worktree has since been removed. A session started in a parent
-  repository whose first read is cut by the time budget is now marked resumable rather than
-  permanently unrelated to a child project it later touches. Existing hook registrations must
-  be upgraded by re-running `recall on` for each already-active client.
+- Fix defects two independent reviews of the `memory` feature found that could stop a session
+  or lose data, or misattribute one project's record to another. A registered hook's own
+  command now ends with `; exit 0`, so the client always sees a clean exit even when the script
+  it names is missing, unreadable, or an older revision — the one failure no code inside that
+  script could ever catch — while a due checkpoint's own blocking JSON still reaches the client
+  unchanged; every hook also gets an explicit timeout. `recall status` now reports a registered
+  hook as not enabled when its own command or timeout is an older form than this version would
+  write, naming the exact fix; an install or an update of the kit now refreshes an
+  already-registered client's hook in place on its own, foreign hooks untouched — on Codex, this
+  changes the hashed definition, which then needs the operator's trust again. `uninstall.sh` no
+  longer lets a `recall` run's own `__pycache__` make it skip unregistering the hooks before
+  removing the entry point they point at, and its own digest excludes `__pycache__` outright. A
+  broken or incompatible installed copy of the `memory` package can no longer make a hook
+  process raise uncaught. One unreadable or malformed session file is now a finding rather than
+  an abort: a lone surrogate escape in stored text (a cut UTF-16 pair) is replaced with the
+  Unicode replacement character before the write, text around it stays searchable, and any other
+  per-file exception is caught at that file's own boundary so the import continues with the next
+  file. A session's own catalog row now separately records whether its working directory itself
+  was ever confirmed to belong to a project (`files.own_belongs`), so a worktree's later removal
+  can still be recognized without that evidence ever being confused with a session that merely
+  touched one of the project's files, or one whose read was cut short. `import --rebuild` keeps
+  a message's own stable reference and reconciliation record even when its session file is gone
+  or its matched prompt-history entry has since rotated out, keeps a turn's own final answer,
+  files and commands, every compaction, checkpoint, after-compaction delivery and
+  still-unanswered checkpoint request, and no longer drops a session whose own linked worktree
+  has since been removed. A session started in a parent repository whose first read is cut by
+  the time budget is now marked resumable rather than permanently unrelated to a child project
+  it later touches.
 
 ## v9.10.0 — 2026-12-09
 

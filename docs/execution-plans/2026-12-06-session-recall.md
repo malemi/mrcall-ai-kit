@@ -2009,9 +2009,11 @@ the present tense, consistent with "docs describe the system as it is."
 
 ### Review defects A1–A4, repaired
 
-An independent review of the merged M2/M3 code (its full text and
-reproduction scripts kept under `~/.local/state/mrcall-ai-kit/reviews/
-session-memory-20261206/review-defects/`) found four defects that could
+An independent review of the merged M2/M3 code (its full text, `original-
+review.md`; its own verification log, `original-review-verify.log`; and its
+reproduction scripts, `original-review-scripts/`, all kept under
+`~/.local/state/mrcall-ai-kit/reviews/session-memory-20261206/review-defects/`)
+found four defects that could
 stop a session or lose data, each reproduced against the code before the
 fix and re-checked after it: A1, a hook whose script is missing, unreadable
 or too old blocks the turn, now made structurally impossible by the
@@ -2032,6 +2034,36 @@ status precedence in `importer.py` that marked an incomplete read
 that fails against the pre-fix code and passes against the fix, confirmed
 by reverting each change in isolation and re-running its own test. Not
 pursued here, by the task's own scope: A5–A7, B1–B4.
+
+### Milestone review 1 of the A1–A4 repair: four further findings, repaired
+
+A fresh milestone review of the three commits above (full text kept as `review-1.md` under the
+same `review-defects/` directory) returned REVISE with four blocking findings, each reproduced
+and re-checked the same way: (1) the A3/e10 fallback stored a session's turns under a project it
+did not belong to, because it trusted the catalog's own `status` column ('complete'/'partial'),
+which is written just as readily for a session that only touched one of the project's files, or,
+after A4, for an unrelated session whose read was merely cut short -- fixed by a dedicated
+catalog column, `files.own_belongs`, written only from `importer._belongs`'s own undecorated
+live resolution, never from `status` or from an earlier fallback's own borrowed answer. (2) A
+machine already registered under the pre-A1 command form kept being reported healthy by `recall
+status`, and `install.sh` never refreshed it -- `register.state()` now compares each registered
+event's own command and timeout against what this version would write today
+(`register.current_events`) and reports `enabled: false` with the exact upgrade step when they
+differ, and `install.sh` now re-registers any client it finds already active, on every install or
+update, through the kit's own `register.py on` (`register.active_clients`), leaving a foreign hook
+untouched. (3) The documentation claim that a rebuild never discards what no client file can
+reproduce was false for everything besides a message's own reference and reconciliation: a turn's
+final answer, files and commands, a compaction's own sizes, a checkpoint's own hand-off text, and,
+worse, an after-compaction delivery or a checkpoint request -- neither of which the importer ever
+writes at all, so every rebuild emptied both regardless of whether the session file existed --
+fixed by extending the same preserve-and-restore shape already used for a message's own
+reconciliation (`store.apply_preserved_store_only_records`) to all four tables; the one loss this
+left standing and that the documentation now states plainly is a non-operator message, which has
+no history-only path to fall back on once its session file is gone. (4) This file's own evidence
+paragraph above cited a directory that held only the builder's report; the original review's text,
+verification log and reproduction scripts are now actually kept there too, under the names the
+paragraph itself names. Each of the four findings has its own regression test, confirmed to fail
+against the reviewed commits and pass against the repair.
 
 ## Completed: the recall experiment
 
