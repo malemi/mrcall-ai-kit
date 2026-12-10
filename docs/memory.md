@@ -97,8 +97,19 @@ discarding what no client file can reproduce any more. A session whose own worki
 a linked worktree later removed keeps the record this project's own catalog already built for it,
 even though a live resolution of that directory can no longer decide anything at all; a live
 resolution that genuinely succeeds and names a different, still-existing project still overrides
-it, since that is a real move, not a vanished path. `recall forget` followed by `recall import`
-derives everything from the client files alone, with no record left to fall back to.
+it, since that is a real move, not a vanished path. Everything else the store alone holds for a
+turn — its final answer, the files and commands it recorded — and every compaction, checkpoint,
+after-compaction delivery and still-unanswered checkpoint request survives the same way: a
+rebuild keeps whichever of these the fresh pass could not reproduce, verbatim, rather than
+dropping it because no client file can reproduce it any more. An after-compaction delivery and a
+checkpoint request keep this guarantee unconditionally, session file present or not, since
+neither is ever written by the import at all — only a hook or the OpenCode plugin writes them,
+outside any import — so every rebuild would otherwise empty both regardless. What a rebuild still
+cannot recover once the session file is gone is a message that is not the operator's own (a
+`kit`, `client`, `inter-agent` or `unknown` origin): only an operator message has the
+history-only path above to fall back on, so a non-operator message is lost the same way the
+whole session would be without that path. `recall forget` followed by `recall import` derives
+everything from the client files alone, with no record left to fall back to.
 
 A Claude Code session whose own file the client has already deleted is still imported from
 whatever its prompt history still holds, under the reference it would have carried had the file

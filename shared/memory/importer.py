@@ -769,6 +769,11 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
         # from an earlier layout version; then it restores the `state`/`reconciled_to` that
         # function preserved before re-deriving every record (task item 4).
         store.apply_preserved_reconciliation(project_db)
+        # Review finding 3: restores any turn/compaction/checkpoint the fresh pass above could
+        # not re-derive (most often because the session's own file is gone), and every after-
+        # compaction delivery and checkpoint request regardless (the importer never writes
+        # either). Also a no-op unless `open_project_db` just rebuilt.
+        store.apply_preserved_store_only_records(project_db)
         project_db.commit()
     finally:
         project_db.close()

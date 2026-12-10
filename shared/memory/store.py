@@ -232,6 +232,110 @@ def _read_reconciliation_states(conn):
     return {(row[0], row[1], row[2]): (row[3], row[4], row[5], row[6], row[7]) for row in rows}
 
 
+# Review finding 3: `turns`, `compactions` and `checkpoints` hold data no client file can ever
+# reproduce once that session's own file is gone (a turn's final answer, files and commands; a
+# compaction's own sizes; a checkpoint's own hand-off text) -- a rebuild dropping and re-
+# deriving these tables the same way it does `messages` loses them outright, since nothing in
+# `_history_only_sessions` (messages only) or any reader recreates a turn, a compaction or a
+# checkpoint from a file that no longer exists. `after_compaction_deliveries` and
+# `checkpoint_requests` are strictly WORSE: the importer never writes either table at all (only
+# `shared/scripts/session_recall.py`'s own hook entries do, outside any import), so EVERY
+# rebuild empties them, session file present or not. All four tables are snapshotted here and
+# restored by `apply_preserved_store_only_records` after the fresh pass -- the exact same
+# preserve/restore shape `_read_reconciliation_states`/`apply_preserved_reconciliation` already
+# use for `messages`, kept as a separate pair because these four tables have no reconciliation
+# state of their own to merge: either a fresh row already exists for its own identity (trusted
+# fully, the row is left alone) or it does not (the preserved row is reinserted verbatim).
+_STORE_ONLY_TABLES = ('turns', 'compactions', 'checkpoints', 'after_compaction_deliveries', 'checkpoint_requests')
+
+
+def _read_store_only_records(conn):
+    """`{table_name: [row_dict, ...]}` for every row of `_STORE_ONLY_TABLES`, read before a
+    rebuild drops them. `{}` for a table missing or too different in shape even for `SELECT *`."""
+    preserved = {}
+    for table in _STORE_ONLY_TABLES:
+        try:
+            rows = conn.execute(f'SELECT * FROM {table}').fetchall()
+        except sqlite3.Error:
+            continue
+        if rows:
+            preserved[table] = [dict(row) for row in rows]
+    return preserved
+
+
+def apply_preserved_store_only_records(conn):
+    """Reinserts, from the side table `_read_store_only_records` populated before the rebuild's
+    own `DROP TABLE`, any row of `turns`/`compactions`/`checkpoints` whose own identity the fresh
+    pass did not reproduce, and every row of `after_compaction_deliveries`/`checkpoint_requests`
+    unconditionally (the importer never writes either, rebuild or not, so nothing fresh to
+    defer to). A no-op unless this project's database was just rebuilt. Returns the number of
+    rows actually reinserted."""
+    if not _table_exists(conn, '_layout_migration_preserved_extra'):
+        return 0
+    restored = 0
+    rows = conn.execute('SELECT table_name, row_json FROM _layout_migration_preserved_extra').fetchall()
+    for table_name, row_json in rows:
+        row = json.loads(row_json)
+        if table_name == 'turns':
+            exists = conn.execute(
+                'SELECT 1 FROM turns WHERE client=? AND session_id=? AND turn_id=?',
+                (row['client'], row['session_id'], row['turn_id'])).fetchone()
+            if exists:
+                continue
+            conn.execute(
+                'INSERT INTO turns(client, session_id, turn_id, started_at, ended_at, final_answer, '
+                'files_json, commands_json) VALUES(?,?,?,?,?,?,?,?)',
+                (row['client'], row['session_id'], row['turn_id'], row['started_at'], row['ended_at'],
+                 row['final_answer'], row['files_json'], row['commands_json']))
+            locator = f"{row['client']}:{row['session_id']}:turn:{row['turn_id']}"
+            if row['final_answer'] and not conn.execute(
+                    'SELECT 1 FROM search WHERE locator=?', (locator,)).fetchone():
+                conn.execute(
+                    'INSERT INTO search(text, locator, client, session_id, at, origin, is_operator, reference) '
+                    'VALUES(?,?,?,?,?,?,0,NULL)',
+                    (row['final_answer'], locator, row['client'], row['session_id'], row['ended_at'], 'assistant'))
+            restored += 1
+        elif table_name == 'compactions':
+            exists = conn.execute(
+                'SELECT 1 FROM compactions WHERE client=? AND session_id=? AND at=?',
+                (row['client'], row['session_id'], row['at'])).fetchone()
+            if exists:
+                continue
+            conn.execute(
+                'INSERT INTO compactions(client, session_id, at, trigger_kind, pre_tokens, post_tokens, '
+                'model, window_size) VALUES(?,?,?,?,?,?,?,?)',
+                (row['client'], row['session_id'], row['at'], row['trigger_kind'], row['pre_tokens'],
+                 row['post_tokens'], row['model'], row['window_size']))
+            restored += 1
+        elif table_name == 'checkpoints':
+            exists = conn.execute(
+                'SELECT 1 FROM checkpoints WHERE client=? AND session_id=? AND turn_id=?',
+                (row['client'], row['session_id'], row['turn_id'])).fetchone()
+            if exists:
+                continue
+            conn.execute(
+                'INSERT INTO checkpoints(client, session_id, at, text, state, turn_id, context_tokens, '
+                'missing_fields_json) VALUES(?,?,?,?,?,?,?,?)',
+                (row['client'], row['session_id'], row['at'], row['text'], row['state'], row['turn_id'],
+                 row['context_tokens'], row['missing_fields_json']))
+            restored += 1
+        elif table_name == 'after_compaction_deliveries':
+            conn.execute(
+                'INSERT INTO after_compaction_deliveries(client, session_id, at, bytes, compaction_at) '
+                'VALUES(?,?,?,?,?)',
+                (row['client'], row['session_id'], row['at'], row['bytes'], row['compaction_at']))
+            restored += 1
+        elif table_name == 'checkpoint_requests':
+            conn.execute(
+                'INSERT INTO checkpoint_requests(client, session_id, at, context_tokens, threshold, '
+                'window_size, source, answered_at) VALUES(?,?,?,?,?,?,?,?)',
+                (row['client'], row['session_id'], row['at'], row['context_tokens'], row['threshold'],
+                 row['window_size'], row['source'], row['answered_at']))
+            restored += 1
+    conn.execute('DROP TABLE _layout_migration_preserved_extra')
+    return restored
+
+
 def apply_preserved_reconciliation(conn):
     """Copies back, by the message's own `(client, session_id, msg_id)` identity, what a layout
     rebuild preserved from the store's previous shape, then drops the side table holding it. A
@@ -372,6 +476,7 @@ def open_project_db(root, env=None, rebuild=False):
                 f"store layout at {path} predates this version; run `recall import --rebuild`")
         if rebuild:
             preserved = _read_reconciliation_states(conn)
+            preserved_extra = _read_store_only_records(conn)
             for name in _PROJECT_TABLES:
                 conn.execute(f'DROP TABLE IF EXISTS {name}')
             conn.executescript(PROJECT_SCHEMA)
@@ -385,6 +490,17 @@ def open_project_db(root, env=None, rebuild=False):
                                  [(client, session_id, msg_id, reference, state, reconciled_to, origin, origin_rule)
                                   for (client, session_id, msg_id), (reference, state, reconciled_to, origin, origin_rule)
                                   in preserved.items()])
+            if preserved_extra:
+                # Review finding 3: `turns`/`compactions`/`checkpoints`/`after_compaction_
+                # deliveries`/`checkpoint_requests` hold data no client file can ever reproduce
+                # once a session's own file is gone; see `_read_store_only_records`'s own
+                # docstring. One flat side table, tagged by its own source table name, rather
+                # than one side table per record shape -- restored and dropped together by
+                # `apply_preserved_store_only_records`.
+                conn.execute('CREATE TABLE _layout_migration_preserved_extra(table_name TEXT, row_json TEXT)')
+                conn.executemany(
+                    'INSERT INTO _layout_migration_preserved_extra VALUES(?,?)',
+                    [(table_name, json.dumps(row)) for table_name, rows in preserved_extra.items() for row in rows])
             paths.ensure_private_file_mode(path)
             return conn
     conn.executescript(PROJECT_SCHEMA)

@@ -4007,6 +4007,136 @@ class ParentRepositoryIncompleteReadIsNotPermanentlyUnrelatedTests(unittest.Test
         self.assertEqual(count, 1, "the parent-started session's own message must reach the child project")
 
 
+class StoreOnlyRecordsSurviveRebuildTests(unittest.TestCase):
+    """Milestone review finding 3: `docs/memory.md` claims a rebuild never discards what no
+    client file can reproduce; before this fix that was false for everything a rebuild's own
+    `DROP TABLE` touches besides `messages` -- a turn's own final answer, files and commands, a
+    compaction's own sizes, a checkpoint's own hand-off text, and, worse, an after-compaction
+    delivery or a checkpoint request, which the importer never writes in the first place (only
+    `session_recall.py`'s own hook entries do), so EVERY rebuild emptied those two regardless of
+    whether the session file existed at all. `store.apply_preserved_store_only_records` restores
+    each, verbatim, whenever the fresh pass could not reproduce it (review's own `rev/f5.py`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects/-fxstoreonly').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxstoreonly/sgone.jsonl'
+        cwd = str(self.repo)
+        checkpoint_body = (
+            'FXGONE-ANSWER before the block.\n\n===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
+            '- Goal: fixture goal\n- Constraints: fixture constraint\n- Decided: fixture decision\n'
+            '- Rejected: fixture rejection\n- State: fixture state\n- Next: fixture next\n'
+            '- Ask: fixture ask\n===MRCALL-CHECKPOINT-END===\n\nFXGONE continuing after.'
+        )
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'u1', 'sessionId': 'sgone', 'timestamp': '2026-01-01T00:00:00Z',
+                'cwd': cwd, 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXGONE-FILE decide X'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'a1', 'sessionId': 'sgone', 'timestamp': '2026-01-01T00:00:05Z',
+                'message': {'role': 'assistant', 'model': 'fixture-model', 'stop_reason': 'end_turn', 'content': [
+                    {'type': 'text', 'text': checkpoint_body},
+                    {'type': 'tool_use', 'id': 't1', 'name': 'Edit',
+                     'input': {'file_path': str(self.repo / 'f'), 'old_string': 'a', 'new_string': 'b'}}],
+                           'usage': {'input_tokens': 10, 'cache_creation_input_tokens': 0,
+                                     'cache_read_input_tokens': 0, 'output_tokens': 5}}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'system', 'subtype': 'compact_boundary', 'sessionId': 'sgone',
+                'timestamp': '2026-01-01T00:01:00Z',
+                'compactMetadata': {'trigger': 'auto', 'preTokens': 1000, 'postTokens': 200}}) + '\n')
+
+    def _import(self, rebuild=False):
+        return importer.import_project(self.repo, env=self.env, clients=['claude'], rebuild=rebuild)
+
+    def test_a_turns_final_answer_files_and_commands_survive(self):
+        self._import()
+        self.session_path.unlink()
+        self._import(rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute(
+            "SELECT final_answer, files_json, commands_json FROM turns WHERE session_id='sgone'").fetchone()
+        conn.close()
+        self.assertIsNotNone(row, "the turn itself must survive the rebuild")
+        self.assertIn('FXGONE-ANSWER', row['final_answer'])
+        self.assertIn(str(self.repo / 'f'), row['files_json'])
+        hits = self._search('FXGONE')
+        self.assertGreater(hits, 0, 'the restored final answer must still be searchable')
+
+    def test_a_compactions_own_sizes_survive(self):
+        self._import()
+        self.session_path.unlink()
+        self._import(rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute(
+            "SELECT pre_tokens, post_tokens, trigger_kind FROM compactions WHERE session_id='sgone'").fetchone()
+        conn.close()
+        self.assertIsNotNone(row, "the compaction itself must survive the rebuild")
+        self.assertEqual((row['pre_tokens'], row['post_tokens'], row['trigger_kind']), (1000, 200, 'auto'))
+
+    def test_a_checkpoints_own_hand_off_text_survives(self):
+        self._import()
+        conn = store.open_project_db(self.repo, self.env)
+        before = conn.execute(
+            "SELECT text, context_tokens FROM checkpoints WHERE session_id='sgone'").fetchone()
+        conn.close()
+        self.assertIsNotNone(before, "the checkpoint must be recorded by the first import")
+        self.session_path.unlink()
+        self._import(rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        after = conn.execute(
+            "SELECT text, context_tokens FROM checkpoints WHERE session_id='sgone'").fetchone()
+        conn.close()
+        self.assertIsNotNone(after, "the checkpoint must survive the rebuild")
+        self.assertEqual(dict(after), dict(before))
+
+    def test_an_after_compaction_delivery_survives_even_though_the_importer_never_writes_it(self):
+        self._import()
+        conn = store.open_project_db(self.repo, self.env)
+        store.insert_after_compaction_delivery(conn, 'claude', 'sgone', 12345.0, 512, compaction_at=60.0)
+        conn.commit()
+        conn.close()
+        self.session_path.unlink()
+        self._import(rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute(
+            "SELECT bytes, compaction_at FROM after_compaction_deliveries WHERE session_id='sgone'").fetchone()
+        conn.close()
+        self.assertIsNotNone(row, "the delivery record must survive the rebuild")
+        self.assertEqual((row['bytes'], row['compaction_at']), (512, 60.0))
+
+    def test_a_checkpoint_request_survives_even_though_the_importer_never_writes_it(self):
+        self._import()
+        conn = store.open_project_db(self.repo, self.env)
+        store.insert_checkpoint_request(conn, 'claude', 'sgone', 999.0, 1500, 1000, None, 'fixture')
+        conn.commit()
+        conn.close()
+        self.session_path.unlink()
+        self._import(rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        row = conn.execute(
+            "SELECT context_tokens, threshold, source FROM checkpoint_requests WHERE session_id='sgone'").fetchone()
+        conn.close()
+        self.assertIsNotNone(row, "the checkpoint request must survive the rebuild")
+        self.assertEqual((row['context_tokens'], row['threshold'], row['source']), (1500, 1000, 'fixture'))
+
+    def _search(self, term):
+        conn = store.open_project_db(self.repo, self.env)
+        try:
+            return len(conn.execute('SELECT 1 FROM search WHERE search MATCH ?', (term,)).fetchall())
+        finally:
+            conn.close()
+
+
 class StartupHealthTests(unittest.TestCase):
     """`memory.slices`' own health advisory for doc-check's startup orientation (health
     advisory task, 2026-12-09): recent hook failures, lost-recording findings, and a client's
