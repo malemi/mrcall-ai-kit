@@ -3838,6 +3838,125 @@ class HistoricalBelongingFallbackDoesNotMisattributeTests(unittest.TestCase):
         self.assertEqual(count, 0, 'the unrelated session must never land in this project store')
 
 
+class OwnBelongsBackfillForExistingCatalogRowsTests(unittest.TestCase):
+    """Milestone review 2, finding 3 (review's own `rev/f6.py`): a catalog row written before
+    `files.own_belongs` existed is migrated in with that column NULL. The unchanged-file skip
+    check in `_import_entry_body` never rewrites a finished session's own row, so that NULL
+    would stay forever -- and the e10 worktree fallback this whole column exists for would
+    never fire for ANY session recorded before this fix landed, on any machine that already has
+    a catalog, this one included. The backfill must use the row's own stored `working_dir`
+    while the skip check is about to pass it by, with no file read at all."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.worktree = self.repo / '.claude' / 'worktrees' / 'w1'
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-q', str(self.worktree)], check=True)
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects/-fxbackfill').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+        with open(self.claude_home / 'projects/-fxbackfill/swb.jsonl', 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'wb-1', 'sessionId': 'swb', 'timestamp': '2026-02-01T00:00:00Z',
+                'cwd': str(self.worktree), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'WB-OLD-CATALOG decision'}}) + '\n')
+
+    def test_an_unchanged_row_with_own_belongs_null_is_backfilled_and_then_protects_a_rebuild(self):
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        catalog = store.open_catalog_db(self.env)
+        try:
+            catalog.execute("UPDATE files SET own_belongs=NULL WHERE session_id='swb'")
+            catalog.commit()
+            row = catalog.execute(
+                "SELECT status, own_belongs FROM files WHERE session_id='swb'").fetchone()
+        finally:
+            catalog.close()
+        self.assertEqual((row['status'], row['own_belongs']), ('complete', None),
+                         'setup must reproduce a catalog row exactly as the old code before the column existed left it')
+
+        # An ordinary import of the SAME, unchanged file: the skip check fires (same
+        # inode/size), which is precisely the one chance this fix gives the backfill.
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        catalog = store.open_catalog_db(self.env)
+        try:
+            row = catalog.execute(
+                "SELECT status, own_belongs FROM files WHERE session_id='swb'").fetchone()
+        finally:
+            catalog.close()
+        self.assertEqual((row['status'], row['own_belongs']), ('complete', 1),
+                         'the skip check must backfill own_belongs from the stored working_dir, with no file read')
+
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'remove', '--force', str(self.worktree)], check=True)
+        importer.import_project(self.repo, env=self.env, clients=['claude'], rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        count = conn.execute("SELECT count(*) FROM messages WHERE session_id='swb'").fetchone()[0]
+        conn.close()
+        self.assertEqual(count, 1, 'the backfilled own_belongs must protect this session from a rebuild '
+                                   'after its worktree is removed, exactly like one recorded by the new code already does')
+
+
+class RebuildDoesNotRestoreAMovedSessionTests(unittest.TestCase):
+    """Milestone review 2, finding 4 (review's own `rev/f7.py`): `apply_preserved_store_only_
+    records` used to restore a turn/compaction/checkpoint whenever the fresh pass simply did
+    not reproduce its own identity -- which is also true of a session the fresh pass READ and
+    correctly decided no longer belongs here (a subdirectory that became its own git
+    repository). A rebuild must never resurrect that session's old turn into the project it
+    just, correctly, decided the session left."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.sub = self.repo / 'sub'
+        self.sub.mkdir()
+        self.claude_home = self.base / 'claude-home'
+        (self.claude_home / 'projects/-fxmoved').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(self.base / 'memory-store'))
+        with open(self.claude_home / 'projects/-fxmoved/sm.jsonl', 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'm1', 'sessionId': 'sm', 'timestamp': '2026-02-01T00:00:00Z',
+                'cwd': str(self.sub), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'MOVED-PROMPT'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'ma1', 'sessionId': 'sm', 'timestamp': '2026-02-01T00:00:05Z',
+                'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn',
+                           'content': [{'type': 'text', 'text': 'MOVED-ANSWER private to sub'}]}}) + '\n')
+
+    def test_a_session_whose_subdirectory_becomes_its_own_repo_is_not_restored_by_a_rebuild(self):
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        conn = store.open_project_db(self.repo, self.env)
+        before_sessions = conn.execute('SELECT count(*) FROM sessions').fetchone()[0]
+        before_answers = [r[0] for r in conn.execute('SELECT final_answer FROM turns')]
+        conn.close()
+        self.assertEqual(before_sessions, 1)
+        self.assertEqual(before_answers, ['MOVED-ANSWER private to sub'])
+
+        subprocess.run(['git', 'init', '-q', str(self.sub)], check=True)
+        subprocess.run(['git', '-C', str(self.sub), '-c', 'user.email=a@b', '-c', 'user.name=x',
+                        'commit', '-q', '--allow-empty', '-m', 'i'], check=True)
+        importer.import_project(self.repo, env=self.env, clients=['claude'], rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        after_sessions = conn.execute('SELECT count(*) FROM sessions').fetchone()[0]
+        after_answers = [r[0] for r in conn.execute('SELECT final_answer FROM turns')]
+        after_messages = conn.execute('SELECT count(*) FROM messages').fetchone()[0]
+        conn.close()
+        self.assertEqual(after_sessions, 0, "the moved session's own row must not be restored either")
+        self.assertEqual(after_answers, [],
+                         'a rebuild must never resurrect the old turn of a session that genuinely moved to its own project')
+        self.assertEqual(after_messages, 0)
+
+
 class StableReferenceAcrossRebuildTests(unittest.TestCase):
     """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
     message's reference "survives ... a `--rebuild` of the store") must hold even when the

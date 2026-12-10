@@ -789,8 +789,11 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
         # Review finding 3: restores any turn/compaction/checkpoint the fresh pass above could
         # not re-derive (most often because the session's own file is gone), and every after-
         # compaction delivery and checkpoint request regardless (the importer never writes
-        # either). Also a no-op unless `open_project_db` just rebuilt.
-        store.apply_preserved_store_only_records(project_db)
+        # either) -- except review round 2 finding 4: never for a session this SAME fresh pass
+        # just confirmed, live, now belongs to a different, still-existing project (`catalog`
+        # is passed through so that check can read `files.own_belongs` for this project). Also
+        # a no-op unless `open_project_db` just rebuilt.
+        store.apply_preserved_store_only_records(project_db, catalog, root)
         project_db.commit()
     finally:
         project_db.close()

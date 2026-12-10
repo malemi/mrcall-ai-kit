@@ -263,19 +263,46 @@ def _read_store_only_records(conn):
     return preserved
 
 
-def apply_preserved_store_only_records(conn):
+def _session_moved_away(catalog_conn, client, session_id, project_root):
+    """Milestone review 2, finding 4: whether THIS project's own catalog recorded, during the
+    fresh pass that just ran (the same import that triggered this rebuild), a confident live
+    resolution that this session's own file now belongs to a DIFFERENT, still-existing project
+    -- `files.own_belongs=0`, written only by a live resolution that actually succeeded and
+    named somewhere else (`importer._belongs` returning `False`, never `None`). Distinct from
+    every other reason a preserved row's own identity might not reappear after a rebuild (the
+    file is gone entirely, or this project's catalog has no row for it at all because the file
+    was never reached this round): those leave no `own_belongs=0` row behind, so a store-only
+    record is still restored for them. A session the fresh pass positively found NOT to belong
+    here any more must never get its old turns/compactions/checkpoints/deliveries/requests
+    reinserted into THIS project's store -- the rebuild's own point is to re-derive membership,
+    not to overrule a membership it just, correctly, re-decided."""
+    row = catalog_conn.execute(
+        'SELECT 1 FROM files WHERE client=? AND session_id=? AND project_root=? AND own_belongs=0',
+        (client, session_id, str(project_root))).fetchone()
+    return row is not None
+
+
+def apply_preserved_store_only_records(conn, catalog_conn, project_root):
     """Reinserts, from the side table `_read_store_only_records` populated before the rebuild's
     own `DROP TABLE`, any row of `turns`/`compactions`/`checkpoints` whose own identity the fresh
     pass did not reproduce, and every row of `after_compaction_deliveries`/`checkpoint_requests`
     unconditionally (the importer never writes either, rebuild or not, so nothing fresh to
-    defer to). A no-op unless this project's database was just rebuilt. Returns the number of
+    defer to) -- UNLESS `_session_moved_away` says this exact session's own file now belongs
+    to a different, still-existing project, in which case nothing of its is restored into this
+    one at all. A no-op unless this project's database was just rebuilt. Returns the number of
     rows actually reinserted."""
     if not _table_exists(conn, '_layout_migration_preserved_extra'):
         return 0
     restored = 0
+    moved_cache = {}
     rows = conn.execute('SELECT table_name, row_json FROM _layout_migration_preserved_extra').fetchall()
     for table_name, row_json in rows:
         row = json.loads(row_json)
+        session_key = (row['client'], row['session_id'])
+        if session_key not in moved_cache:
+            moved_cache[session_key] = _session_moved_away(catalog_conn, row['client'], row['session_id'], project_root)
+        if moved_cache[session_key]:
+            continue
         if table_name == 'turns':
             exists = conn.execute(
                 'SELECT 1 FROM turns WHERE client=? AND session_id=? AND turn_id=?',
