@@ -955,6 +955,32 @@ def put_file_state(catalog_conn, client, path, project_root, kind, session_id, i
           json.dumps(cursor) if cursor is not None else None, status, now, working_dir, own_belongs_value))
 
 
+def retire_compressed_predecessor(catalog_conn, client, path, session_id, project_root):
+    """Milestone review 7, finding 1: Codex compresses a rollout by renaming `X.jsonl` to
+    `X.jsonl.zst`, in place on disk -- the same session, the same content, read normally by
+    `codex_reader.py`'s own `.zst` branch. The catalog keys a row by its own exact `path` string,
+    though, so the moment discovery finds the new name it writes a BRAND NEW row for it; the old
+    `X.jsonl` row is never found (nothing on disk still answers to that exact path) and so never
+    updated again, frozen forever at whatever `last_scanned_at` it last had -- nothing deletes a
+    catalog row for a vanished path except `recall forget` (`forget_project`, the only other
+    `DELETE FROM files` in this module). Two rows then exist for what is really the one rollout:
+    `_session_fully_read_this_rebuild`'s own count of "every known file of the session" never
+    again equals "every one read this round", so a `--rebuild` restores this session's whole
+    snapshot every time, forever -- the exact stale-row problem `_session_fully_read_this_
+    rebuild` itself closed (milestone review 6, finding 1) for every OTHER session, reopened
+    for a compressed one. Called whenever `path` ends in `.zst`, before the unchanged-inode/size
+    skip check even runs (so a plain, non-rebuild import retires the old row too, not only a
+    rebuild): deletes the row for the matching uncompressed path (`path` with `.zst` stripped),
+    for this exact client/session/project, if one still exists. A no-op once already retired, or
+    for a session this client never had an uncompressed row for at all."""
+    if not str(path).endswith('.zst'):
+        return
+    uncompressed = str(path)[:-len('.zst')]
+    catalog_conn.execute(
+        'DELETE FROM files WHERE client=? AND path=? AND session_id=? AND project_root=?',
+        (client, uncompressed, session_id, str(project_root)))
+
+
 def forget_project(catalog_conn, project_root):
     """Removes this project's own rows from the catalog -- the `files` cursor/status cache,
     its `prompt_history_seen` dedup keys, and its `projects` registration -- so that a later

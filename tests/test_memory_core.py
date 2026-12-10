@@ -4265,6 +4265,70 @@ class RebuildDoesNotDropAMissingSegmentOfAMultiFileSessionTests(unittest.TestCas
                          "segment's file still exists and is still read")
 
 
+class RebuildDropsStaleRowsOfASessionCodexLaterCompressedTests(unittest.TestCase):
+    """Milestone review 7, finding 1 (review's own `rev/f15.py compressed`): Codex compresses a
+    rollout in place, renaming `X.jsonl` to `X.jsonl.zst` -- the same session, read normally by
+    `codex_reader.py`'s own `.zst` branch. The catalog keys a row by its own exact path string,
+    though, so the old `X.jsonl` row is never found again once the file answers only to the new
+    name, and nothing besides `recall forget` ever deletes a catalog row for a vanished path.
+    Without `store.retire_compressed_predecessor`, `_session_fully_read_this_rebuild` would count
+    that frozen old row as a known file never read this round, forever, reopening the stale-row
+    problem (review round 6, finding 1) for every session Codex ever compresses."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.codex_home = base / 'codex-home'
+        self.day_dir = self.codex_home / 'sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+        self.env = dict(os.environ, CODEX_HOME=str(self.codex_home),
+                        CLAUDE_CONFIG_DIR=str(base / 'claude-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        session_id = '01afxcompressrebuild00000000000000a'
+        cwd = str(self.repo)
+        records = [
+            {'type': 'session_meta', 'timestamp': '2026-01-01T00:00:00Z', 'payload': {
+                'id': session_id, 'session_id': session_id, 'cwd': cwd,
+                'source': 'cli', 'originator': 'codex_cli_rs'}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'seg1-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FXCOMPRESS question'}]}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:02Z', 'payload': {
+                'type': 'message', 'id': 'seg1-answer-1', 'role': 'assistant',
+                'content': [{'type': 'output_text', 'text': 'FXCOMPRESS-ANSWER'}]}},
+        ]
+        self.raw_path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        self.raw_path.write_text('\n'.join(json.dumps(r) for r in records) + '\n')
+
+    def _import(self, rebuild=False):
+        return importer.import_project(self.repo, env=self.env, clients=['codex'], rebuild=rebuild)
+
+    def test_a_rebuild_drops_a_stale_duplicate_once_the_rollout_is_compressed(self):
+        self._import()
+        conn = store.open_project_db(self.repo, self.env)
+        # Simulate an older reader's own shape, written before a later fix: a retired message-id
+        # scheme for the same record. The session file itself is untouched so far.
+        conn.execute("UPDATE messages SET msg_id='old-'||msg_id WHERE text='FXCOMPRESS question'")
+        conn.commit()
+        conn.close()
+
+        subprocess.run(['zstd', '-q', '--rm', str(self.raw_path)], check=True)
+        for attempt in range(2):
+            self._import(rebuild=True)
+            conn = store.open_project_db(self.repo, self.env)
+            ids = {r[0] for r in conn.execute('SELECT msg_id FROM messages')}
+            conn.close()
+            self.assertEqual(ids, {'seg1-msg-1'},
+                             f"rebuild {attempt + 1}: a compressed rollout's own session must still be "
+                             "trusted completely once its .zst file is read, dropping the stale id-scheme "
+                             "duplicate the old, uncompressed catalog row used to keep restoring forever")
+
+
 class StableReferenceAcrossRebuildTests(unittest.TestCase):
     """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
     message's reference "survives ... a `--rebuild` of the store") must hold even when the

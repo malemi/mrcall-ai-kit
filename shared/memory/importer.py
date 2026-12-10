@@ -336,6 +336,13 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
     if inode is None:
         store.record_finding(catalog, client, entry.path, 'unreadable', 'vanished before read', time.time())
         return {'files_unreadable': 1}
+    # Milestone review 7, finding 1: this entry's path just stat'd successfully, so if it is a
+    # compressed Codex rollout (`.jsonl.zst`), its own uncompressed predecessor's catalog row
+    # (if the client already compressed a session this one had already imported) is retired
+    # here, before the unchanged-inode/size skip check below -- the skip path returns early and
+    # must not be the only place this runs, or a session re-imported without --rebuild after
+    # compression would keep the stale row around just as long as one only ever rebuilt.
+    store.retire_compressed_predecessor(catalog, client, entry.path, entry.session_id, root)
     token_a, token_b = _change_signature(reader, entry, env, handle=handle)
     # Read unconditionally, even during a `--rebuild` (which otherwise ignores this catalog row
     # entirely, by design, to force a full re-read): kept aside as `historical` so the
