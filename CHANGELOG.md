@@ -15,78 +15,44 @@ Release, after an optional first line naming the commit.
   silent when none applies and detailed, with its exact rules and limits, in `docs/memory.md`.
   `recall status` also reports the hook log's own recent-failure count alongside its existing
   fields.
-- Fix defects eight independent reviews of the `memory` feature found that could stop a session
-  or lose data, or misattribute one project's record to another. A registered hook's own
-  command now ends with `; exit 0`, so the client always sees a clean exit even when the script
-  it names is missing, unreadable, or an older revision — the one failure no code inside that
-  script could ever catch — while a due checkpoint's own blocking JSON still reaches the client
-  unchanged; every hook also gets an explicit timeout. `recall status` now reports a registered
-  hook as not enabled when its own command or timeout is an older form than this version would
-  write, naming the exact fix. An install or an update of the kit refreshes an already-registered
-  client's hook command/timeout in place, in the execute phase, only after the operator has
-  confirmed — a declined install changes nothing. The refresh always runs the checkout's own
-  current `register.py`, never whatever copy is or is not already installed, so it behaves the
-  same on every `--on-exist` path: `skip` (the interactive default) leaves the installed files
-  alone but still refreshes the hook commands they already have; `overwrite` and `backup` refresh
-  after replacing the files. It touches only the events that client already has, never the set, so
-  an unrelated install never silently drops an operator's own opted-in `PostToolUse` hook; on
-  Codex, either this or the operator's own manual `recall on` changes the hashed definition, which
-  then needs the operator's trust again. The refresh never aborts the install: a failure is one
-  warning line naming `recall on <client>` as the manual fallback, and every later step, including
-  scope-guard and verification-warnings registration, still runs. `uninstall.sh` no longer lets a
-  `recall` run's own
-  `__pycache__` make it skip unregistering the hooks before removing the entry point they point
-  at, and its own digest excludes `__pycache__` outright. A broken or incompatible installed copy
-  of the `memory` package can no longer make a hook process raise uncaught. One unreadable or
-  malformed session file is now a finding rather than an abort: a lone surrogate escape in stored
-  text (a cut UTF-16 pair) is replaced with the Unicode replacement character before the write,
-  text around it stays searchable, and any other per-file exception is caught at that file's own
-  boundary so the import continues with the next file. A session's own catalog row now separately
-  records whether its working directory itself was ever confirmed to belong to a project
-  (`files.own_belongs`), backfilled for a row an earlier version of the kit already wrote, so a
-  worktree's later removal can still be recognized — without that evidence ever being confused
-  with a session that merely touched one of the project's files, or one whose read was cut short
-  — on a machine that already has a catalog, not only a freshly created one. `import --rebuild`
-  now trusts its own fresh pass completely for a session every known file of which it actually
-  read this round (not merely one, since a Codex session can span several rollout files under
-  one id): a message, turn, compaction or checkpoint the current reader would not have written
-  (a retired id scheme, a record a later reader fix now correctly excludes) no longer survives by
-  being restored from before, matching the "drops and re-derives every record" promise this had
-  already held for turns, compactions and checkpoints since round 2 but not, until now, for
-  messages. The moment even one known file of a session could NOT be read this round — its file
-  is gone, or a linked worktree keeps it from resolving, including a session run from a parent or
-  meta-repository that only ever belongs by touching a project's own files, whose working
-  directory permanently resolves elsewhere — the store's previous copy still matters: it keeps a
-  message's own
-  stable reference and reconciliation record when the fresh pass still reproduces that message
-  itself (even under a different id, or with its matched prompt-history entry since rotated out),
-  and restores the full message row and its own search entry, any origin, when the fresh pass does
-  not reproduce it at all — the same guarantee a turn's own final answer, files and commands,
-  every compaction and checkpoint already had. Neither a turn nor a message records which of a
-  multi-segment Codex session's own files produced it, so while even one segment's file stays
-  unreadable the WHOLE session's snapshot keeps being restored on every rebuild, segments still
-  readable included — a stale row from a readable segment the fresh pass does not currently
-  reproduce (a retired id scheme, a now-excluded record) is restored right along with the gone
-  segment's own rows, suspending the stale-row cleanup for the whole session until every segment
-  is readable again; a path that is simply gone, never replaced, keeps its session in this state
-  forever, short of `recall forget`. A rollout Codex compresses rather than deletes (`X.jsonl`
-  renamed to `X.jsonl.zst`, still read normally) is the one case this does not apply to: the old,
-  now-unreachable `X.jsonl` catalog row is retired the moment its `.zst` successor is read, so a
-  compressed session returns to being fully re-derived and trusted completely, same as one whose
-  file never moved — carrying the predecessor's own `own_belongs`/`working_dir`/`status` into the
-  successor's own row first, never overwriting a value the successor's own resolution already
-  set, so a session whose linked worktree was removed before Codex later compressed its rollout
-  (the usual order) keeps the one recorded evidence its own fallback above rests on, instead of a
-  plain delete losing it and a rebuild dropping the session outright. An after-compaction
-  delivery and a checkpoint request keep their own
-  guarantee unconditionally either way, since the import never writes either at all. None of this
-  applies to a session this SAME rebuild's own fresh pass read and
-  found has genuinely moved to a different, still-existing project. A `--rebuild` of the same
-  project started from two processes at once now takes an exclusive lock around dropping and
-  recreating the tables, so a second one blocks cleanly instead of racing a second drop into the
-  middle of the first's own fresh import. A session started in a parent repository whose first read is cut
-  by the time budget is now marked resumable rather than permanently unrelated
-  to a child project it later touches.
+- A registered hook always exits 0, so a missing, unreadable or outdated entry point can never
+  make a client treat a turn as unfinished; a due checkpoint's own blocking JSON still reaches
+  the client unchanged, and every hook carries an explicit timeout (15 seconds, 1 second for
+  `SessionEnd`) so a wedged call is killed rather than left to hang. An install or an update
+  refreshes an already-registered client's hook command and timeout in place, in the execute
+  phase, once the operator confirms; a declined install changes nothing, and a failure to
+  refresh is one warning line naming `recall on <client>` as the manual fallback, never an
+  abort of the rest of the install. The refresh touches only the events that client already
+  has, never the full set a fresh `recall on` would derive, so an unrelated install never
+  silently drops an operator's own opted-in `PostToolUse` hook; on Codex, either path changes
+  the hashed hook definition, so the operator must trust it again there.
+- `recall status` reports a registered hook as not enabled when its own command or timeout is
+  an older form than this version would write, naming the exact fix, rather than showing it as
+  healthy merely because the kit's own prefix is present.
+- An unreadable or malformed session file becomes one finding, caught at that file's own
+  boundary, rather than aborting the whole project's import; the import continues with the
+  next file.
+- A lone UTF-16 surrogate escape in stored text (what a client's own JSON encoder emits for a
+  cut UTF-16 pair) is replaced with the Unicode replacement character before the write, so the
+  words around it stay searchable instead of the write failing outright.
+- `import --rebuild` trusts its own fresh pass completely for a session only when every one of
+  its known files was actually read this round (a Codex session can span several rollout files
+  chained under one id); the moment one of those files cannot be read — gone, or a linked
+  worktree keeps it from resolving — the store's previous copy of that session (every message,
+  turn, compaction and checkpoint) survives instead, a stale row of a still-readable segment
+  included, until the file is readable again or `recall forget` clears it outright. A catalog
+  now separately tracks, per file, whether a session's own working directory was ever
+  confirmed to belong to the project, backfilled for a row an earlier version of the kit
+  already wrote so an existing installation gains this too, never confused with a session that
+  merely touched one of the project's files or one whose read was cut short. A rollout Codex
+  compresses (`X.jsonl` to `X.jsonl.zst`) counts as the same file as its plain predecessor,
+  carrying that belonging evidence into the compressed file's own row, rather than as a new,
+  unrelated one. A session the fresh pass finds has genuinely moved to a different,
+  still-existing project keeps none of this. Two `--rebuild` runs of the same project started
+  at once take an exclusive lock around dropping and recreating the tables, so the second
+  blocks cleanly instead of racing the first's own drop.
+- A session started in a parent repository whose first read is cut short by the time budget is
+  marked resumable rather than permanently unrelated to a child project it later touches.
 
 ## v9.10.0 — 2026-12-09
 

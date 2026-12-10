@@ -80,7 +80,7 @@ An operator message's reference is `op-` plus ten hexadecimal digits, derived fr
 session and the prompt-history entry it matches (or the message id when none matches). It survives
 the deletion of the session's own file and a `--rebuild` of the store. `import --rebuild`
 re-derives every record from the client files again; it keeps each message's reconciliation state.
-Where a fresh pass can no longer classify a message as the operator's, it keeps the reference and
+Where a fresh pass cannot classify a message as the operator's, it keeps the reference and
 origin the store already held: OpenCode's prompt history holds at most 50 entries, and the entry
 that matched can have left it. A rebuild therefore cannot withdraw an origin the store once gave,
 and, for the same reason, cannot move an already-stable reference either: a message whose fresh
@@ -90,82 +90,44 @@ would otherwise compute from no match at all. The same identity triple — clien
 id — does not always survive a rebuild either: a session whose own file has since been deleted is
 recreated by the history-only path under its own, always-different numbering, never the original
 file-sourced id; that recreated row is found by its stable reference and keeps its own
-reconciliation record exactly as if the identity triple had matched directly. **What `--rebuild`
-means when the client's own source is gone:** a session whose own file is simply gone, or whose
-own working directory was a linked worktree later removed, keeps everything the store alone holds
-for it, since the record is the only copy left and no fresh pass can tell it apart from one the
-file genuinely never had. The same holds for a session run from a parent or meta-repository that
-only ever belonged here by touching one of this project's own files (a turn "run from a parent
-directory still reaches a child repository it touched", above): its own working directory
-resolves, every time, to that other, still-existing project, so the catalog's own record of that
-resolution reads "does not own this directory" from its very first import onward — a permanent,
-correct reading, not a sign the session ever moved. Once such a session's own file is later gone
-too, it keeps everything the store holds for it exactly like any other file-gone session. A
-session is a genuine move — the one case short of `recall forget` where `--rebuild` actually drops
-a session's own prior records — only when the SAME fresh pass that found its working directory
-resolving elsewhere ALSO found no turn of its touching this project at all, so the session reads
-as simply unrelated to this project now, by either test: the tested case is a subdirectory that
-has since become its own Git repository, where a session once belonged here by directory
-ownership and now belongs here by neither test.
+reconciliation record exactly as if the identity triple had matched directly.
 
-**What a rebuild re-derives versus keeps, and exactly when:** for a session every one of whose
-KNOWN files THIS `--rebuild`'s own fresh pass actually read — present, reachable, scanned this
-round, whatever each turned out to contain — every message, turn, compaction and checkpoint of
-that session is re-derived from scratch and trusted completely, with nothing of the store's
-previous copy ever competing with it. A row the current reader would not have written — a
-message kept under a retired id scheme, a record an import fix now correctly excludes, an answer
-an old reader extracted wrongly — does not survive, exactly as "drops and re-derives every record"
-promises; restoring it from a stale snapshot instead would defeat the one thing a `--rebuild`
-exists to do after a reader fix. The moment even ONE known file of the session could NOT be read
-this round — its file is gone, or a linked worktree keeps it from resolving — the store's previous
-copy still matters: every message (by its own full row: text, origin, reference, state and
-`reconciled_to`, plus its own search entry), every turn's own final answer, files and commands,
-every compaction and every checkpoint's own hand-off text survive verbatim
-(`apply_preserved_store_only_records`), with no distinction between an operator message and any
-other origin: a touch-only session's own message comes back exactly like its turn already did,
-even though the history-only path above never covers it (that path only ever recreates an entry
-under the project a session's own working directory resolves to, never one it merely touched). A
-Codex session can span several rollout files under the one session id (a resumed thread, chained
-by the client's own `history_base`): neither a turn nor a message records which of a session's
-own files produced it, so there is no way to restore only the missing segment's own rows and
-re-derive the rest. While even one segment's file stays unreadable, the WHOLE session's preserved
-snapshot is offered for restoration on every rebuild, segments still readable included: a row the
-fresh pass already reproduced for a readable segment, by identity or by reference, is still
-skipped, but a stale row from that same readable segment the fresh pass does NOT reproduce under
-its current shape (a message kept under a retired id scheme, a record a reader fix now correctly
-excludes) is restored right along with the gone segment's own rows — there is no way to tell
-them apart once no row records which file either came from. This suspends the stale-row
-cleanup review 6's own fix established for every session, for as long as any one segment of this
-particular session stays unreadable. A catalog row for a path that is simply gone, never
-replaced, keeps its session in exactly this state forever — restored on every single rebuild,
-stale rows and all — until `recall forget` derives it from nothing instead; that is accepted,
-since the record is the only copy left, but it is not a transient state the session ever recovers
-from on its own. A Codex rollout the client COMPRESSES rather than deletes (renaming `X.jsonl` to
-`X.jsonl.zst`, still read normally) is the one case this does NOT apply to:
-`store.retire_compressed_predecessor` retires the old, now-unreachable `X.jsonl` catalog row the
-moment its `.zst` successor is read, so a compressed session returns to being fully re-derived
-and trusted completely, exactly like one whose file never moved at all. The predecessor's own
-`own_belongs`/`working_dir`/`status` are carried into the successor's own row first, with
-`COALESCE(<successor's own value>, <predecessor's value>)` so the successor's own, already-
-persisted finding always wins and the predecessor's only ever fills a gap: a worktree is usually
-removed long before its rollout is ever compressed, so by the time the `.zst` successor is first
-read its own live resolution can no longer decide at all either, and the predecessor's row was the
-only recorded evidence the e10 fallback above has to trust -- a plain delete would lose it and a
-`--rebuild` would drop the session outright, the same loss review 6 had already fixed for every
-other reason a file goes missing. A
-message the fresh pass, or that same history-only path, DID reproduce this round — under its
-original identity, or found again by a stable reference that still resolves to some row — instead
-gets the narrower treatment described above (`apply_preserved_reconciliation`): only its
-reconciliation state is copied back, since the fresh row already carries everything else of its
-own, and reinserting a second copy of it here would collide with the `reference` column's own
-uniqueness. An after-compaction delivery and a checkpoint request are the one exception to "only
-when the file could not be read": both keep their own guarantee unconditionally, whether or not
-the file was read this round, since neither is ever written by the import at all — only a hook or
-the OpenCode plugin writes them, outside any import — so every rebuild would otherwise empty both
-regardless of whether the session file exists. A session the fresh pass found has genuinely
-moved to a different, still-existing project (above) keeps none of this, for any record kind,
-whether or not its file was read this round. `recall forget` followed by `recall import` derives
-everything from the client files alone, with no record left to fall back to.
+**What `import --rebuild` re-derives, what it keeps, and when.** A rebuild drops and re-derives
+every message, turn, compaction and checkpoint of a session whose every known file this rebuild's
+own fresh pass actually read, trusting that fresh pass completely: a row the current reader would
+not write -- a message kept under a retired id scheme, a record the current import excludes --
+does not survive (`store._session_fully_read_this_rebuild`).
+
+The moment any one of a session's own known files was not read this round -- its file is gone, or
+a linked worktree keeps it from resolving -- the store's previous copy of that session is restored
+instead: every message (its full row -- text, origin, reference, state, `reconciled_to` -- plus
+its own search entry), every turn's own final answer, files and commands, every compaction, and
+every checkpoint's own hand-off text, verbatim (`store.apply_preserved_store_only_records`). A
+Codex session can span several rollout files chained by the client's own `history_base`; since
+neither a turn nor a message records which file produced it, this restores the WHOLE session once
+any one of its files is unreadable, a stale row from a segment that is still readable included --
+there is no way to restore only the gone segment's own rows while re-deriving the readable one's.
+
+A catalog row for a path that is simply gone, never replaced, keeps its session in this state on
+every rebuild until `recall forget` derives it from nothing instead. A rollout Codex compresses
+(`X.jsonl` renamed to `X.jsonl.zst`, still read the same way) counts as the same file as its plain
+predecessor, never a vanished one: `store.retire_compressed_predecessor` carries the predecessor's
+own `own_belongs`/`working_dir`/`status` into the successor's row -- never overwriting a value the
+successor's own resolution already set -- before retiring the predecessor, so the session returns
+to being fully read and trusted completely once the `.zst` file is read. `after_compaction_
+deliveries` and `checkpoint_requests` keep their own records on every rebuild unconditionally,
+session file present or gone, since nothing in the import ever writes either table -- only a hook
+or the OpenCode plugin does, outside any import.
+
+A session whose working directory the same fresh pass finds resolving to a different,
+still-existing project, with no turn of it touching this project either, reads as a genuine move
+and keeps none of the above -- the one case short of `recall forget` where a rebuild drops a
+session's own prior records outright (`store._session_moved_away`). A session that only ever
+belonged here by touching one of this project's own files from elsewhere, never by its own working
+directory, is not a move: its own directory has always resolved elsewhere, which reads as
+`status='complete'` via the touch, never `status='unrelated'`, so this never matches it. `recall
+forget` followed by `recall import` derives everything from the client files alone, with no record
+left to fall back to.
 
 A Claude Code session whose own file the client has already deleted is still imported from
 whatever its prompt history still holds, under the reference it would have carried had the file
@@ -248,7 +210,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 the same way. Exit status is 0 on success, including an empty result, 1 on a refusal or failure with one line
 on standard error, and 2 on a usage error.
 
-`recall hook EVENT --client claude|codex` (`EVENT` now also `PostToolUse`; only Claude Code's
+`recall hook EVENT --client claude|codex` (`EVENT` also `PostToolUse`; only Claude Code's
 own hook is ever registered for it) and
 `recall slice startup|after-compaction|compacted|checkpoint-request` are internal entry points a
 hook or the OpenCode plugin calls; nobody types them by hand. A hook entry
@@ -266,7 +228,7 @@ ever cover. `session_recall.py`'s own internal exit-0 handling (`run_hook_entry`
 fallback when the `memory` package itself fails to import) is the defense-in-depth layer for when
 the entry point is reachable but broken, not the only line of defense. **A hook registered by an
 older `recall on` run must be re-registered**: `recall status` (`register.state()`) checks every
-registered event's own command and timeout against what this version would write right now, not
+registered event's own command and timeout against what this version would write, not
 only whether the kit's own prefix is present, and reports `enabled: false` with a `todo` entry
 naming the exact fix whenever they differ — an old-form registration is never shown as healthy.
 The operator's own manual fix, `recall on` run again for the named client, re-derives and
@@ -564,7 +526,7 @@ import, search, startup and after-compaction delivery stay active under it.
 **Codex's own checkpoint request is opt-in, off by default.** Of the real trials run against
 Codex ("Real-model compliance" below), two still have their evidence retained on disk (one
 single-exchange trial, one real-compaction run with two requests) and both recorded zero
-compliance (three requests total, none answered); the other trials' own evidence is no longer
+compliance (three requests total, none answered); the other trials' own evidence is not
 retained, so they are unverifiable rather than confirmed either way. The two retained trials are
 enough on their own: asking anyway would cost the operator one real extra turn per crossing and
 record nothing. `checkpoint.decide_from_store` is never even called for Codex unless
@@ -609,7 +571,7 @@ feature's own activation, done once for M2.
   opted-in registration stays invisible to it); registering withOUT the opt-in, then checking
   status from a shell that DOES have the variable set, gives `enabled: false`, with
   `PostToolUse` missing from `registered_events` against `expected_events` -- correctly flagging
-  that the hook was never wired in, even though the variable is set right now. Stop's own
+  that the hook was never wired in, even though the variable is set in the checking shell. Stop's own
   delivery needs no such switch, in any shell.
 - **OpenCode**: a real session on the operator's own default model (`opencode/big-pickle`,
   `limit.context` 200,000) resolves a real threshold (90,000) and should fire for real; this is
@@ -649,7 +611,7 @@ across a real compaction on Claude Code, below). For Claude Code and OpenCode, t
 keep the checkpoint dormant is the off switch above, set before the client starts, or `recall
 off` to remove the registration entirely.
 
-**`recall status`** reports the threshold the resolver would use right now for each client (the
+**`recall status`** reports the threshold the resolver would use for each client (the
 most recently observed window for Codex), the count of valid checkpoints, and any request still
 waiting for an answer. `recall status --audit` lists every compaction with no valid checkpoint
 recorded since the previous one (or since the session began, for the first).
@@ -694,7 +656,7 @@ and the same with `model_reasoning_effort="high"`. Of the real trials, two still
 retained on disk: one single-exchange run against the shipped text
 (`tests/memory_checkpoint_codex_real_model.py`, one request, not answered) and the real
 default-configuration compaction session below (two requests, neither answered). The other
-single-exchange wordings' own evidence is no longer retained, so they are UNVERIFIABLE, not
+single-exchange wordings' own evidence is not retained, so they are UNVERIFIABLE, not
 confirmed either way. Both retained runs recorded zero compliance (three requests total, none
 answered) — enough on its own, with the real-compaction run's own non-compliance repeated inside
 a genuine long session reaching an actual compaction, to support the opt-in decision above, even
@@ -733,7 +695,7 @@ established" means neither.
 | Old session files | Native: deleted after 30 days by default | Native and source: compressed to `.jsonl.zst` after 7 days when a feature is on or a request asks for it; deleted only by an explicit delete | Native: no deletion observed |
 
 On Codex, the trust row above rests on a generic hook harness built for the probe, not the kit's own
-registered hook. The Turn-end-hook and After-compaction-delivery rows above are now also observed
+registered hook. The Turn-end-hook and After-compaction-delivery rows above are also observed
 with the kit's own corrected hook command, in an isolated `CODEX_HOME`, all on the installed 0.174.0
 (confirmed by each rollout's own `cli_version`): a kill after a task and a correction returns both
 through `recall --operator`, with origin `operator`; a session driven past a lowered compaction
@@ -750,7 +712,7 @@ rests on the earlier generic-hook probe alone; the addendum did not re-time it. 
 self-update to 0.175.0 landed after these checks completed; two further turns resuming the killed
 session ran on 0.175.0, where the kit's `Stop` hook ran (`hook/completed` at 11:02:55 and 11:04:31)
 but no compaction fired, so the `SessionStart`/`compact` delivery stays unobserved on 0.175.0, the
-version now installed and the one activation will run on. Resuming the same session,
+version installed and the one activation runs on. Resuming the same session,
 once while its rollout was still plain and once after compressing it by hand the way the client
 does after seven days, kept the same file and session id both times, with the hook storing under
 that one session on each turn; the multi-file chain the reader's own code anticipates, a
@@ -781,7 +743,7 @@ replaced by an instruction and reported as equivalent.
 
 Codex is at 0.175.0 and OpenCode at 2.5.0 (Claude Code stayed at 2.1.323). The OpenCode plugin's
 own events (`session.execution.succeeded`/`.failed`/`.interrupted`, `session.compaction.ended`)
-are absent from the version now published for `@opencode-ai/plugin`'s own typed `Hooks`/`Event`
+are absent from the version published for `@opencode-ai/plugin`'s own typed `Hooks`/`Event`
 interfaces, which instead name `session.idle` and `session.compacted`; the installed 2.5.0
 binary still accepts and fires the OLDER names through `ctx.session.hook`/`ctx.event.subscribe`
 (confirmed native, `tests/memory_opencode_native.py`). The published type package is therefore

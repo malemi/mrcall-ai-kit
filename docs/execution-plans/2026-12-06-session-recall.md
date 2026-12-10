@@ -2302,6 +2302,25 @@ with both present), confirmed to fail against the reviewed commit and pass again
 `f1`-`f15`, `f6` (run against the pre-`own_belongs`-column baseline and this repair), and `e7`-`e10`
 all re-confirmed passing.
 
+### Milestone review 9 of the round-8 repair: approved
+
+A fresh milestone review of the two commits above (full text kept as `review-9.md` under the
+same `review-defects/` directory) returned APPROVED: no blocking finding remains for A1, A2, A3,
+A4 and A8, nor for any finding of review rounds 1 to 8. `f16` held in both modes and `badzst`;
+every earlier reproduction (`f1`-`f15`, `e7`-`e10`) held; the targeted test run (`test_memory_
+core.py`, `test_memory_codex_reader.py`, `test_memory_checkpoint.py`,
+`test_memory_opencode_reader.py`, `test_session_recall_cli.py`) passed 262; `test_memory_
+install.sh` passed. Merged to `main` (`4371b31`) and pushed; the real machine's Claude Code and
+Codex hooks were re-registered in the guarded form, with the foreign Codex hook and the threshold
+setting intact and the hook log showing zero failures. Non-blocking: of two parallel rebuilds, one
+still fails loudly instead of waiting (the store stays correct); `recall status` does not print a
+Codex re-trust reminder at refresh time, though the docs and `recall status`'s own `todo` entry do.
+
+**Status of the original independent review's own findings** (`original-review.md`,
+`review-defects/`): A1-A4 and A8 are done — A1-A4 above; A8, `_load_memory()` raising uncaught on
+a broken or incompatible installed `memory` package, fixed by logging the failure on the hook path
+rather than raising it. A5-A7 and B1-B4 remain open, not started, out of this task's own scope.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions

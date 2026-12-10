@@ -210,12 +210,13 @@ for its user's approval, outside the queue the adapter reads, unless that
 user's Claude settings accept inbound cross-session messages. The setting is
 `crossSessionInbound`, one of `accept`, `hold` or `refuse` (confirmed in the
 installed 2.1.323 binary's own strings); `hold` is what a bypass-permissions
-session falls back to by default. A held message can expire with no approval
-ever granted: the client's own enumerated outcome for a dropped hold names
-`expired`, "no one approved it before the approval deadline" — unconditional
-for a headless host, which has no approval surface at all, and also reachable
-on an interactive session whenever its own approval surface is not reached
-before that deadline passes. The adapter asserts no mode and changes no
+session falls back to by default. A held message may be able to expire with
+no approval ever granted: the installed 2.1.323 binary's own strings
+enumerate an `expired` outcome for a dropped hold, described there as "no one
+approved it before the approval deadline." That text is read from the
+binary's own strings, not observed in a real run — no held message has
+actually been driven to that outcome, on a headless host or an interactive
+session, to confirm it fires the way the string describes. The adapter asserts no mode and changes no
 setting. A supervisor session needs a prompting mode in which the kit CLI runs
 without a permission prompt.
 
