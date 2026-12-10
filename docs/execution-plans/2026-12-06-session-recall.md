@@ -2119,7 +2119,7 @@ directory resolves to that OTHER, still-existing project every time, not a diffe
 used to leave. The review's `rev/f9.py` reproduced it directly: once the client deleted such a
 session's own file, a rebuild dropped its turn, where the round-2 tip had kept it. The two cases
 are told apart by `status`, computed by the same rule that already distinguishes them
-(`belongs = bool(own_belongs or touches)`): a touch-only session reads `status='complete'` (via
+(`belongs = bool(effective_own_belongs or turns)`): a touch-only session reads `status='complete'` (via
 the touch) even with `own_belongs=0`; a session that genuinely moved reads `status='unrelated'`
 (no touch either). Fixed by requiring both `own_belongs=0` AND `status='unrelated'`, plus a new
 `since` parameter threaded from `import_project`'s own wall-clock start through to

@@ -3961,7 +3961,7 @@ class TouchOnlySessionSurvivesRebuildAfterItsFileIsGoneTests(unittest.TestCase):
     """Milestone review 3, finding 1 (review's own `rev/f9.py`): a regression in the fix just
     above. `own_belongs=0` alone is also the normal, PERMANENT reading for a session run from a
     parent or meta-repository that only ever belongs to a child project by touching one of its
-    files (`belongs = bool(own_belongs or touches)`) -- the round-2 fix treated that the same as
+    files (`belongs = bool(effective_own_belongs or turns)`) -- the round-2 fix treated that the same as
     a genuine move, so once such a session's own file was deleted a rebuild dropped its turn
     along with it. The two are told apart by `status`: a touch-only session reads
     `status='complete'` (via the touch) even with `own_belongs=0`; a session that genuinely

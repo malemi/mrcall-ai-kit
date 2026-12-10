@@ -268,7 +268,8 @@ def _session_moved_away(catalog_conn, client, session_id, project_root, since):
     reproduced by the review's own `rev/f9.py`): `own_belongs=0` ALONE is not evidence that a
     session moved away -- it is also the normal, PERMANENT value for a session run from a
     parent or meta-repository that only ever belongs here by TOUCHING one of this project's
-    files (`belongs = bool(own_belongs or turns)`), which the round-2 fix wrongly treated the
+    files (`belongs = bool(effective_own_belongs or turns)`, `turns` already filtered to the
+    ones that touch, in `importer._import_entry_body`), which the round-2 fix wrongly treated the
     same as review round 2's own finding-4 scenario (a subdirectory that became its own git
     repository, so a session that once belonged here now belongs nowhere here at all). The two
     are told apart by `status`, already computed by the exact same rule: a touch-only session
