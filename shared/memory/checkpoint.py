@@ -106,6 +106,123 @@ def extract_checkpoint(text):
     return body, missing
 
 
+# --- Checkpoint validity (plan M4, "First deliverable: continuity into a new session") --------
+#
+# "A block counts as a checkpoint when its fields carry text of their own. A block whose fields
+# are empty, are placeholders, or repeat the format's own field descriptions is not one: a
+# session that quotes the format leaves no checkpoint. The rule reads the block alone, as the
+# session file holds it, so a rebuild yields the same checkpoints ... One shared check applies
+# it wherever a checkpoint is read: this text, the after-compaction one, the re-arming
+# arithmetic and `recall status`. No stored row is deleted."
+#
+# `extract_checkpoint`'s own `missing_fields` only checks that a field's own line is PRESENT
+# (`- Field: ...`); it says nothing about whether the text after the colon is real. A session
+# that pastes `REQUEST_TEXT`'s own template back verbatim, or writes a bare "..." for every
+# field, produces a block with every field's own line present -- no `missing_fields` at all --
+# yet carries no hand-off. This is the one shared function every reader calls instead of
+# re-deriving validity itself: `_latest_mark` below (re-arming), `slices.after_compaction_slice`,
+# `recall status` and `recall resume` (`session_recall.py`). It is applied at READ time against
+# the row's own stored `text` (exactly what `extract_checkpoint` already returns as `body`) --
+# never at write time, and `importer.py` still stores every extracted block, missing fields or
+# placeholder fields alike, with `missing_fields_json` naming only the PRESENT/ABSENT gap it has
+# always named: no stored row is ever deleted or rewritten because of this rule.
+
+_FIELD_LINE_RE = {
+    field: re.compile(r'(?m)^-\s*' + re.escape(field) + r'\s*:\s*(.*)$')
+    for field in HANDOFF_FIELDS
+}
+
+
+def _normalize(text):
+    return re.sub(r'\s+', ' ', text).strip().lower()
+
+
+# The exact placeholder text `REQUEST_TEXT`'s own template shows the model for each field,
+# normalised once here rather than at every check -- so a session that returns the template
+# unfilled, word for word or with only whitespace/case changed, is caught as not a hand-off.
+_FIELD_PLACEHOLDER_TEXT = {
+    'Goal': "(the operator's request, in the operator's own words)",
+    'Constraints': "(every instruction that narrows the solution space)",
+    'Decided': "(what was settled, and what it turned on)",
+    'Rejected': "(what was considered and ruled out, with the reason)",
+    'State': "(what is done, half-done, untouched)",
+    'Next': "(the immediate next action)",
+    'Ask': "(what needs the operator, and nothing that does not)",
+}
+_FIELD_PLACEHOLDER_NORM = {field: _normalize(text) for field, text in _FIELD_PLACEHOLDER_TEXT.items()}
+
+# A bare, generic placeholder a model might write instead of the template's own words -- "the
+# format's own field descriptions" is one named case in the plan; an empty or elliptical field is
+# the other ("empty, ... placeholders such as '...'").
+_GENERIC_PLACEHOLDER_NORM = {'', '...', '…', '.', '-', '–', '—', 'n/a', 'none', 'tbd'}
+
+
+def field_values(body):
+    """`{field: raw text}` for every `HANDOFF_FIELDS` member whose own `- Field:` line is present
+    in `body`, matched the same way `extract_checkpoint`'s own `missing` check already matches a
+    line. A field absent from `body` entirely is simply absent from this dict."""
+    values = {}
+    for field in HANDOFF_FIELDS:
+        match_obj = _FIELD_LINE_RE[field].search(body)
+        if match_obj:
+            values[field] = match_obj.group(1).strip()
+    return values
+
+
+def _field_has_content(field, value):
+    """`False` when `value` is empty, a bare/generic placeholder, or the template's own field
+    description repeated verbatim (whitespace- and case-insensitive) -- the plan's own wording:
+    "not empty, not placeholders such as '...', not the format's own field descriptions"."""
+    normalized = _normalize(value)
+    if normalized in _GENERIC_PLACEHOLDER_NORM:
+        return False
+    if normalized == _FIELD_PLACEHOLDER_NORM.get(field):
+        return False
+    return True
+
+
+def invalid_fields(body):
+    """Every `HANDOFF_FIELDS` member that is missing, empty, a generic placeholder, or the
+    template's own description for that field -- the superset of `extract_checkpoint`'s own
+    `missing_fields` the validity rule actually needs. `body is None` names every field."""
+    if body is None:
+        return list(HANDOFF_FIELDS)
+    values = field_values(body)
+    return [field for field in HANDOFF_FIELDS
+            if field not in values or not _field_has_content(field, values[field])]
+
+
+def is_valid_checkpoint(body):
+    """The one shared validity check (plan M4): `True` only when every field carries text of its
+    own. Reads `body` alone -- exactly what the `checkpoints.text` column stores -- so every
+    reader (this module's own re-arming, `slices.py`, `session_recall.py`'s `recall status` and
+    `recall resume`) agrees without recomputing anything beyond this, and a rebuild that
+    re-derives the same stored text yields the same verdict every time."""
+    return body is not None and not invalid_fields(body)
+
+
+def latest_valid_checkpoint(conn, client, session_id):
+    """`(at, context_tokens, text)` of the most recent row of `checkpoints` for this session
+    whose own `text` passes `is_valid_checkpoint` -- the one shared accessor every reader uses
+    instead of re-deriving validity itself. `(None, None, None)` when none exists (including a
+    session with only placeholder/quoted-format rows)."""
+    for row in conn.execute(
+            'SELECT at, context_tokens, text FROM checkpoints WHERE client=? AND session_id=? '
+            'ORDER BY at DESC', (client, session_id)).fetchall():
+        if is_valid_checkpoint(row['text']):
+            return row['at'], row['context_tokens'], row['text']
+    return None, None, None
+
+
+def valid_checkpoint_times(conn, client, session_id):
+    """Every `at` in `checkpoints` for this session whose own `text` is a valid checkpoint,
+    newest first -- what `recall status --audit`'s own gap-finding needs without re-deriving
+    validity itself."""
+    return [row['at'] for row in conn.execute(
+        'SELECT at, text FROM checkpoints WHERE client=? AND session_id=? ORDER BY at DESC',
+        (client, session_id)).fetchall() if is_valid_checkpoint(row['text'])]
+
+
 # --- Threshold resolution -----------------------------------------------------------------
 
 # Bounds confirmed against the installed 2.1.323 CLI's own `--autocompact` help text (100k-1M
@@ -358,8 +475,10 @@ def _latest_mark(conn, client, session_id):
     """`(at, tokens)` of whichever is most recent among: the last recorded compaction's own
     `post_tokens` (the context resets there -- a session's growth toward the next threshold
     starts over at that size, never at zero when the client reports a genuine post-compaction
-    size), the last VALID checkpoint's own `context_tokens`, and the last still-unanswered
-    request's own `context_tokens` (so a pending request immediately becomes the new baseline --
+    size), the last VALID checkpoint's own `context_tokens` (the shared validity rule,
+    `is_valid_checkpoint`/`latest_valid_checkpoint` above -- a session that quoted the format
+    back is never treated as a real mark here), and the last still-unanswered request's own
+    `context_tokens` (so a pending request immediately becomes the new baseline --
     "exactly one checkpoint carrying the hand-off fields, and a session below it produces none" --
     without waiting for that request to be answered first). `(None, None)` when nothing of the
     three exists yet for this session: the very first crossing is judged against raw occupancy
@@ -371,11 +490,9 @@ def _latest_mark(conn, client, session_id):
         'ORDER BY at DESC LIMIT 1', (client, session_id)).fetchone()
     if row:
         candidates.append((row['at'], row['post_tokens']))
-    row = conn.execute(
-        'SELECT at, context_tokens FROM checkpoints WHERE client=? AND session_id=? AND context_tokens IS NOT NULL '
-        'ORDER BY at DESC LIMIT 1', (client, session_id)).fetchone()
-    if row:
-        candidates.append((row['at'], row['context_tokens']))
+    valid_at, valid_tokens, _valid_text = latest_valid_checkpoint(conn, client, session_id)
+    if valid_at is not None and valid_tokens is not None:
+        candidates.append((valid_at, valid_tokens))
     row = conn.execute(
         'SELECT at, context_tokens FROM checkpoint_requests WHERE client=? AND session_id=? AND answered_at IS NULL '
         'AND context_tokens IS NOT NULL ORDER BY at DESC LIMIT 1', (client, session_id)).fetchone()

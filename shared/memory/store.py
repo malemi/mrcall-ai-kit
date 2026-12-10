@@ -14,9 +14,17 @@ PRAGMA journal_mode=WAL;
 -- a reader's own cursor carries it opportunistically (Codex and OpenCode already tracked it for
 -- their own compaction records; Claude's `session_scan.py` now does too), never recomputed from
 -- the client file again just to answer a threshold question.
+-- `name` (M4, "First deliverable": `recall resume NAME`) is the operator's OWN name for the
+-- session, never a title the client generates on its own -- Claude Code's `custom-title` record
+-- only (`claude_reader.session_name`); Codex's session index carries a generated name that a
+-- rename also writes over, with nothing in its own file distinguishing the two (native probes,
+-- "Is the thread name in session_index.jsonl set only by the operator's rename: OBSERVED, no"),
+-- so Codex sessions are never named here at all, and OpenCode has no name concept established
+-- either. NULL by default; filled in only when a reader's own `session_name` finds one.
 CREATE TABLE IF NOT EXISTS sessions(
     client TEXT NOT NULL, session_id TEXT NOT NULL, working_dir TEXT, front_end TEXT, model TEXT,
     first_at REAL, last_at REAL, last_context_tokens INTEGER, last_context_window INTEGER,
+    name TEXT,
     PRIMARY KEY(client, session_id));
 CREATE TABLE IF NOT EXISTS turns(
     client TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
@@ -84,7 +92,7 @@ CREATE TABLE IF NOT EXISTS incomplete_imports(
 # column failed with a raw database error (task item 4: a store built by an earlier commit hit
 # "table search has no column named reference" on every `import`/`search`). `PRAGMA
 # user_version` records which shape a given project database was last written in.
-LAYOUT_VERSION = 3
+LAYOUT_VERSION = 4
 
 _PROJECT_TABLES = ('sessions', 'turns', 'messages', 'compactions', 'search', 'checkpoints',
                    'after_compaction_deliveries', 'checkpoint_requests')
@@ -159,6 +167,17 @@ def _migrate_v2_to_v3(conn):
             client TEXT NOT NULL, session_id TEXT NOT NULL, at REAL, context_tokens INTEGER,
             threshold INTEGER, window_size INTEGER, source TEXT, answered_at REAL)
     """)
+
+
+def _migrate_v3_to_v4(conn):
+    """Additive only (M4, "First deliverable: continuity into a new session"): `sessions` gains
+    `name`, the operator's own name for a session (`recall resume NAME`). `ALTER TABLE ... ADD
+    COLUMN` fills every existing row with `NULL` -- "not yet observed", the same meaning
+    `last_context_tokens`/`last_context_window` already carry for a session no reader has filled
+    in yet. No existing row's own data is dropped or rewritten."""
+    session_cols = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
+    if 'name' not in session_cols:
+        conn.execute('ALTER TABLE sessions ADD COLUMN name TEXT')
 
 
 CATALOG_SCHEMA = """
@@ -614,23 +633,31 @@ def open_project_db(root, env=None, rebuild=False):
     conn = _busy_connect(path)
     if _table_exists(conn, 'messages'):
         version = conn.execute('PRAGMA user_version').fetchone()[0]
-        if version == 2:
+        if version in (2, 3):
             # Milestone review of M3, round 3, non-blocking note 1: a plain `BEGIN` is DEFERRED
             # -- it takes no lock until the migration's own first write -- so when several
             # processes open the same real version-2 store at once, more than one can pass the
-            # `version == 2` check and then race to upgrade to a write lock together; whichever
+            # `version in (2, 3)` check and then race to upgrade to a write lock together; whichever
             # loses that race got `OperationalError: database is locked` even with the 10s
             # `busy_timeout` `_busy_connect` already sets (reproduced: 18 of 30 concurrent first
             # opens of 10 real stores failed this way). `BEGIN IMMEDIATE` takes the write lock up
-            # front, before `_migrate_v2_to_v3` ever runs, so a second process blocks cleanly on
-            # acquiring it -- honouring the existing busy_timeout instead of racing a lock
-            # upgrade -- until the first one commits. `_migrate_v2_to_v3` is itself idempotent
-            # (every step is already guarded by an existence check), so a process that blocked
-            # here and only then sees the store already at version 3 just re-sets the same
-            # version number rather than re-doing the migration.
+            # front, before either migration function ever runs, so a second process blocks
+            # cleanly on acquiring it -- honouring the existing busy_timeout instead of racing a
+            # lock upgrade -- until the first one commits. Both migration functions are
+            # themselves idempotent (every step is already guarded by an existence check), so a
+            # process that blocked here and only then sees the store already at the current
+            # version just re-sets the same version number rather than re-doing either migration.
+            # M4 ("First deliverable"): a v2 store chains through BOTH additive steps (v2->v3,
+            # then v3->v4) in the same transaction; a v3 store (every real store on this machine
+            # before this change) only needs the second -- `sessions` gaining `name` -- never a
+            # `--rebuild`: "a store from an earlier layout version predates this version" must
+            # stay reserved for a layout change this module cannot migrate in place, not for an
+            # additive one it already knows how to.
             conn.execute('BEGIN IMMEDIATE')
             try:
-                _migrate_v2_to_v3(conn)
+                if version == 2:
+                    _migrate_v2_to_v3(conn)
+                _migrate_v3_to_v4(conn)
                 conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')
             except Exception:
                 conn.execute('ROLLBACK')
@@ -731,11 +758,15 @@ def set_message_state(conn, client, session_id, msg_id, state):
 
 
 def upsert_session(conn, client, session_id, working_dir, front_end, model, first_at, last_at,
-                   last_context_tokens=None, last_context_window=None):
+                   last_context_tokens=None, last_context_window=None, name=None):
+    """`name` (M4): the operator's own name for the session, e.g. Claude Code's `custom-title`
+    (`claude_reader.session_name`) -- `None` from a reader that never observed one, or has no
+    such concept at all (Codex, OpenCode), which `COALESCE` below leaves whatever name an
+    earlier read already recorded untouched, exactly like `model`/`front_end` above."""
     conn.execute("""
         INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at,
-                             last_context_tokens, last_context_window)
-        VALUES(?,?,?,?,?,?,?,?,?)
+                             last_context_tokens, last_context_window, name)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(client, session_id) DO UPDATE SET
             working_dir=COALESCE(excluded.working_dir, working_dir),
             front_end=COALESCE(excluded.front_end, front_end),
@@ -743,9 +774,10 @@ def upsert_session(conn, client, session_id, working_dir, front_end, model, firs
             first_at=MIN(COALESCE(first_at, excluded.first_at), COALESCE(excluded.first_at, first_at)),
             last_at=MAX(COALESCE(last_at, excluded.last_at), COALESCE(excluded.last_at, last_at)),
             last_context_tokens=COALESCE(excluded.last_context_tokens, last_context_tokens),
-            last_context_window=COALESCE(excluded.last_context_window, last_context_window)
+            last_context_window=COALESCE(excluded.last_context_window, last_context_window),
+            name=COALESCE(excluded.name, name)
     """, (client, session_id, working_dir, front_end, model, first_at, last_at,
-          last_context_tokens, last_context_window))
+          last_context_tokens, last_context_window, name))
 
 
 def session_live_occupancy(conn, client, session_id):
@@ -765,6 +797,33 @@ def session_front_end(conn, client, session_id):
     row = conn.execute('SELECT front_end FROM sessions WHERE client=? AND session_id=?',
                        (client, session_id)).fetchone()
     return row['front_end'] if row else None
+
+
+def find_session_by_name(conn, name):
+    """M4 (`recall resume NAME`): the most recently active session whose own operator-given
+    `name` matches `name` exactly, as `dict`, or `None`. Only Claude Code's `custom-title` ever
+    fills `sessions.name` today (`claude_reader.session_name`); Codex and OpenCode sessions have
+    no row here to match, by design (see `sessions.name`'s own schema comment)."""
+    row = conn.execute(
+        'SELECT client, session_id, name, last_at FROM sessions WHERE name=? ORDER BY last_at DESC LIMIT 1',
+        (name,)).fetchone()
+    return dict(row) if row else None
+
+
+def sessions_with_checkpoint_rows(conn, exclude):
+    """M4 (`recall resume` with no NAME): `[(client, session_id), ...]`, newest `last_at` first,
+    for every session this project's store knows that is not one of `exclude` (`{(client,
+    session_id), ...}`, the asking session when its identifier is known) and holds at least one
+    row in `checkpoints` at all -- a cheap pre-filter only; a row's mere existence is not
+    validity, so the caller still walks this list, calling the shared validity rule
+    (`checkpoint.latest_valid_checkpoint`) on each candidate in turn and moving on to the next
+    one when a candidate's own checkpoints turn out to be all placeholder/quoted-format rows."""
+    rows = conn.execute(
+        'SELECT DISTINCT s.client, s.session_id, s.last_at FROM sessions s '
+        'JOIN checkpoints c ON c.client=s.client AND c.session_id=s.session_id '
+        'ORDER BY s.last_at DESC').fetchall()
+    return [(row['client'], row['session_id']) for row in rows
+            if (row['client'], row['session_id']) not in exclude]
 
 
 def get_turn(conn, client, session_id, turn_id):

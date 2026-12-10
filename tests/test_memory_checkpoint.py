@@ -50,6 +50,116 @@ class ExtractCheckpointTests(unittest.TestCase):
         self.assertEqual(checkpoint.extract_checkpoint(None), (None, None))
 
 
+def _block(goal='fixture goal', constraints='fixture constraint', decided='fixture decision',
+          rejected='fixture rejection', state='fixture state', next_='fixture next', ask='fixture ask'):
+    return (
+        '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n'
+        f'- Goal: {goal}\n- Constraints: {constraints}\n- Decided: {decided}\n'
+        f'- Rejected: {rejected}\n- State: {state}\n- Next: {next_}\n- Ask: {ask}\n'
+        '===MRCALL-CHECKPOINT-END==='
+    )
+
+
+class CheckpointValidityTests(unittest.TestCase):
+    """M4 ("First deliverable"): "a block counts as a checkpoint when its fields carry text of
+    their own. A block whose fields are empty, are placeholders, or repeat the format's own
+    field descriptions is not one: a session that quotes the format leaves no checkpoint."""
+
+    def test_a_well_filled_block_is_valid(self):
+        body, _missing = checkpoint.extract_checkpoint(_block())
+        self.assertEqual(checkpoint.invalid_fields(body), [])
+        self.assertTrue(checkpoint.is_valid_checkpoint(body))
+
+    def test_missing_field_line_is_invalid(self):
+        text = '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n- Goal: only this one\n===MRCALL-CHECKPOINT-END==='
+        body, _missing = checkpoint.extract_checkpoint(text)
+        self.assertIn('Ask', checkpoint.invalid_fields(body))
+        self.assertFalse(checkpoint.is_valid_checkpoint(body))
+
+    def test_empty_field_value_is_invalid(self):
+        body, _missing = checkpoint.extract_checkpoint(_block(ask=''))
+        self.assertIn('Ask', checkpoint.invalid_fields(body))
+        self.assertFalse(checkpoint.is_valid_checkpoint(body))
+
+    def test_bare_ellipsis_placeholder_is_invalid(self):
+        body, _missing = checkpoint.extract_checkpoint(_block(next_='...'))
+        self.assertIn('Next', checkpoint.invalid_fields(body))
+
+    def test_generic_na_placeholder_is_invalid(self):
+        body, _missing = checkpoint.extract_checkpoint(_block(ask='n/a'))
+        self.assertIn('Ask', checkpoint.invalid_fields(body))
+
+    def test_quoted_request_template_is_entirely_invalid(self):
+        # Exactly REQUEST_TEXT's own template, unfilled: every field's own line is PRESENT (so
+        # extract_checkpoint's own `missing` is empty) but none carries real content.
+        text = checkpoint.REQUEST_TEXT.split(checkpoint._OPEN_DELIM, 1)[1]
+        text = checkpoint._OPEN_DELIM + text.split(checkpoint._CLOSE_DELIM, 1)[0] + checkpoint._CLOSE_DELIM
+        body, missing = checkpoint.extract_checkpoint(text)
+        self.assertEqual(missing, [], 'the template itself names every field, so nothing is MISSING')
+        self.assertEqual(set(checkpoint.invalid_fields(body)), set(checkpoint.HANDOFF_FIELDS))
+        self.assertFalse(checkpoint.is_valid_checkpoint(body))
+
+    def test_template_description_repeated_case_and_whitespace_insensitively_is_invalid(self):
+        body, _missing = checkpoint.extract_checkpoint(
+            _block(goal="  (THE operator's   request, in the operator's own words)  "))
+        self.assertIn('Goal', checkpoint.invalid_fields(body))
+
+    def test_none_body_names_every_field_invalid(self):
+        self.assertEqual(checkpoint.invalid_fields(None), list(checkpoint.HANDOFF_FIELDS))
+        self.assertFalse(checkpoint.is_valid_checkpoint(None))
+
+    def test_a_real_sounding_parenthetical_is_not_mistaken_for_the_template(self):
+        # A genuine hand-off can legitimately use parentheses; only an exact match (after
+        # whitespace/case normalisation) to THIS field's own template text is a placeholder.
+        body, _missing = checkpoint.extract_checkpoint(
+            _block(state='(blocked on the API key, which the operator still has to provide)'))
+        self.assertEqual(checkpoint.invalid_fields(body), [])
+
+
+class LatestValidCheckpointTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store')}
+        self.conn = store.open_project_db(self.root, self.env)
+        self.addCleanup(self.conn.close)
+
+    def test_skips_a_newer_placeholder_row_for_an_older_valid_one(self):
+        store.insert_checkpoint(self.conn, 'claude', 'sess-v1', 'turn-1', 1.0, _block(), 1000, [])
+        placeholder, missing = checkpoint.extract_checkpoint(
+            '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n- Goal: ...\n- Constraints: ...\n'
+            '- Decided: ...\n- Rejected: ...\n- State: ...\n- Next: ...\n- Ask: ...\n'
+            '===MRCALL-CHECKPOINT-END===')
+        store.insert_checkpoint(self.conn, 'claude', 'sess-v1', 'turn-2', 2.0, placeholder, 2000, missing)
+        self.conn.commit()
+        at, tokens, text = checkpoint.latest_valid_checkpoint(self.conn, 'claude', 'sess-v1')
+        self.assertEqual((at, tokens), (1.0, 1000))
+        self.assertIn('fixture goal', text)
+
+    def test_no_valid_row_at_all_returns_none(self):
+        placeholder, missing = checkpoint.extract_checkpoint(
+            '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n- Goal: ...\n===MRCALL-CHECKPOINT-END===')
+        store.insert_checkpoint(self.conn, 'claude', 'sess-v2', 'turn-1', 1.0, placeholder, 1000, missing)
+        self.conn.commit()
+        self.assertEqual(checkpoint.latest_valid_checkpoint(self.conn, 'claude', 'sess-v2'), (None, None, None))
+
+    def test_re_arming_baseline_ignores_a_placeholder_checkpoint(self):
+        # The shared validity rule must reach `_latest_mark` too: a placeholder-only checkpoint
+        # must never become the new re-arming baseline.
+        env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
+        placeholder, missing = checkpoint.extract_checkpoint(
+            '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n- Goal: ...\n===MRCALL-CHECKPOINT-END===')
+        store.insert_checkpoint(self.conn, 'claude', 'sess-v3', 'turn-1', 1.0, placeholder, 1500, missing)
+        self.conn.commit()
+        # Despite the stored row's own context_tokens (1500), the baseline must still be 0 (no
+        # VALID mark at all), so a crossing well past 1500 is due.
+        decision = checkpoint.decide(self.root, 'claude', 'sess-v3', 1600, env=env)
+        self.assertEqual(decision['baseline'], 0)
+        self.assertTrue(decision['due'])
+
+
 class ResolveThresholdTests(unittest.TestCase):
     def test_override_env_wins_over_everything(self):
         env = {checkpoint.OVERRIDE_ENV: '12345'}
@@ -303,9 +413,16 @@ class DecideNoProcessTests(unittest.TestCase):
         checkpoint.record_request(self.root, 'claude', 'sess-4', first['current_tokens'], first, env=env)
         conn = store.open_project_db(self.root, env)
         # The checkpoint's own turn ends strictly after the request was recorded, as it always
-        # does in real use (the request is asked, the continuation turn happens, it ends).
-        store.insert_checkpoint(conn, 'claude', 'sess-4', 'turn-1', time.time() + 1, 'fixture body',
-                                1500, [])
+        # does in real use (the request is asked, the continuation turn happens, it ends). The
+        # body must be a genuinely VALID checkpoint (every field filled): the shared validity
+        # rule (`checkpoint.is_valid_checkpoint`, M4) means a bare placeholder body would never
+        # become the new baseline at all, which is a different test (`LatestValidCheckpointTests`).
+        valid_body, missing = checkpoint.extract_checkpoint(
+            '===MRCALL-CHECKPOINT-BEGIN===\n## Hand-off\n- Goal: g\n- Constraints: c\n'
+            '- Decided: d\n- Rejected: r\n- State: s\n- Next: n\n- Ask: a\n'
+            '===MRCALL-CHECKPOINT-END===')
+        store.insert_checkpoint(conn, 'claude', 'sess-4', 'turn-1', time.time() + 1, valid_body,
+                                1500, missing)
         conn.commit()
         pending = conn.execute(
             "SELECT answered_at FROM checkpoint_requests WHERE client='claude' AND session_id='sess-4'").fetchone()

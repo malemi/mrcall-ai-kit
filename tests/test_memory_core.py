@@ -945,8 +945,14 @@ class StartupAndAfterCompactionSliceTests(unittest.TestCase):
             # M3: `turn_id` is NOT NULL (the dedup key `importer.py`'s own checkpoint extraction
             # always supplies); this fixture only cares about `after_compaction_slice`'s own
             # bound, not about which turn produced the checkpoint, so any value satisfies it.
+            # M4: the row's own `text` must pass the shared validity rule
+            # (`checkpoint.is_valid_checkpoint`) to be picked up at all -- every field filled,
+            # with the huge payload in one of them, rather than bare oversized text with no
+            # fields (which the validity rule now correctly treats as no checkpoint at all).
+            huge_checkpoint = ('## Hand-off\n- Goal: g\n- Constraints: c\n- Decided: d\n- Rejected: r\n'
+                               '- State: FXCKPHEAD ' + ('漢' * 6000) + '\n- Next: n\n- Ask: a')
             conn.execute('INSERT INTO checkpoints(client, session_id, at, text, state, turn_id) VALUES(?,?,?,?,?,?)',
-                         ('claude', 'sckp', 2000.0, 'FXCKPHEAD ' + ('漢' * 6000), None, 'fixture-turn'))
+                         ('claude', 'sckp', 2000.0, huge_checkpoint, None, 'fixture-turn'))
             conn.commit()
         finally:
             conn.close()
@@ -3552,6 +3558,71 @@ class LayoutMigrationV2ToV3Tests(unittest.TestCase):
         self._build_v2_store()
         conn = store.open_project_db(self.root, self.env, rebuild=True)
         self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], store.LAYOUT_VERSION)
+        conn.close()
+
+
+def _build_v3_store(root, env):
+    """A v3-shaped store (every real project store on this machine before M4): the CURRENT
+    `PROJECT_SCHEMA` minus `sessions.name`, which M4 adds. Built by hand, never by reusing the
+    current schema, so `test_v3_store_opens_without_rebuild_and_keeps_every_row` actually
+    exercises `_migrate_v3_to_v4` rather than starting from the already-current shape."""
+    path = paths.project_db_path(root, env)
+    conn = store._busy_connect(path)
+    v3_schema = store.PROJECT_SCHEMA.replace(
+        'first_at REAL, last_at REAL, last_context_tokens INTEGER, last_context_window INTEGER,\n'
+        '    name TEXT,\n    PRIMARY KEY(client, session_id));',
+        'first_at REAL, last_at REAL, last_context_tokens INTEGER, last_context_window INTEGER,\n'
+        '    PRIMARY KEY(client, session_id));')
+    assert 'name TEXT' not in v3_schema, 'the v3 fixture schema must not already carry sessions.name'
+    conn.executescript(v3_schema)
+    conn.execute('INSERT INTO sessions(client, session_id, working_dir, front_end, model, first_at, last_at) '
+                "VALUES('claude', 's1', '/tmp/x', 'interactive', 'm', 1.0, 2.0)")
+    conn.execute("INSERT INTO checkpoints(client, session_id, at, text, state, turn_id, context_tokens, "
+                "missing_fields_json) VALUES('claude', 's1', 4.0, 'v3-shape checkpoint text', 'received', "
+                "'t1', 1000, '[]')")
+    conn.execute('PRAGMA user_version=3')
+    conn.commit()
+    conn.close()
+
+
+class LayoutMigrationV3ToV4Tests(unittest.TestCase):
+    """M4 ("First deliverable"): every real project store on this machine was at layout version
+    3 when this milestone added `sessions.name` -- opening one must not raise `LayoutMismatch`
+    and must not require `--rebuild`, the same guarantee `LayoutMigrationV2ToV3Tests` already
+    pins for the v2->v3 step."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = str(Path(self.tmp.name) / 'repo')
+        Path(self.root).mkdir()
+        self.env = {'MRCALL_KIT_MEMORY_HOME': str(Path(self.tmp.name) / 'memory-store')}
+
+    def test_v3_store_opens_without_rebuild_and_keeps_every_row(self):
+        _build_v3_store(self.root, self.env)
+        before = store._busy_connect(paths.project_db_path(self.root, self.env))
+        session_cols_before = {row[1] for row in before.execute('PRAGMA table_info(sessions)')}
+        self.assertNotIn('name', session_cols_before)
+        before.close()
+
+        conn = store.open_project_db(self.root, self.env)  # must NOT raise LayoutMismatch
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], store.LAYOUT_VERSION)
+        session_cols_after = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
+        self.assertIn('name', session_cols_after)
+        session_row = conn.execute("SELECT working_dir, name FROM sessions WHERE session_id='s1'").fetchone()
+        self.assertEqual(session_row['working_dir'], '/tmp/x')
+        self.assertIsNone(session_row['name'], 'an existing row gets NULL, never a guessed name')
+        checkpoint_row = conn.execute(
+            "SELECT text FROM checkpoints WHERE session_id='s1'").fetchone()
+        self.assertEqual(checkpoint_row['text'], 'v3-shape checkpoint text')
+        conn.close()
+
+    def test_explicit_rebuild_on_a_v3_store_still_works(self):
+        _build_v3_store(self.root, self.env)
+        conn = store.open_project_db(self.root, self.env, rebuild=True)
+        self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], store.LAYOUT_VERSION)
+        session_cols = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
+        self.assertIn('name', session_cols)
         conn.close()
 
 

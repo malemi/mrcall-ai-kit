@@ -379,6 +379,11 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
     working_dir = model = front_end = None
     if hasattr(reader, 'session_meta'):
         working_dir, model, front_end = reader.session_meta(result.cursor)
+    # M4 (`recall resume NAME`): optional, like `session_meta` -- only Claude Code's reader has
+    # one today; `store.upsert_session`'s own COALESCE leaves an earlier recorded name untouched
+    # when this read observed none (a re-read of a session whose rename happened on an earlier
+    # line already consumed, or a client/reader with no name concept at all).
+    name = reader.session_name(result.cursor) if hasattr(reader, 'session_name') else None
     working_dir = working_dir or entry.working_dir
     front_end = front_end or entry.front_end
     model = model or entry.model
@@ -447,7 +452,8 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
         last_context_tokens = cursor_dict.get('last_context_tokens')
         last_context_window = cursor_dict.get('last_context_window')
         store.upsert_session(project_db, client, session_id, working_dir, front_end, model, first_at, last_at,
-                             last_context_tokens=last_context_tokens, last_context_window=last_context_window)
+                             last_context_tokens=last_context_tokens, last_context_window=last_context_window,
+                             name=name)
         # A client's history can be complete only for one front end (OpenCode's TUI): a session
         # from another front end on that client gets rule 4, not rule 5, even though the client
         # as a whole has no complete history.

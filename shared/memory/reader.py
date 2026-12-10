@@ -82,6 +82,14 @@ continues with the other files.
         `store.upsert_session`. A reader that already fills these in `SessionFile` at discovery
         time may omit this function; the importer calls it only when present.
 
+    session_name(cursor) -> operator-given name, or None
+        Optional (M4, `recall resume NAME`). The operator's OWN name for the session -- never a
+        title the client generated on its own -- when this reader's client records one at all
+        (Claude Code's `custom-title`; `claude_reader.session_name`). `None`, or the function
+        omitted entirely, for a client with no such concept (Codex's session-index name is also
+        set by the client itself, with nothing distinguishing the two in its own file; OpenCode
+        has none established) -- the importer calls it only when present, same as `session_meta`.
+
     history_project(entry) -> project root string, or None
         Optional. Given a `PromptEntry` this reader's own `read_prompt_history` yielded, the
         project it belongs to when the client's history records enough to tell (Claude's own

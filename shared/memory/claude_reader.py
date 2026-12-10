@@ -107,6 +107,17 @@ def session_meta(cursor):
     return cursor.get('cwd'), cursor.get('model'), (cursor.get('entrypoint') or 'interactive')
 
 
+def session_name(cursor):
+    """M4 (`recall resume NAME`): the operator's own name for this session (the client's own
+    `custom-title` record, never a title it generated on its own -- `ai-title` is a different
+    record this reader never reads), or `None` when the session was never renamed. Optional
+    reader interface member, like `session_meta`; `importer.py` checks `hasattr` before calling
+    it, so a reader with no name concept at all (Codex, OpenCode) needs none of this."""
+    if not isinstance(cursor, dict):
+        return None
+    return cursor.get('custom_title')
+
+
 def _pastes_incomplete(item):
     """True when the entry holds a paste placeholder whose body the history did not keep.
 

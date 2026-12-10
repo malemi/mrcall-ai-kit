@@ -216,7 +216,8 @@ def claude_fresh_state(path, memory=False):
         # file have already been consumed across every call so far, so an unparsable-line
         # finding's own `detail` can carry the line's TRUE, absolute position in the file (the
         # per-call `index` below is only relative to this one call's own, offset-bounded read).
-        state.update(cwd=None, entrypoint=None, model=None, compactions=[], line_count=0)
+        # `custom_title`: M4, the operator's own name for the session (`recall resume NAME`).
+        state.update(cwd=None, entrypoint=None, model=None, compactions=[], line_count=0, custom_title=None)
     return state
 
 
@@ -315,6 +316,15 @@ def scan_claude_session(path, state, light=False, deadline=None, memory=False):
         if memory and state.get('entrypoint') is None and isinstance(item.get('entrypoint'), str):
             state['entrypoint'] = item['entrypoint']
         kind = item.get('type')
+        # M4 ("First deliverable", `recall resume NAME`): the operator's own name for the
+        # session. Native probes: `/rename X` writes a `custom-title` record with key
+        # `customTitle`, and after `/clear` the new session's own file starts with a COPY of the
+        # cleared session's own `custom-title`/`agent-name` (native-probes.md, "Operator-given
+        # name"). Always takes the LATEST value seen, never only the first: a later rename, or a
+        # second `/rename`, must win over an earlier value, the same way a client overwrites its
+        # own in-memory title on every rename.
+        if memory and kind == 'custom-title' and isinstance(item.get('customTitle'), str):
+            state['custom_title'] = item['customTitle']
         # A queued message is recorded when it is read and carries the time it was queued: the file's own clock says when it was read.
         read_at = state.get('clock')
         if at is not None and kind != 'attachment':

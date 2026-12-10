@@ -11,6 +11,7 @@ import sqlite3
 import time
 
 from . import store, paths, register
+from . import checkpoint as checkpoint_module
 
 STARTUP_BOUND = 4096
 AFTER_COMPACTION_BOUND = 8192
@@ -510,10 +511,13 @@ def after_compaction_slice(root, client, session_id, env=None):
         rows = conn.execute(
             "SELECT reference, at, text FROM messages WHERE client=? AND session_id=? AND origin='operator' "
             "ORDER BY at DESC", (client, session_id)).fetchall()
-        checkpoint = conn.execute(
-            "SELECT text FROM checkpoints WHERE client=? AND session_id=? ORDER BY at DESC LIMIT 1",
-            (client, session_id)).fetchone()
-        if not rows and not checkpoint:
+        # The shared validity rule (checkpoint.is_valid_checkpoint, plan M4): the latest row of
+        # `checkpoints` is not necessarily a real hand-off -- a session that quoted the request's
+        # own format back leaves a stored row with no real content. `latest_valid_checkpoint`
+        # skips any such row and keeps looking further back for one that is.
+        _valid_at, _valid_tokens, checkpoint_text = checkpoint_module.latest_valid_checkpoint(
+            conn, client, session_id)
+        if not rows and not checkpoint_text:
             return ''
         lines = [row['text'] for row in rows]  # verbatim, newest-first for the bound
         marks = [f'{_CUT_MARK} [{row["reference"]}]' for row in rows]
@@ -539,8 +543,8 @@ def after_compaction_slice(root, client, session_id, env=None):
         overhead = overhead + incomplete_cost
         checkpoint_cost = 0
         checkpoint_line = None
-        if checkpoint and checkpoint['text']:
-            full = ('Latest checkpoint:\n' + checkpoint['text']).encode('utf-8')
+        if checkpoint_text:
+            full = ('Latest checkpoint:\n' + checkpoint_text).encode('utf-8')
             # The checkpoint is "cut with a visible mark like any other part" (task item 2), never
             # included whole regardless of its own size: its own budget is what is left of the
             # bound after the envelope and its own join separator, exactly as a message's budget
