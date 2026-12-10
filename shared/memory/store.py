@@ -970,12 +970,49 @@ def retire_compressed_predecessor(catalog_conn, client, path, session_id, projec
     rebuild` itself closed (milestone review 6, finding 1) for every OTHER session, reopened
     for a compressed one. Called whenever `path` ends in `.zst`, before the unchanged-inode/size
     skip check even runs (so a plain, non-rebuild import retires the old row too, not only a
-    rebuild): deletes the row for the matching uncompressed path (`path` with `.zst` stripped),
-    for this exact client/session/project, if one still exists. A no-op once already retired, or
-    for a session this client never had an uncompressed row for at all."""
+    rebuild).
+
+    Milestone review 8, finding 1 (review's own `rev/f16.py`): a plain `DELETE` alone throws away
+    the predecessor row's own `own_belongs`/`working_dir`/`status` -- the only recorded evidence,
+    for a Codex session whose own working directory was a linked worktree later removed, that
+    `importer._belongs`'s live resolution once reached a confident `True` for THIS exact file
+    (`_import_entry_body`'s own e10 fallback, task A3). A worktree is normally removed long before
+    its rollout is ever compressed, so by the time the `.zst` successor is first read, its own
+    live resolution can no longer decide at all (the worktree is gone) and has no history of its
+    own to fall back on yet -- the predecessor's history was the only copy, and a plain delete lost
+    it outright, re-dropping the same session a `--rebuild` was already fixed not to drop (review
+    6). The predecessor's `kind`/`status`/`working_dir`/`own_belongs` are read first and copied
+    into the successor's own row (created now if this is the `.zst` path's first appearance) with
+    `COALESCE(<successor's existing value>, <predecessor's value>)` -- the successor's own,
+    already-persisted finding always wins over whatever came from the file it replaced; the
+    predecessor's value only ever fills a gap, never overwrites a value the successor's own
+    resolution already set. This is what makes the e10 fallback's own `historical.get('own_belongs')
+    == 1` check (read right after this call returns) see the predecessor's confident finding on the
+    successor's first read, and what makes `put_file_state`'s own `COALESCE(excluded.own_belongs,
+    own_belongs)` keep it from then on, across every later call this same row ever receives.
+
+    Deletes the row for the matching uncompressed path (`path` with `.zst` stripped), for this
+    exact client/session/project, if one still exists. A no-op once already retired, or for a
+    session this client never had an uncompressed row for at all."""
     if not str(path).endswith('.zst'):
         return
     uncompressed = str(path)[:-len('.zst')]
+    predecessor = catalog_conn.execute(
+        'SELECT kind, status, working_dir, own_belongs FROM files '
+        'WHERE client=? AND path=? AND session_id=? AND project_root=?',
+        (client, uncompressed, session_id, str(project_root))).fetchone()
+    if predecessor is not None and (predecessor['status'] is not None
+                                     or predecessor['working_dir'] is not None
+                                     or predecessor['own_belongs'] is not None):
+        catalog_conn.execute("""
+            INSERT INTO files(client, path, session_id, project_root, kind, status, working_dir, own_belongs)
+            VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(client, path, session_id, project_root) DO UPDATE SET
+                status=COALESCE(status, excluded.status),
+                working_dir=COALESCE(working_dir, excluded.working_dir),
+                own_belongs=COALESCE(own_belongs, excluded.own_belongs)
+        """, (client, str(path), session_id, str(project_root), predecessor['kind'] or 'session',
+              predecessor['status'], predecessor['working_dir'], predecessor['own_belongs']))
     catalog_conn.execute(
         'DELETE FROM files WHERE client=? AND path=? AND session_id=? AND project_root=?',
         (client, uncompressed, session_id, str(project_root)))

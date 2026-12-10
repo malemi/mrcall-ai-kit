@@ -4329,6 +4329,88 @@ class RebuildDropsStaleRowsOfASessionCodexLaterCompressedTests(unittest.TestCase
                              "duplicate the old, uncompressed catalog row used to keep restoring forever")
 
 
+class RebuildKeepsAWorktreeSessionOnceItsRolloutIsLaterCompressedTests(unittest.TestCase):
+    """Milestone review 8, finding 1 (review's own `rev/f16.py`): a Codex session run in a linked
+    worktree is removed (task A3/e10 -- the live resolution can no longer decide at all, so the
+    e10 fallback trusts the catalog's own earlier, confident `own_belongs=1` finding instead), and
+    only LATER is its rollout compressed (`X.jsonl` -> `X.jsonl.zst`), the ordinary order since a
+    worktree is usually short-lived and a rollout is compressed long afterwards. Before this fix,
+    `store.retire_compressed_predecessor` threw away the predecessor's `own_belongs=1` with a plain
+    `DELETE`, the only recorded evidence of the e10 fallback this exact file ever had, since by the
+    time the `.zst` successor is first read its own live resolution can no longer decide either
+    (the worktree is still gone) -- so the fallback found nothing to trust, and a `--rebuild`
+    dropped the session outright, exactly the review-6 stale/dropped-session defect review 7 had
+    already fixed for every other compressed session."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.worktree = self.repo / '.claude' / 'worktrees' / 'w1'
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '-q', str(self.worktree)], check=True)
+        self.codex_home = base / 'codex-home'
+        self.day_dir = self.codex_home / 'sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+        self.env = dict(os.environ, CODEX_HOME=str(self.codex_home),
+                        CLAUDE_CONFIG_DIR=str(base / 'claude-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        session_id = '01afxworktreezst0000000000000000000a'
+        records = [
+            {'type': 'session_meta', 'timestamp': '2026-01-01T00:00:00Z', 'payload': {
+                'id': session_id, 'session_id': session_id, 'cwd': str(self.worktree),
+                'source': 'cli', 'originator': 'codex_cli_rs'}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'wt-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FXWTZST question'}]}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:02Z', 'payload': {
+                'type': 'message', 'id': 'wt-answer-1', 'role': 'assistant',
+                'content': [{'type': 'output_text', 'text': 'FXWTZST-ANSWER only copy'}]}},
+        ]
+        self.raw_path = self.day_dir / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        self.raw_path.write_text('\n'.join(json.dumps(r) for r in records) + '\n')
+        self.session_id = session_id
+
+    def _import(self, rebuild=False):
+        return importer.import_project(self.repo, env=self.env, clients=['codex'], rebuild=rebuild)
+
+    def _message_ids(self):
+        conn = store.open_project_db(self.repo, self.env)
+        ids = {r[0] for r in conn.execute(
+            'SELECT msg_id FROM messages WHERE session_id=?', (self.session_id,))}
+        conn.close()
+        return ids
+
+    def test_a_rebuild_keeps_the_session_once_its_worktree_is_gone_and_its_rollout_compressed(self):
+        self._import()
+        self.assertEqual(self._message_ids(), {'wt-msg-1'},
+                         'the session must be stored while the worktree still exists')
+
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'remove', '--force', str(self.worktree)],
+                       check=True)
+        subprocess.run(['zstd', '-q', '--rm', str(self.raw_path)], check=True)
+        for attempt in range(2):
+            self._import(rebuild=True)
+            self.assertEqual(self._message_ids(), {'wt-msg-1'},
+                             f"rebuild {attempt + 1}: the predecessor's own_belongs=1 must be carried "
+                             "into the compressed successor's row before the predecessor is retired, "
+                             "so the e10 fallback still finds it and the session is not dropped")
+
+    def test_both_files_present_at_once_does_not_drop_the_session_either(self):
+        self._import()
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'remove', '--force', str(self.worktree)],
+                       check=True)
+        subprocess.run(['zstd', '-q', '-k', str(self.raw_path)], check=True)
+        for attempt in range(2):
+            self._import(rebuild=True)
+            self.assertEqual(self._message_ids(), {'wt-msg-1'},
+                             f"rebuild {attempt + 1}: the same carryover must hold even while the "
+                             "plain rollout is still present alongside its .zst successor")
+
+
 class StableReferenceAcrossRebuildTests(unittest.TestCase):
     """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
     message's reference "survives ... a `--rebuild` of the store") must hold even when the
