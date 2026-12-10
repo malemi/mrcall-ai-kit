@@ -2415,8 +2415,8 @@ this branch, in the same four commits' own follow-up work:
    which also matches a newline and could cross an EMPTY field's own line break into the field
    that follows it. Re-run read-only against copies of the real stores (deleted after counting):
    42 checkpoint rows, 38 valid, 4 rejected — three genuinely empty-`Ask` 81-byte rows from one
-   session, and one further row from unrelated real activity on this machine between two such
-   counts; the rule rejects 0 real hand-offs, same conclusion as the review's own count.
+   session, and a fourth, real 4,012-byte hand-off this very repair newly broke (round 2's own
+   finding 1, below); the corrected claim is in that finding's own entry.
 6. **OpenCode was documented as supported without a real-model round trip.** `shared/tutorial.md`,
    `CHANGELOG.md` and the `install.sh` help text now name OpenCode's own `/ai-new`/`/ai-resume` as
    installed but UNVERIFIED with a real model (fixture-only); the false "OpenCode exposes neither
@@ -2453,6 +2453,49 @@ repository, beside the earlier round:
 ai-new-resume-verify-20261210/claude-repair-round-trip-pane.txt`. The isolated home, project and
 a copy of the real credentials (refresh token replaced) were removed/deleted after the run; the
 real `~/.claude/history.jsonl` carries none of this run's fixture tokens.
+
+### M4, first deliverable, milestone review 2: two more blocking findings, repaired
+
+A second fresh review (`commands-review-2.md`) found that round 1's own finding-5 repair broke a
+real hand-off, and that the new stopped/running preference ignored the start time the per-process
+file itself records:
+
+1. **A field written as a bare heading with indented sub-bullets read as empty.** The round-1
+   fix read a field's value from its own line only. A real 4,012-byte hand-off wrote five of its
+   seven fields that way (`- Constraints:` with the real content as indented `  - ...` lines
+   underneath) and was rejected. `_FIELD_LINE_RE`'s own second capture group now includes every
+   directly-following line that is itself indented, stopping at the first line with no leading
+   whitespace at all (the next field, or the end of the block); an empty field followed directly
+   by the next field, with no indented continuation, still reads as empty. Re-run read-only
+   against copies of the real stores (deleted after counting): 42 checkpoint rows, 39 valid, 3
+   rejected — all three the known empty-`Ask` rows from one session; the rule rejects 0 real
+   hand-offs, now genuinely.
+2. **The stopped/running preference ignored `procStart`, so a reused pid hid the killed
+   session.** `claude_reader.session_running` now also compares the live `/proc/<pid>/stat`
+   start time against the `procStart` the per-process file recorded, counting a pid as this
+   session's own only when both match; when either cannot be read, liveness alone decides, as
+   before. `_pid_alive`'s own exception handlers are reordered so `PermissionError` (a live pid
+   of another user) is checked before the broader `OSError` it is itself a subclass of, which
+   had been silently catching it first and reporting it as dead.
+
+Also: the four-line list's own `Next` field is now bounded to a few hundred bytes with a visible
+cut mark (it was unbounded — a fixture with four 3,000-byte `Next` fields produced a 12 KB list);
+and the root `conftest.py` now also isolates `MRCALL_KIT_MEMORY_HOME`/`XDG_STATE_HOME` for every
+test process, with a session-scoped guard asserting no new project store file appears in the real
+`~/.local/state/mrcall-ai-kit/memory/projects/` directory across the whole run — `MRCALL_KIT_HOME`
+alone never protected that directory, since `memory.paths.store_root` resolves it independently.
+An empty, unreferenced `repo-<hash>.sqlite` appeared there during this same work and was deleted
+by the operator; which run created it was not conclusively established (every `open_project_db`/
+`import_project` call in this suite's own test files already passes its own isolated `env`), so
+this guard is the fix that matters regardless of the exact origin.
+
+Verified: `python3 -m pytest tests shared/scripts/tests -q` and the full shell suite, both
+reporting the same totals as round 1's own run, with no failure; a real listing of
+`~/.local/state/mrcall-ai-kit/memory/projects/` before and after the full run shows no new file.
+
+Not run: a further native round trip (no code path in this round's own repair needs a real model
+to prove; the round-1 round trips already exercise the selection and named-resume paths this
+round's fixes sit underneath).
 
 ## Completed: the recall experiment
 

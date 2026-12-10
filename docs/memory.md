@@ -52,9 +52,9 @@ registered `Stop`, `SessionEnd` and `SessionStart` hooks key as `stop`, `session
 assumed to sit at group `0`, index `0`: it registers alongside other Codex hooks the kit itself
 also places in the same file (the scope guard's own `SessionEnd`, `auto_av`'s own `Stop`),
 appended after whichever groups already exist for that event, so its own position is located by
-matching its own command, not read from a fixed index (`register._owned_hook_location`;
-milestone review 1, finding 3, caught this reading a foreign hook's own trust entry and
-reporting it as the kit's whenever a foreign group preceded it).
+matching its own command, never read from a fixed index (`register._owned_hook_location`): a
+foreign group preceding the kit's own would otherwise have its own trust entry read and
+reported as the kit's.
 `recall status` (`register.codex_trust`) reads this table, read-only, for every event it
 currently registers for Codex: it clears the "trust the kit's hook definitions" reminder once
 every one of those events has a trust entry at all, replacing it with "trust present, current
@@ -404,21 +404,24 @@ shared rule (`checkpoint.is_valid_checkpoint`): every one of the seven fields is
 carries text of its own — not empty, not a bare generic filler ("...", ".", "-", "tbd"), and not
 the request's own field description (above) repeated back, whitespace and case aside. "None" and
 "n/a" are real answers, never fillers — "nothing was rejected" and "nothing needs the operator"
-are genuine content for `Rejected`/`Ask` — in any case and with or without a trailing period. The
-field-value match itself never crosses a line break (`checkpoint.py`'s own `_FIELD_LINE_RE` joins
-the dash, the field name and the value with `[ \t]*`, never `\s*`, which also matches a newline):
-an EMPTY field's own line is read as empty, never as the text of the field that happens to follow
-it. A session that quotes the request's own template verbatim leaves a row with every field's
-own line present (so `missing_fields_json` alone reads `[]`) but nothing real in any of them;
-this rule is what keeps that from counting as a hand-off. It is applied at READ time, against
-the row's own stored `text`, not at write time, so a rebuild that re-derives the same text yields
-the same verdict: the one shared function (`checkpoint.latest_valid_checkpoint`/
-`is_valid_checkpoint`) backs the re-arming baseline below, the after-compaction text, `recall
-resume`, and `recall status`'s own count of valid checkpoints and `--audit`. Read read-only
-against copies of the real stores this machine holds (deleted after counting): 42 checkpoint
-rows, 38 valid, 4 rejected — three 81-byte rows from one session with a genuinely empty `Ask`,
-and one further row recorded by unrelated real activity on this machine between two such
-counts, neither a false rejection of a real hand-off; the rule rejects 0 real hand-offs.
+are genuine content for `Rejected`/`Ask` — in any case and with or without a trailing period. A
+field's own value is the rest of its `- Field:` line plus any lines directly below it that are
+themselves indented — a real hand-off can write `- Constraints:` with nothing on that line and
+the actual content as indented sub-bullets underneath, rather than crammed onto one line — up to
+the first line with no leading whitespace at all, which is always either the next field or the
+end of the block. The match otherwise never crosses a line break at all
+(`checkpoint.py`'s own `_FIELD_LINE_RE` joins the dash, the field name and the same-line value
+with `[ \t]*`, never `\s*`, which also matches a newline): an EMPTY field with no indented
+continuation reads as empty, never as the text of the field that happens to follow it. A session
+that quotes the request's own template verbatim leaves a row with every field's own line present
+(so `missing_fields_json` alone reads `[]`) but nothing real in any of them; this rule is what
+keeps that from counting as a hand-off. It is applied at READ time, against the row's own stored
+`text`, not at write time, so a rebuild that re-derives the same text yields the same verdict: the
+one shared function (`checkpoint.latest_valid_checkpoint`/`is_valid_checkpoint`) backs the
+re-arming baseline below, the after-compaction text, `recall resume`, and `recall status`'s own
+count of valid checkpoints and `--audit`. Read read-only against copies of the real stores this
+machine holds (deleted after counting): 42 checkpoint rows, 39 valid, 3 rejected — all three are
+81-byte rows from one session with a genuinely empty `Ask`; the rule rejects 0 real hand-offs.
 
 **Threshold.** Half of "the context size at which the client compacts automatically: the model's
 window, or the client's own automatic-compaction point when that is lower" (brief). Resolved per
@@ -681,21 +684,28 @@ has actually ended is still found.
 `$ai-resume` skill on Codex) is the other half: with no name, it takes the project's most recent
 OTHER session, full stop — "the most recent other session of the project" (plan), never only one
 that happens to hold a checkpoint, so a session that never ran `/ai-new` is still the one resumed
-rather than skipped in favour of an older, stale hand-off. On Claude Code, a session its own
-per-process `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` file still names a live pid for
-(`claude_reader.session_running`) is preferred LAST among the candidates — "prefer a session
-known to have stopped over one still running" — falling back to the newest running one only when
-every candidate is confirmed running; on Codex and OpenCode, where no such signal is read,
-selection is by time alone. Given a name (one or more words — `find_session_by_name`'s own query
-excludes the asking session itself, so a newer session that merely copied an older one's name,
-Claude Code's own behaviour right after `/clear`, never masks the real, older match), it finds
-the session the operator renamed to that with the client's own rename command (Claude Code's
-`custom-title`; Codex's own session-index name is set by the client itself on every session,
-rename or not, with nothing in its own file telling the two apart, so Codex sessions are never
-named here). It prints the chosen session's latest valid checkpoint when it has one, otherwise
-its own operator messages and closing exchange, then up to four further recent sessions below
-it, one line each (client, name when it has one, last activity, its own hand-off's `Next` when
-it has one) — `recall resume NAME` is the way to a named one of those. The asking session is
+rather than skipped in favour of an older, stale hand-off. On Claude Code, a session a
+per-process `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` file still names a pid for is preferred
+LAST among the candidates — "prefer a session known to have stopped over one still running" —
+falling back to the newest running one only when every candidate is confirmed running; on Codex
+and OpenCode, where no such signal is read, selection is by time alone. A session counts as
+running (`claude_reader.session_running`) only when that pid is alive AND its live
+`/proc/<pid>/stat` start time matches the `procStart` the file itself recorded — liveness alone
+cannot tell a session's own original process from a LATER, unrelated process the kernel has
+since reused that exact pid for, which would otherwise hide the very session that stopped; when
+either start time cannot be read, liveness alone decides, the same as before this comparison
+existed. Given a name
+(one or more words — `find_session_by_name`'s own query excludes the asking session itself, so a
+newer session that merely copied an older one's name, Claude Code's own behaviour right after
+`/clear`, never masks the real, older match), it finds the session the operator renamed to that
+with the client's own rename command (Claude Code's `custom-title`; Codex's own session-index
+name is set by the client itself on every session, rename or not, with nothing in its own file
+telling the two apart, so Codex sessions are never named here). It prints the chosen session's
+latest valid checkpoint when it has one, otherwise its own operator messages and closing
+exchange, then up to four further recent sessions below it, one line each (client, name when it
+has one, last activity, its own hand-off's `Next` when it has one, cut to a few hundred bytes
+with a visible mark when longer) — `recall resume NAME` is the way to a named one of those. The
+asking session is
 excluded automatically through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the
 client exposes to a command it runs; whether OpenCode exposes either at all to a command's own
 environment is not established, so an `/ai-resume` run there could in principle resolve to

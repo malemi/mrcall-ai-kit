@@ -13,11 +13,14 @@ Release, after an optional first line naming the commit.
   now, in the request's exact delimited format, then tells the operator in one line to clear or
   start a new session and resume there. `recall resume [NAME]` (and the matching `/ai-resume`
   command, `$ai-resume` skill on Codex) finds the project's most recent other session — on
-  Claude Code, preferring one it can tell has stopped over one still running — or, given a
+  Claude Code, preferring one it can tell has stopped over one still running, by matching a
+  live pid's own start time against the one its per-process file recorded, so a pid the kernel
+  has since reused for an unrelated process is never mistaken for that session — or, given a
   name (one or more words), the session the operator renamed to that; prints its hand-off when
   it has one, otherwise its own operator messages and closing exchange; lists up to four
-  further recent sessions each named by client, name, last activity and `Next`; and tells the
-  model, in its own first line, which session it continued. Neither needs a session id.
+  further recent sessions each named by client, name, last activity and `Next` (cut to a few
+  hundred bytes with a visible mark when longer); and tells the model, in its own first line,
+  which session it continued. Neither needs a session id.
   Confirmed with a real model on Claude Code and Codex, a disposable project, isolated homes;
   Codex's model complies with the delimited-block request through this explicit, skill-invoked
   path, unlike its documented non-compliance with the automatic `Stop`-hook one. OpenCode's own
@@ -27,8 +30,9 @@ Release, after an optional first line naming the commit.
   status`'s own count and `--audit`): every field must carry real text — not empty, not a bare
   placeholder such as "..." or "tbd", and not the request's own field description quoted back.
   "None" and "n/a" are real answers, not placeholders, in any case and with or without a
-  trailing period. A session that quotes the request's own template leaves a stored row
-  (nothing is ever deleted) but is never read back as a hand-off.
+  trailing period. A field written as a bare heading with its real content in indented
+  sub-bullets underneath still counts as filled in. A session that quotes the request's own
+  template leaves a stored row (nothing is ever deleted) but is never read back as a hand-off.
 - `recall status` reads Codex's own hook-trust state from its `config.toml`, read-only, locating
   the kit's own hook by its command rather than assuming a fixed position (a foreign Codex hook
   the kit itself also registers, such as the scope guard's, can sit before it): the "trust the
