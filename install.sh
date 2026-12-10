@@ -571,6 +571,31 @@ if $DO_MEMORY; then
     add_one "$SCRIPT_DIR/opencode/plugins/memory-delivery.js" "$KIT_GLOBAL/memory-opencode/memory-delivery.js"
   fi
 fi
+# Review finding 2: an install or an update must refresh an already-registered client's own
+# memory hook/plugin to the CURRENT form (e.g. the A1 fix's trailing `; exit 0`) in place, never
+# leave a stale command silently reported healthy. Unconditional on $DO_MEMORY -- this also runs
+# an UPDATE that does not reselect the feature this time, as long as it was registered by an
+# earlier run. `register.py on CLIENT` (`mutate_json`/`mutate_opencode`) only ever rewrites the
+# kit's OWN group, leaving a foreign hook or plugin on the same event untouched, the same
+# guarantee every other call to it already gives.
+MEMORY_REGISTER_PATH="$KIT_GLOBAL/memory/register.py"
+if [[ -f "$MEMORY_REGISTER_PATH" ]]; then
+  ACTIVE_MEMORY_CLIENTS="$(python3 -c "
+import importlib.util
+spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_PATH')
+register = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(register)
+print(' '.join(register.active_clients()))
+" 2>/dev/null || true)"
+  if [[ -n "$ACTIVE_MEMORY_CLIENTS" ]]; then
+    echo "Refreshing the memory hook/plugin registration already active for: $ACTIVE_MEMORY_CLIENTS"
+    if $DRY_RUN; then
+      python3 "$MEMORY_REGISTER_PATH" on $ACTIVE_MEMORY_CLIENTS --dry-run
+    else
+      python3 "$MEMORY_REGISTER_PATH" on $ACTIVE_MEMORY_CLIENTS
+    fi
+  fi
+fi
 if $DO_SCOPE; then
   add_one "$SCRIPT_DIR/shared/scripts/scope_guard.py" "$KIT_GLOBAL/scope-guard/scope_guard.py"
   add_one "$SCRIPT_DIR/shared/scripts/scope_guard_register.py" "$KIT_GLOBAL/scope-guard/scope_guard_register.py"

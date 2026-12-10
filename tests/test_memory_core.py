@@ -1614,6 +1614,71 @@ class RegisterCodexHomeTests(unittest.TestCase):
         self.assertEqual(register.state()['codex']['registered_events'], sorted(register.CODEX_EVENTS))
 
 
+class StaleRegistrationTests(unittest.TestCase):
+    """Review finding 2: a machine already registered under an OLDER command form (missing the
+    A1 fix's trailing `; exit 0`, or an older timeout) must not be reported healthy.
+    `registered_events` alone cannot tell an old form from the current one -- both share the
+    same owned prefix (`is_owned_command`) -- so `state()`'s own `enabled`/`todo` need a second,
+    content-level check (`current_events`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        (self.base / 'home').mkdir()
+        (self.base / 'kit').mkdir()
+        self._previous = {name: os.environ.get(name) for name in ('HOME', 'MRCALL_KIT_HOME')}
+        os.environ['HOME'] = str(self.base / 'home')
+        os.environ['MRCALL_KIT_HOME'] = str(self.base / 'kit')
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        for name, value in self._previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def _write_old_form(self):
+        """Mimics a registration made before the A1 fix: the owned command with no `; exit 0`
+        suffix, and no `timeout` key at all (the shape every event but `SessionEnd` had)."""
+        settings = register.settings_path('claude')
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        old_command = f'python3 "{register.recall_entry()}" hook Stop --client claude'
+        settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": old_command}]}]}}))
+
+    def test_an_old_form_registration_is_not_reported_enabled(self):
+        self._write_old_form()
+        self.assertIn('Stop', register.registered_events('claude'))
+        self.assertNotIn('Stop', register.current_events('claude'))
+        status = register.state()
+        self.assertFalse(status['claude']['enabled'])
+        self.assertTrue(any('older form' in item and 'recall on claude' in item
+                            for item in status['claude']['todo']), status['claude']['todo'])
+
+    def test_a_current_form_registration_is_reported_enabled(self):
+        register.mutate_json('claude', enable=True, dry_run=False)
+        status = register.state()
+        self.assertEqual(register.current_events('claude'), set(register.events('claude')))
+        self.assertTrue(status['claude']['enabled'])
+        self.assertEqual(status['claude']['todo'], [])
+
+    def test_re_registering_over_an_old_form_upgrades_it_in_place(self):
+        self._write_old_form()
+        before = register.registered_events('claude')
+        self.assertNotIn('Stop', register.current_events('claude'))
+        register.mutate_json('claude', enable=True, dry_run=False)
+        after = register.current_events('claude')
+        self.assertEqual(after, set(register.events('claude')))
+        self.assertTrue(register.state()['claude']['enabled'])
+
+    def test_active_clients_names_claude_once_registered(self):
+        self.assertEqual(register.active_clients(), [])
+        register.mutate_json('claude', enable=True, dry_run=False)
+        self.assertEqual(register.active_clients(), ['claude'])
+
+
 class SearchOutputTests(unittest.TestCase):
     """D6: a search hit prints a citable `op-` reference (not a locator) and a readable time
     (not raw epoch seconds)."""

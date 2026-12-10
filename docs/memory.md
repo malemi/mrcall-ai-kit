@@ -198,9 +198,17 @@ this), so a wedged call is killed rather than left to hang past what the shell t
 ever cover. `session_recall.py`'s own internal exit-0 handling (`run_hook_entry`, and a dedicated
 fallback when the `memory` package itself fails to import) is the defense-in-depth layer for when
 the entry point is reachable but broken, not the only line of defense. **A hook registered by an
-older `recall on` run must be re-registered** — running `recall on` again for each already-active
-client replaces the stored command with the current form; the kit never rewrites a client's own
-configuration on its own. A command a person runs (`recall import`, a search, `recall status`) creates the project's store
+older `recall on` run must be re-registered**: `recall status` (`register.state()`) checks every
+registered event's own command and timeout against what this version would write right now, not
+only whether the kit's own prefix is present, and reports `enabled: false` with a `todo` entry
+naming the exact fix whenever they differ — an old-form registration is never shown as healthy.
+Running `recall on` again for each already-active client replaces the stored command with the
+current form in place, leaving a foreign hook on the same event untouched; `install.sh` now does
+this on its own, for every client it finds already registered, on every install or update of the
+kit, so the usual path needs no manual step. On Codex specifically, re-registering changes the
+hashed hook definition the operator trusted before (`command`, `timeout` and the rest; see the
+hook-trust paragraph above), so it must be trusted again there too — the same one-time step as a
+fresh registration. A command a person runs (`recall import`, a search, `recall status`) creates the project's store
 on first use, in any repository. A hook and the OpenCode plugin create one at their first event
 only when the repository carries the harness profile (`docs/.doc-profile`). The startup text never
 creates one.

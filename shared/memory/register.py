@@ -247,6 +247,48 @@ def registered_events(runtime: str) -> set[str]:
     return found
 
 
+def _owned_hook_in_group(group: object) -> dict[str, object] | None:
+    """The kit's own hook entry inside an owned group, or `None`. `is_owned_group` already
+    confirms one exists; this is the one place that actually reads it back out, for comparing
+    its own `command`/`timeout` against what this version would register right now."""
+    if not isinstance(group, dict):
+        return None
+    hooks = group.get("hooks")
+    if not isinstance(hooks, list):
+        return None
+    for item in hooks:
+        if isinstance(item, dict) and is_owned_command(item.get("command")):
+            return item
+    return None
+
+
+def current_events(runtime: str) -> set[str]:
+    """Review finding 2: a registered event whose own stored hook entry is the kit's (matches
+    `is_owned_group`) but whose `command`/`timeout` no longer equals what `hook_for(event,
+    runtime)` would write today -- an old form left over from before this version's own fix
+    (the trailing `; exit 0`, or a timeout an earlier version never set) -- must not be reported
+    the same as a genuinely current one. `registered_events` alone cannot tell the two apart: it
+    only asks whether SOME owned command is present under this event, by prefix, which the old
+    and the new form share equally. This asks the stronger question, event by event."""
+    value = read_json(settings_path(runtime))
+    hooks = value.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return set()
+    found = set()
+    for event in events(runtime):
+        groups = hooks.get(event)
+        if not isinstance(groups, list):
+            continue
+        expected = hook_for(event, runtime)
+        for group in groups:
+            owned = _owned_hook_in_group(group)
+            if owned is not None and owned.get("command") == expected.get("command") and \
+                    owned.get("timeout") == expected.get("timeout"):
+                found.add(event)
+                break
+    return found
+
+
 def json_enabled(runtime: str) -> bool:
     expected = set(events(runtime))
     return bool(expected) and registered_events(runtime) == expected
@@ -337,6 +379,23 @@ def installed(runtime: str) -> bool:
 
 def any_registered() -> bool:
     return bool(registered_events("claude")) or bool(registered_events("codex")) or opencode_enabled()
+
+
+def active_clients() -> list[str]:
+    """Review finding 2: which clients already have the kit's own memory hooks/plugin
+    registered right now, regardless of whether that registration is current -- the one
+    question `install.sh` needs to decide whether an install or an update should re-run
+    registration for a client, refreshing its own command string in place (`mutate_json`
+    already does that unconditionally whenever `enable=True` runs again; nothing here changes
+    a client's configuration itself)."""
+    found = []
+    if registered_events("claude"):
+        found.append("claude")
+    if registered_events("codex"):
+        found.append("codex")
+    if opencode_enabled():
+        found.append("opencode")
+    return found
 
 
 def write_flag(dry_run: bool) -> None:
@@ -476,22 +535,41 @@ def state() -> dict[str, object]:
     `recall status` (owned by the core command) renders this; this function
     only establishes the facts, and never changes a client setting. `retention`
     (task B6, a plan deliverable) is read from each client's own settings.
+
+    `enabled` (review finding 2) is false whenever a registered event's own owned hook is a
+    STALE form -- present (`registered_events`, by prefix) but not matching what `hook_for`
+    would write today (`current_events`, exact command/timeout) -- never reported as healthy
+    just because the kit's own prefix is there. `todo` then names the exact fix: re-run `recall
+    on RUNTIME`, which `mutate_json` already rewrites the owned group with, in place, foreign
+    hooks untouched.
     """
     result: dict[str, object] = {}
     for runtime in ("claude", "codex"):
         present = registered_events(runtime)
+        current = current_events(runtime)
         expected = set(events(runtime))
+        stale = present - current
         todo: list[str] = []
+        if stale:
+            todo.append(
+                f"the {runtime} hook definition for {', '.join(sorted(stale))} is an older form; "
+                f"run `recall on {runtime}` to upgrade it in place"
+            )
         if runtime == "codex" and present:
             todo.append(
                 "trust the kit's hook definitions once in Codex "
                 "(start the TUI, choose \"Trust all and continue\", or /hooks -> review)"
             )
+            if stale:
+                todo.append(
+                    "re-running `recall on codex` changes the hashed hook definition Codex "
+                    "trusted before, so it must be trusted again there too"
+                )
         result[runtime] = {
             "installed": installed(runtime),
             "registered_events": sorted(present),
             "expected_events": sorted(expected),
-            "enabled": present == expected,
+            "enabled": present == expected and not stale,
             "todo": todo,
             "retention": retention(runtime),
         }

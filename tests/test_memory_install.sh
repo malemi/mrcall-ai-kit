@@ -162,3 +162,47 @@ rc=$?
 set -e
 [[ $rc -eq 0 ]] || { echo "registered Stop command exited $rc, not 0: $output" >&2; exit 1; }
 echo "a real recall on claude registration's own Stop command exits 0 with its entry point deleted: PASS"
+
+# Review finding 2: an already-registered client's old-form hook command must be upgraded to
+# the current form by a later install.sh run (install or update), in place, with no foreign
+# hook disturbed -- not left silently "healthy" until the operator remembers to re-run `recall
+# on` by hand.
+test_home="$TEST_ROOT/upgrade-stale"
+mkdir -p "$test_home/.config/opencode/plugins" "$test_home/.claude"
+printf '%s\n' '{"foreign":"keep","hooks":{"Stop":[{"hooks":[{"type":"command","command":"foreign-stop"}]}]}}' > "$test_home/.claude/settings.json"
+install_memory "$test_home" claude copy >/dev/null
+HOME="$test_home" python3 "$test_home/.config/mrcall-ai-kit/memory/register.py" on claude >/dev/null
+# Downgrade the just-written registration to the pre-A1 form: no `; exit 0`, no `timeout`.
+python3 -c "
+import json
+path = '$test_home/.claude/settings.json'
+value = json.load(open(path))
+entry = '$test_home/.config/mrcall-ai-kit/recall'
+for event, groups in value['hooks'].items():
+    for group in groups:
+        for hook in group.get('hooks', []):
+            if hook.get('command', '').startswith('python3 \"' + entry + '\" hook'):
+                hook['command'] = f'python3 \"{entry}\" hook {event} --client claude'
+                hook.pop('timeout', None)
+json.dump(value, open(path, 'w'), indent=2)
+"
+before_enabled="$(HOME="$test_home" python3 -c "
+import importlib.util
+spec = importlib.util.spec_from_file_location('register', '$test_home/.config/mrcall-ai-kit/memory/register.py')
+register = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(register)
+print(register.state()['claude']['enabled'])
+")"
+[[ "$before_enabled" == "False" ]] || { echo "the downgraded registration must read as not enabled before the upgrade: $before_enabled" >&2; exit 1; }
+install_memory "$test_home" claude copy >/dev/null
+after_enabled="$(HOME="$test_home" python3 -c "
+import importlib.util
+spec = importlib.util.spec_from_file_location('register', '$test_home/.config/mrcall-ai-kit/memory/register.py')
+register = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(register)
+print(register.state()['claude']['enabled'])
+")"
+[[ "$after_enabled" == "True" ]] || { echo "a second install.sh run must upgrade the stale registration: $after_enabled" >&2; exit 1; }
+grep -q 'foreign-stop"' "$test_home/.claude/settings.json"
+grep -q '; exit 0' "$test_home/.claude/settings.json"
+echo "a second install.sh run upgrades an already-registered client's stale hook command in place: PASS"
