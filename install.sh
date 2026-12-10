@@ -943,33 +943,52 @@ fi
 # would otherwise re-derive from THIS installer's own environment (an unrelated install with
 # no PostToolUse opt-in set would silently remove an operator's own already-registered,
 # opted-in PostToolUse hook). Unconditional on $DO_MEMORY -- this also runs an UPDATE that does
-# not reselect the feature this time, as long as it was registered by an earlier run. Any
-# failure here (a malformed installed `register.py`, a permission error) is never suppressed:
-# it propagates under this script's own `set -e`, exactly like every other write below.
-MEMORY_REGISTER_PATH="$KIT_GLOBAL/memory/register.py"
-if [[ -f "$MEMORY_REGISTER_PATH" ]]; then
-  ACTIVE_MEMORY_CLIENTS="$(python3 -c "
+# not reselect the feature this time, as long as it was registered by an earlier run.
+#
+# Review round 3, finding 2: this loads the CHECKOUT's own `shared/memory/register.py`, never
+# whatever is already installed at `$KIT_GLOBAL/memory/register.py` -- under `--on-exist skip`
+# (the interactive default), an update over an older copy-mode install leaves that installed
+# file exactly as it was, which can predate `active_clients()` entirely and raise
+# `AttributeError` for every such run, selecting memory this time or not. `register.py`'s own
+# `kit_dir()`/`codex_home()` already read the real environment (`MRCALL_KIT_HOME`,
+# `CLAUDE_CONFIG_DIR`, `CODEX_HOME`) this same installer run targets, so running the checkout's
+# own, always-current copy in-process reaches the exact same client files an up-to-date
+# installed copy would -- no separate "point it at the installed home" step is needed. Either
+# way, a failure here (a missing module on a stripped-down checkout, a permission error, a
+# traceback from client config this version of `register.py` cannot parse) is reported as a
+# warning line and never aborts the install: every step after this one, scope-guard and
+# verification-warnings registration and the summary, must still run.
+MEMORY_REGISTER_SOURCE="$SCRIPT_DIR/shared/memory/register.py"
+if [[ -f "$MEMORY_REGISTER_SOURCE" ]]; then
+  MEMORY_REFRESH_ERR="$(mktemp)"
+  if ACTIVE_MEMORY_CLIENTS="$(python3 -c "
 import importlib.util
-spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_PATH')
+spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_SOURCE')
 register = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(register)
 print(' '.join(register.active_clients()))
-")"
-  if [[ -n "$ACTIVE_MEMORY_CLIENTS" ]]; then
-    if $DRY_RUN; then
-      echo "  [dry]    refresh the memory hook command/timeout already active for: $ACTIVE_MEMORY_CLIENTS"
-    else
-      echo "Refreshing the memory hook command/timeout already active for: $ACTIVE_MEMORY_CLIENTS"
-      python3 -c "
+" 2>"$MEMORY_REFRESH_ERR")"; then
+    if [[ -n "$ACTIVE_MEMORY_CLIENTS" ]]; then
+      if $DRY_RUN; then
+        echo "  [dry]    refresh the memory hook command/timeout already active for: $ACTIVE_MEMORY_CLIENTS"
+      else
+        echo "Refreshing the memory hook command/timeout already active for: $ACTIVE_MEMORY_CLIENTS"
+        if ! python3 -c "
 import importlib.util
-spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_PATH')
+spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_SOURCE')
 register = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(register)
 for runtime in '$ACTIVE_MEMORY_CLIENTS'.split():
     register.refresh_registered_commands(runtime, False)
-"
+" 2>"$MEMORY_REFRESH_ERR"; then
+          echo "  warn     could not refresh the memory hook command/timeout; run \`recall on $ACTIVE_MEMORY_CLIENTS\` by hand ($(tail -n1 "$MEMORY_REFRESH_ERR"))" >&2
+        fi
+      fi
     fi
+  else
+    echo "  warn     could not tell which clients have the memory hook registered, so it was not refreshed; run \`recall on <client>\` by hand if it needs one ($(tail -n1 "$MEMORY_REFRESH_ERR"))" >&2
   fi
+  rm -f "$MEMORY_REFRESH_ERR"
 fi
 
 if $DO_SCOPE; then

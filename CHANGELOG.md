@@ -24,12 +24,17 @@ Release, after an optional first line naming the commit.
   hook as not enabled when its own command or timeout is an older form than this version would
   write, naming the exact fix. An install or an update of the kit refreshes an already-registered
   client's hook command/timeout in place, in the execute phase, only after the operator has
-  confirmed and the new files are actually on disk — a declined install changes nothing, and an
-  update from an older copy-mode install uses the freshly installed code, never the stale one it
-  ran under before — and touches only the events that client already has, never the set, so an
-  unrelated install never silently drops an operator's own opted-in `PostToolUse` hook; on Codex,
-  either this or the operator's own manual `recall on` changes the hashed definition, which then
-  needs the operator's trust again. `uninstall.sh` no longer lets a `recall` run's own
+  confirmed — a declined install changes nothing. The refresh always runs the checkout's own
+  current `register.py`, never whatever copy is or is not already installed, so it behaves the
+  same on every `--on-exist` path: `skip` (the interactive default) leaves the installed files
+  alone but still refreshes the hook commands they already have; `overwrite` and `backup` refresh
+  after replacing the files. It touches only the events that client already has, never the set, so
+  an unrelated install never silently drops an operator's own opted-in `PostToolUse` hook; on
+  Codex, either this or the operator's own manual `recall on` changes the hashed definition, which
+  then needs the operator's trust again. The refresh never aborts the install: a failure is one
+  warning line naming `recall on <client>` as the manual fallback, and every later step, including
+  scope-guard and verification-warnings registration, still runs. `uninstall.sh` no longer lets a
+  `recall` run's own
   `__pycache__` make it skip unregistering the hooks before removing the entry point they point
   at, and its own digest excludes `__pycache__` outright. A broken or incompatible installed copy
   of the `memory` package can no longer make a hook process raise uncaught. One unreadable or

@@ -288,3 +288,42 @@ HOME="$test_home" "$KIT_DIR/install.sh" --environment claude --features doc-harn
 grep -q '"PostToolUse"' "$test_home/.claude/settings.json" \
   || { echo "an unrelated install must not remove an opted-in PostToolUse hook" >&2; exit 1; }
 echo "an opted-in PostToolUse hook survives an unrelated install run: PASS"
+
+# Review round 3, finding 2: with `--on-exist skip` (the interactive default), the INSTALLED
+# register.py is left exactly as it was, and before the fix it was that stale file the refresh
+# loaded and ran -- an installed copy missing `active_clients()` made the whole install exit 1
+# with a traceback, even on a run that does not select memory at all, skipping scope-guard
+# registration and every later step. The fix runs the CHECKOUT's own register.py instead, so
+# the stale installed copy must no longer matter: the hook is still refreshed, the install still
+# exits 0, and a later feature (scope-guard) still runs.
+test_home="$TEST_ROOT/skip-upgrade-with-stale-installed-copy"
+mkdir -p "$test_home/.config/opencode/plugins"
+install_memory "$test_home" claude copy >/dev/null
+HOME="$test_home" python3 "$test_home/.config/mrcall-ai-kit/memory/register.py" on claude >/dev/null
+python3 -c "
+import json
+path = '$test_home/.claude/settings.json'
+value = json.load(open(path))
+entry = '$test_home/.config/mrcall-ai-kit/recall'
+for event, groups in value['hooks'].items():
+    for group in groups:
+        for hook in group.get('hooks', []):
+            if hook.get('command', '').startswith('python3 \"' + entry + '\" hook'):
+                hook['command'] = f'python3 \"{entry}\" hook {event} --client claude'
+                hook.pop('timeout', None)
+json.dump(value, open(path, 'w'), indent=2)
+"
+# Simulate an installed copy that predates `active_clients()`/`refresh_registered_commands()`
+# entirely -- exactly the real failure the review reproduced -- and never overwritten, since
+# this run's own `--on-exist` is `skip`, the interactive default.
+printf '%s\n' 'def on(*a, **k): raise RuntimeError("this stub must never run")' \
+  > "$test_home/.config/mrcall-ai-kit/memory/register.py"
+HOME="$test_home" "$KIT_DIR/install.sh" --environment claude --features memory,scope-guard \
+  --mode copy --on-exist skip --yes --activate-scope-guard claude >/dev/null
+[[ "$(cat "$test_home/.config/mrcall-ai-kit/memory/register.py")" == 'def on(*a, **k): raise RuntimeError("this stub must never run")' ]] \
+  || { echo "setup check failed: the stale installed copy must stay untouched under --on-exist skip" >&2; exit 1; }
+grep -q '; exit 0' "$test_home/.claude/settings.json" \
+  || { echo "the hook must still be refreshed using the checkout's own register.py, not the stale installed copy" >&2; exit 1; }
+test -f "$test_home/.config/mrcall-ai-kit/scope-guard/scope_guard_register.py" \
+  || { echo "a later feature (scope-guard) must still have run" >&2; exit 1; }
+echo "a skip-mode update with a stale installed register.py still refreshes the hook and finishes the install: PASS"
