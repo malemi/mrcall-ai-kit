@@ -6,7 +6,7 @@ command are in [`docs/documentation-harness.md`](docs/documentation-harness.md),
 section "Releasing". Each released section below is the body of its GitHub
 Release, after an optional first line naming the commit.
 
-## Unreleased
+## v9.12.0 — 2026-12-10
 
 - Two commands, shipped ahead of the automatic continuity text: `/ai-new` (a Claude Code and
   OpenCode command, `$ai-new` skill on Codex) writes the running session's own checkpoint right
