@@ -1047,7 +1047,17 @@ class HookEntryTests(unittest.TestCase):
         (`{"decision": "block", "reason": ...}` on stdout) is the one case where that output is
         load-bearing -- it is what actually continues the turn -- so this drives the exact
         registered command string through a real shell with a session already past a lowered
-        threshold, and checks both the exit code and the stdout JSON."""
+        threshold, and checks both the exit code and the stdout JSON.
+
+        The root `conftest.py` (milestone review 4's canary fix) repoints the real process's own
+        `MRCALL_KIT_HOME` at a private, empty temporary directory before any test module loads,
+        so `register.recall_entry()` -- read here with no override, exactly as a real hook
+        invocation would -- no longer happens to resolve to this machine's real, installed
+        `recall` the way it incidentally did before that fix. For "healthy" to mean anything, an
+        actual entry point now has to exist at that resolved path, under THIS test's own isolated
+        `MRCALL_KIT_HOME`, patched in only for the one call that needs it (same pattern as
+        `test_hook_command_exits_0_even_when_the_entry_point_is_missing` above, which deletes the
+        file this one must instead create)."""
         (self.repo / 'docs').mkdir()
         (self.repo / 'docs' / '.doc-profile').write_text('leaf\n')
         conn = store.open_project_db(self.repo, self.env)
@@ -1055,7 +1065,18 @@ class HookEntryTests(unittest.TestCase):
                              100.0, 200.0, last_context_tokens=1500, last_context_window=None)
         conn.commit()
         conn.close()
-        command = register.command('Stop', 'claude')
+        previous = os.environ.get('MRCALL_KIT_HOME')
+        os.environ['MRCALL_KIT_HOME'] = self.env['MRCALL_KIT_HOME']
+        try:
+            entry = register.recall_entry()
+            command = register.command('Stop', 'claude')
+        finally:
+            if previous is None:
+                os.environ.pop('MRCALL_KIT_HOME', None)
+            else:
+                os.environ['MRCALL_KIT_HOME'] = previous
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.symlink_to(CLI)
         env = {**self.env, 'MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS': '1000'}
         result = subprocess.run(['sh', '-c', command], cwd=str(self.repo),
                                 input=json.dumps({'session_id': 'due-sess', 'cwd': str(self.repo),
