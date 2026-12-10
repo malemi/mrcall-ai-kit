@@ -94,11 +94,19 @@ reconciliation record exactly as if the identity triple had matched directly. **
 means when the client's own source is gone:** a session whose own file is simply gone, or whose
 own working directory was a linked worktree later removed, keeps everything the store alone holds
 for it, since the record is the only copy left and no fresh pass can tell it apart from one the
-file genuinely never had. A session whose own working directory the fresh pass CAN still
-resolve, and resolves to a different, still-existing project, is the opposite case: that is a real
-move, and nothing of that session's own is kept in a project it just, correctly, left — a
-`--rebuild` is exactly how a genuine move is reflected here, the one way these records are ever
-removed short of `recall forget`.
+file genuinely never had. The same holds for a session run from a parent or meta-repository that
+only ever belonged here by touching one of this project's own files (a turn "run from a parent
+directory still reaches a child repository it touched", above): its own working directory
+resolves, every time, to that other, still-existing project, so the catalog's own record of that
+resolution reads "does not own this directory" from its very first import onward — a permanent,
+correct reading, not a sign the session ever moved. Once such a session's own file is later gone
+too, it keeps everything the store holds for it exactly like any other file-gone session. A
+session is a genuine move — the one case short of `recall forget` where `--rebuild` actually drops
+a session's own prior records — only when the SAME fresh pass that found its working directory
+resolving elsewhere ALSO found no turn of its touching this project at all, so the session reads
+as simply unrelated to this project now, by either test: the tested case is a subdirectory that
+has since become its own Git repository, where a session once belonged here by directory
+ownership and now belongs here by neither test.
 
 What survives for a session the fresh pass cannot read at all (the file is gone, or a linked
 worktree keeps it from resolving): every operator message, by its own stable reference and
@@ -113,8 +121,14 @@ import — so every rebuild would otherwise empty both regardless of whether the
 exists. What a rebuild still cannot recover once the session file is gone is a message that is not
 the operator's own (a `kit`, `client`, `inter-agent` or `unknown` origin): only an operator message
 has the history-only path above to fall back on, so a non-operator message is lost the same way
-the whole session would be without that path. `recall forget` followed by `recall import` derives
-everything from the client files alone, with no record left to fall back to.
+the whole session would be without that path. The touch-only session just above is a second,
+narrower exception for a message that IS the operator's own: the history-only path only ever
+recreates an entry under the project its own working directory resolves to, never under a project
+it merely touched, so once such a session's file is gone its own operator messages do not come
+back either, even though its turn's own final answer, files, commands, compactions, checkpoints,
+deliveries and requests all do, exactly as for any other file-gone session. `recall forget`
+followed by `recall import` derives everything from the client files alone, with no record left to
+fall back to.
 
 A Claude Code session whose own file the client has already deleted is still imported from
 whatever its prompt history still holds, under the reference it would have carried had the file

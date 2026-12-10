@@ -263,34 +263,45 @@ def _read_store_only_records(conn):
     return preserved
 
 
-def _session_moved_away(catalog_conn, client, session_id, project_root):
-    """Milestone review 2, finding 4: whether THIS project's own catalog recorded, during the
-    fresh pass that just ran (the same import that triggered this rebuild), a confident live
-    resolution that this session's own file now belongs to a DIFFERENT, still-existing project
-    -- `files.own_belongs=0`, written only by a live resolution that actually succeeded and
-    named somewhere else (`importer._belongs` returning `False`, never `None`). Distinct from
-    every other reason a preserved row's own identity might not reappear after a rebuild (the
-    file is gone entirely, or this project's catalog has no row for it at all because the file
-    was never reached this round): those leave no `own_belongs=0` row behind, so a store-only
-    record is still restored for them. A session the fresh pass positively found NOT to belong
-    here any more must never get its old turns/compactions/checkpoints/deliveries/requests
-    reinserted into THIS project's store -- the rebuild's own point is to re-derive membership,
-    not to overrule a membership it just, correctly, re-decided."""
+def _session_moved_away(catalog_conn, client, session_id, project_root, since):
+    """Milestone review 3, finding 1 (a regression in milestone review 2's own finding-4 fix,
+    reproduced by the review's own `rev/f9.py`): `own_belongs=0` ALONE is not evidence that a
+    session moved away -- it is also the normal, PERMANENT value for a session run from a
+    parent or meta-repository that only ever belongs here by TOUCHING one of this project's
+    files (`belongs = bool(own_belongs or turns)`), which the round-2 fix wrongly treated the
+    same as review round 2's own finding-4 scenario (a subdirectory that became its own git
+    repository, so a session that once belonged here now belongs nowhere here at all). The two
+    are told apart by `status`, already computed by the exact same rule: a touch-only session
+    is `belongs=True` (via touches) and so reads `status='complete'` even with `own_belongs=0`;
+    a genuinely moved session is `belongs=False` (own_belongs False AND no touches at all) and
+    so reads `status='unrelated'`. Requiring `status='unrelated'` is what keeps a touch-only
+    meta-repository session's own record intact once its file is gone (the catalog row for it
+    then simply stops being updated at all, own_belongs and status both frozen at their last
+    genuine 'complete' reading, and this check never matches it).
+
+    `since` (`import_project`'s own wall-clock time, read at ITS start, before this rebuild's
+    fresh pass ran) additionally requires `last_scanned_at` to be from THIS SAME rebuild, not a
+    stale reading from an earlier one: "whether THIS rebuild's own fresh pass actually read the
+    file and found it neither belongs to this project nor touches it" (review's own wording),
+    never a catalog row this run never touched at all because the file is simply gone -- the
+    exact case this whole function must NOT treat as a move."""
     row = catalog_conn.execute(
-        'SELECT 1 FROM files WHERE client=? AND session_id=? AND project_root=? AND own_belongs=0',
-        (client, session_id, str(project_root))).fetchone()
+        'SELECT 1 FROM files WHERE client=? AND session_id=? AND project_root=? AND own_belongs=0 '
+        "AND status='unrelated' AND last_scanned_at>=?",
+        (client, session_id, str(project_root), since)).fetchone()
     return row is not None
 
 
-def apply_preserved_store_only_records(conn, catalog_conn, project_root):
+def apply_preserved_store_only_records(conn, catalog_conn, project_root, since):
     """Reinserts, from the side table `_read_store_only_records` populated before the rebuild's
     own `DROP TABLE`, any row of `turns`/`compactions`/`checkpoints` whose own identity the fresh
     pass did not reproduce, and every row of `after_compaction_deliveries`/`checkpoint_requests`
     unconditionally (the importer never writes either, rebuild or not, so nothing fresh to
-    defer to) -- UNLESS `_session_moved_away` says this exact session's own file now belongs
-    to a different, still-existing project, in which case nothing of its is restored into this
-    one at all. A no-op unless this project's database was just rebuilt. Returns the number of
-    rows actually reinserted."""
+    defer to) -- UNLESS `_session_moved_away` says THIS rebuild's own fresh pass actually read
+    this exact session's file and found it belongs to a different, still-existing project now,
+    in which case nothing of its is restored into this one at all. `since` is threaded straight
+    through to `_session_moved_away`. A no-op unless this project's database was just rebuilt.
+    Returns the number of rows actually reinserted."""
     if not _table_exists(conn, '_layout_migration_preserved_extra'):
         return 0
     restored = 0
@@ -300,7 +311,8 @@ def apply_preserved_store_only_records(conn, catalog_conn, project_root):
         row = json.loads(row_json)
         session_key = (row['client'], row['session_id'])
         if session_key not in moved_cache:
-            moved_cache[session_key] = _session_moved_away(catalog_conn, row['client'], row['session_id'], project_root)
+            moved_cache[session_key] = _session_moved_away(catalog_conn, row['client'], row['session_id'],
+                                                            project_root, since)
         if moved_cache[session_key]:
             continue
         if table_name == 'turns':

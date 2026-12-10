@@ -3957,6 +3957,73 @@ class RebuildDoesNotRestoreAMovedSessionTests(unittest.TestCase):
         self.assertEqual(after_messages, 0)
 
 
+class TouchOnlySessionSurvivesRebuildAfterItsFileIsGoneTests(unittest.TestCase):
+    """Milestone review 3, finding 1 (review's own `rev/f9.py`): a regression in the fix just
+    above. `own_belongs=0` alone is also the normal, PERMANENT reading for a session run from a
+    parent or meta-repository that only ever belongs to a child project by touching one of its
+    files (`belongs = bool(own_belongs or touches)`) -- the round-2 fix treated that the same as
+    a genuine move, so once such a session's own file was deleted a rebuild dropped its turn
+    along with it. The two are told apart by `status`: a touch-only session reads
+    `status='complete'` (via the touch) even with `own_belongs=0`; a session that genuinely
+    moved reads `status='unrelated'` (own_belongs False AND no touch at all), exactly the case
+    `RebuildDoesNotRestoreAMovedSessionTests` above covers. Only the latter may ever be dropped."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.parent = base / 'parent'
+        self.parent.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.parent)], check=True)
+        subprocess.run(['git', '-C', str(self.parent), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.child = self.parent / 'child'
+        self.child.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.child)], check=True)
+        subprocess.run(['git', '-C', str(self.child), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxtouchonly').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxtouchonly/smeta.jsonl'
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'u1', 'sessionId': 'smeta', 'timestamp': '2026-02-01T00:00:00Z',
+                'cwd': str(self.parent), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXTOUCH-PROMPT edit the child'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'a1', 'sessionId': 'smeta', 'timestamp': '2026-02-01T00:00:05Z',
+                'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn', 'content': [
+                    {'type': 'text', 'text': 'FXTOUCH-ANSWER edited child file'},
+                    {'type': 'tool_use', 'id': 't1', 'name': 'Edit',
+                     'input': {'file_path': str(self.child / 'f.txt'), 'old_string': 'a', 'new_string': 'b'}}]}}) + '\n')
+
+    def _import(self, rebuild=False):
+        return importer.import_project(self.child, env=self.env, clients=['claude'], rebuild=rebuild)
+
+    def test_a_touch_only_sessions_turn_answer_survives_a_rebuild_after_its_file_is_gone(self):
+        self._import()
+        conn = store.open_project_db(self.child, self.env)
+        before_answers = [r[0] for r in conn.execute('SELECT final_answer FROM turns')]
+        conn.close()
+        self.assertEqual(before_answers, ['FXTOUCH-ANSWER edited child file'])
+
+        catalog = store.open_catalog_db(self.env)
+        row = catalog.execute(
+            "SELECT status, own_belongs FROM files WHERE session_id='smeta' AND project_root=?",
+            (str(self.child),)).fetchone()
+        catalog.close()
+        self.assertEqual((row['status'], row['own_belongs']), ('complete', 0),
+                         'a touch-only session reads own_belongs=0 but status=complete, never unrelated')
+
+        self.session_path.unlink()  # the client deletes the session file (Claude: 30-day retention)
+        self._import(rebuild=True)
+        conn = store.open_project_db(self.child, self.env)
+        after_answers = [r[0] for r in conn.execute('SELECT final_answer FROM turns')]
+        conn.close()
+        self.assertEqual(after_answers, ['FXTOUCH-ANSWER edited child file'],
+                         "a touch-only session's own turn answer must survive a rebuild once its file is gone")
+
+
 class StableReferenceAcrossRebuildTests(unittest.TestCase):
     """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
     message's reference "survives ... a `--rebuild` of the store") must hold even when the

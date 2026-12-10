@@ -705,6 +705,11 @@ def _history_only_sessions(reader, client, project_db, catalog, root, history_by
 def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=False):
     """Import every client file relevant to `root`. Returns a stats dict per client."""
     start = time.monotonic()
+    # Milestone review 3, finding 1: the wall-clock moment this run started, before its own
+    # fresh pass wrote anything -- threaded through to `apply_preserved_store_only_records` so
+    # it only trusts a `files` row's `own_belongs`/`status` as THIS run's own finding, never a
+    # stale reading an earlier run left behind for a session whose file this run never reached.
+    wall_start = time.time()
     root = str(root)
     catalog = store.open_catalog_db(env)
     project_db = store.open_project_db(root, env, rebuild=rebuild)
@@ -789,11 +794,14 @@ def import_project(root, env=None, budget_seconds=None, clients=None, rebuild=Fa
         # Review finding 3: restores any turn/compaction/checkpoint the fresh pass above could
         # not re-derive (most often because the session's own file is gone), and every after-
         # compaction delivery and checkpoint request regardless (the importer never writes
-        # either) -- except review round 2 finding 4: never for a session this SAME fresh pass
-        # just confirmed, live, now belongs to a different, still-existing project (`catalog`
-        # is passed through so that check can read `files.own_belongs` for this project). Also
-        # a no-op unless `open_project_db` just rebuilt.
-        store.apply_preserved_store_only_records(project_db, catalog, root)
+        # either) -- except review round 2 finding 4, narrowed by review round 3 finding 1:
+        # never for a session THIS SAME fresh pass just confirmed, live, belongs nowhere here
+        # at all any more (own_belongs=0 AND status='unrelated', not a touch-only session's
+        # permanent own_belongs=0 with status='complete') -- `catalog` and `wall_start` are
+        # passed through so that check can read `files.own_belongs`/`status`/`last_scanned_at`
+        # for this project, scoped to this run. Also a no-op unless `open_project_db` just
+        # rebuilt.
+        store.apply_preserved_store_only_records(project_db, catalog, root, wall_start)
         project_db.commit()
     finally:
         project_db.close()
