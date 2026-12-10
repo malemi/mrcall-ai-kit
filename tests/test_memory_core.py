@@ -4183,6 +4183,88 @@ class RebuildTrustsTheFreshPassForASessionItJustReadTests(unittest.TestCase):
             self.assertEqual(search_count, 2, f"rebuild {attempt + 1}: the search table must match")
 
 
+class RebuildDoesNotDropAMissingSegmentOfAMultiFileSessionTests(unittest.TestCase):
+    """Milestone review 6, finding 1 (review's own `rev/f14.py`): a regression in the round-5
+    fix above. A Codex session can span several rollout files under one session id (a resumed
+    thread, chained by the client's own `history_base`). The round-5 gate decided "read this
+    rebuild" per SESSION, trusting the fresh pass completely the moment ANY one segment's file
+    was found -- so when one segment's file went missing while the other was still read, the
+    gone segment's own question and answer were dropped, the same A3 loss round 5 was fixed
+    against. The gate must require EVERY known file of the session to have been read before
+    trusting the fresh pass completely; otherwise the preserved snapshot restores only the
+    segment the fresh pass could no longer reach, while the segment still read keeps getting
+    re-derived fresh every time, same as a single-file session always has."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.codex_home = base / 'codex-home'
+        self.day_dir = self.codex_home / 'sessions/2026/01/01'
+        self.day_dir.mkdir(parents=True)
+        self.env = dict(os.environ, CODEX_HOME=str(self.codex_home),
+                        CLAUDE_CONFIG_DIR=str(base / 'claude-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        root_id, segment_id = '01afxsegrebuild000000000000000000a', '01afxsegrebuild0000000000000001b'
+        cwd = str(self.repo)
+        first = [
+            {'type': 'session_meta', 'timestamp': '2026-01-01T00:00:00Z', 'payload': {
+                'id': root_id, 'session_id': root_id, 'cwd': cwd,
+                'source': 'cli', 'originator': 'codex_cli_rs'}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'seg1-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FXSEG-ONE question'}]}},
+            {'type': 'response_item', 'timestamp': '2026-01-01T00:00:02Z', 'payload': {
+                'type': 'message', 'id': 'seg1-answer-1', 'role': 'assistant',
+                'content': [{'type': 'output_text', 'text': 'FXSEG-ONE-ANSWER only copy'}]}},
+        ]
+        second = [
+            {'type': 'session_meta', 'timestamp': '2026-01-02T00:00:00Z', 'payload': {
+                'id': root_id, 'session_id': root_id, 'cwd': cwd,
+                'source': 'cli', 'originator': 'codex_cli_rs',
+                'history_base': {'thread_id': root_id, 'end_ordinal_exclusive': 3, 'end_byte_offset': 999}}},
+            {'type': 'response_item', 'timestamp': '2026-01-02T00:00:01Z', 'payload': {
+                'type': 'message', 'id': 'seg2-msg-1', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'FXSEG-TWO question'}]}},
+            {'type': 'response_item', 'timestamp': '2026-01-02T00:00:02Z', 'payload': {
+                'type': 'message', 'id': 'seg2-answer-1', 'role': 'assistant',
+                'content': [{'type': 'output_text', 'text': 'FXSEG-TWO-ANSWER'}]}},
+        ]
+        self.segment_one_path = self.day_dir / f'rollout-2026-01-01T00-00-00-{root_id}.jsonl'
+        self.segment_one_path.write_text('\n'.join(json.dumps(r) for r in first) + '\n')
+        segment_two_path = self.day_dir / f'rollout-2026-01-02T00-00-00-{root_id}_{segment_id}.jsonl'
+        segment_two_path.write_text('\n'.join(json.dumps(r) for r in second) + '\n')
+
+    def _import(self, rebuild=False):
+        return importer.import_project(self.repo, env=self.env, clients=['codex'], rebuild=rebuild)
+
+    def test_a_rebuild_keeps_a_missing_segments_question_and_answer_while_the_other_segment_stays_fresh(self):
+        self._import()
+        conn = store.open_project_db(self.repo, self.env)
+        before_msgs = [r[0] for r in conn.execute('SELECT text FROM messages ORDER BY at')]
+        before_answers = [r[0] for r in conn.execute('SELECT final_answer FROM turns ORDER BY started_at')]
+        conn.close()
+        self.assertEqual(before_msgs, ['FXSEG-ONE question', 'FXSEG-TWO question'])
+        self.assertEqual(before_answers, ['FXSEG-ONE-ANSWER only copy', 'FXSEG-TWO-ANSWER'])
+
+        self.segment_one_path.unlink()  # the client archives/deletes only the first segment's own file
+        self._import(rebuild=True)
+        conn = store.open_project_db(self.repo, self.env)
+        after_msgs = [r[0] for r in conn.execute('SELECT text FROM messages ORDER BY at')]
+        after_answers = [r[0] for r in conn.execute('SELECT final_answer FROM turns ORDER BY started_at')]
+        conn.close()
+        self.assertEqual(after_msgs, ['FXSEG-ONE question', 'FXSEG-TWO question'],
+                         "a rebuild must keep the missing segment's own question even though the other "
+                         "segment's file still exists and is still read")
+        self.assertEqual(after_answers, ['FXSEG-ONE-ANSWER only copy', 'FXSEG-TWO-ANSWER'],
+                         "a rebuild must keep the missing segment's own answer even though the other "
+                         "segment's file still exists and is still read")
+
+
 class StableReferenceAcrossRebuildTests(unittest.TestCase):
     """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
     message's reference "survives ... a `--rebuild` of the store") must hold even when the

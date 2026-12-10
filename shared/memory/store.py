@@ -340,37 +340,57 @@ def _session_moved_away(catalog_conn, client, session_id, project_root, since):
 _READER_WRITABLE_STORE_ONLY_TABLES = ('turns', 'compactions', 'checkpoints', 'messages')
 
 
-def _session_file_read_this_rebuild(catalog_conn, client, session_id, project_root, since):
-    """Whether THIS rebuild's own fresh pass actually read some catalog-tracked file of this
-    session under this project -- any `files` row from `last_scanned_at>=since`, whatever its
-    own `status`/`own_belongs` came out to (a moved session's file was read too; that case is
-    `_session_moved_away`'s own, checked separately and first). `since` is the same wall-clock
-    cut-off `_session_moved_away` takes, `import_project`'s own start time."""
-    row = catalog_conn.execute(
-        'SELECT 1 FROM files WHERE client=? AND session_id=? AND project_root=? AND last_scanned_at>=?',
-        (client, session_id, str(project_root), since)).fetchone()
-    return row is not None
+def _session_fully_read_this_rebuild(catalog_conn, client, session_id, project_root, since):
+    """Milestone review 6, finding 1 (review's own `rev/f14.py`): a Codex session can span
+    several rollout files under one session id (a resumed thread, chained by the client's own
+    `history_base` -- 55 of 4,499 live threads on the review's own machine). The round-5 gate
+    ("was the session's file read this round") checked ANY one `files` row for this session and
+    trusted the fresh pass completely the moment a SINGLE segment was found -- so when one
+    segment's file went missing while another was still read, the fresh pass (which never even
+    attempts the gone segment, no matter how many OTHER segments it did read) silently dropped
+    that segment's own turns and messages, the same A3 loss finding 1 of review 5 was fixed
+    against. Trusting the fresh pass completely therefore requires EVERY known file of the
+    session to have been read this round, not merely one: this counts this project's own `files`
+    rows for the session two ways, those scanned this rebuild (`last_scanned_at>=since`) against
+    the total recorded for it, and only returns True when they are equal and at least one row
+    exists at all. When any known file was NOT read this round, the preserved snapshot is
+    restored for the whole session: the existing identity/reference checks already in
+    `apply_preserved_store_only_records` skip any row the fresh pass DID reproduce for the
+    segment(s) it could read, so only the missing segment's own, otherwise unrecoverable rows
+    actually get reinserted -- there is no way to tell a turn or a message apart by which
+    segment's file produced it (neither table records one), so a session with a missing segment
+    keeps that segment's own rows exactly as they last stood, while a segment still read keeps
+    getting re-derived fresh every time, same as a single-file session always has."""
+    total, read = catalog_conn.execute(
+        'SELECT COUNT(*), SUM(CASE WHEN last_scanned_at>=? THEN 1 ELSE 0 END) '
+        'FROM files WHERE client=? AND session_id=? AND project_root=?',
+        (since, client, session_id, str(project_root))).fetchone()
+    return bool(total) and total == read
 
 
 def apply_preserved_store_only_records(conn, catalog_conn, project_root, since):
     """Reinserts, from the side table `_read_store_only_records` populated before the rebuild's
     own `DROP TABLE`, a row of `turns`/`compactions`/`checkpoints`/`messages` ONLY for a session
-    this rebuild's own fresh pass did not read at all (`_session_file_read_this_rebuild` false --
-    the file is gone, or a linked worktree keeps it from resolving): when it DID read the file,
-    the fresh pass had a full, current chance to re-derive that session's own record of every one
-    of those four kinds, and is trusted completely, never patched from a preserved row a reader
-    fix might have made stale (milestone review 5, finding 1). Every row of
-    `after_compaction_deliveries`/`checkpoint_requests` is still restored unconditionally,
-    whether or not the file was read (the importer never writes either, rebuild or not, so
-    nothing fresh ever competes with the preserved one) -- UNLESS `_session_moved_away` says this
-    rebuild's own fresh pass actually read this exact session's file and found it belongs to a
-    different, still-existing project now, in which case nothing of its is restored into this one
-    at all, for any of the six kinds. Must run AFTER `apply_preserved_reconciliation` (see
-    `importer.import_project`), whose own identity/reference lookups this function's own
-    `messages` branch relies on to decide whether a row was already handled by it. `since` is
-    threaded straight through to `_session_moved_away` and `_session_file_read_this_rebuild`. A
-    no-op unless this project's database was just rebuilt. Returns the number of rows actually
-    reinserted."""
+    not EVERY one of whose known files this rebuild's own fresh pass read
+    (`_session_fully_read_this_rebuild` false -- any known file is gone, or a linked worktree
+    keeps it from resolving; milestone review 6, finding 1, a multi-segment Codex session): when
+    it read EVERY known file, the fresh pass had a full, current chance to re-derive that
+    session's own record of every one of those four kinds, and is trusted completely, never
+    patched from a preserved row a reader fix might have made stale (milestone review 5, finding
+    1). The existing identity/reference checks below still apply row by row, so when only SOME
+    of a session's segments were read, a row either table already reproduced for a read segment
+    is left alone and only a row neither reproduces -- a now-unreadable segment's own -- is
+    reinserted verbatim. Every row of `after_compaction_deliveries`/`checkpoint_requests` is still
+    restored unconditionally, whether or not any file was read (the importer never writes either,
+    rebuild or not, so nothing fresh ever competes with the preserved one) -- UNLESS
+    `_session_moved_away` says this rebuild's own fresh pass actually read this exact session's
+    file and found it belongs to a different, still-existing project now, in which case nothing of
+    its is restored into this one at all, for any of the six kinds. Must run AFTER
+    `apply_preserved_reconciliation` (see `importer.import_project`), whose own identity/reference
+    lookups this function's own `messages` branch relies on to decide whether a row was already
+    handled by it. `since` is threaded straight through to `_session_moved_away` and
+    `_session_fully_read_this_rebuild`. A no-op unless this project's database was just rebuilt.
+    Returns the number of rows actually reinserted."""
     if not _table_exists(conn, '_layout_migration_preserved_extra'):
         return 0
     restored = 0
@@ -387,7 +407,7 @@ def apply_preserved_store_only_records(conn, catalog_conn, project_root, since):
             continue
         if table_name in _READER_WRITABLE_STORE_ONLY_TABLES:
             if session_key not in read_cache:
-                read_cache[session_key] = _session_file_read_this_rebuild(
+                read_cache[session_key] = _session_fully_read_this_rebuild(
                     catalog_conn, row['client'], row['session_id'], project_root, since)
             if read_cache[session_key]:
                 continue
