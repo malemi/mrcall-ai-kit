@@ -1,6 +1,6 @@
 ---
-doc_baseline_commit: 0c6046dc6f541c3996ed74dc8ec2b3748cd0f1c0
-doc_baseline_date: 2026-12-09
+doc_baseline_commit: cea04830cd8b680b40221af3f7e3ef20aa997db8
+doc_baseline_date: 2026-12-10
 ---
 
 # Active Context
@@ -16,7 +16,15 @@ maintainer's machine for Claude Code, Codex and OpenCode (`recall status` shows 
 registrations and the hook log); Codex runs the kit's hooks once the operator trusts them in the client. The
 [memory plan](execution-plans/2026-12-06-session-recall.md) has completed M1 to M3 (inputs
 frozen, baseline sealed: `python3 -m unittest tests.test_session_recall_native_v2`), not M4
-to M7. The checkpoint asks a Claude Code session for a hand-off at each 100,000 tokens of growth. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
+to M7. The checkpoint asks a Claude Code session for a hand-off at each threshold of growth: 100,000
+tokens by default, 200,000 on the maintainer's machine through
+`MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS`. Each registered memory hook runs a command that exits 0
+whatever the script does, with a timeout, and `recall status` names an older registration; the
+maintainer's Claude Code and Codex registrations carry that form. `doc-check.py --startup` reports a
+memory health advisory for recent hook failures, a lost registration or an unreadable session file
+(`python3 ~/.config/mrcall-ai-kit/doc-check.py --repo . --startup --json`, `advisories.memory`). M4
+starts with continuity into a new session and `/ai-new`; its native checks and the build have not
+started. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
 
 The supervision controller and the debugger role are installed locally. Python
 observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
@@ -68,7 +76,8 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
-- On Codex the kit's memory hooks are observed from the terminal client only; a resumed session split over several files is unobserved. Its checkpoint is off: no real trial produced a hand-off.
+- On Codex the kit's memory hooks are observed from the terminal client only; a resumed session split over several files is unobserved. Its checkpoint is off: no real trial produced a hand-off. Codex runs a changed hook definition only after the operator trusts it again in `/hooks`; the maintainer's kit `Stop` hook is disabled there, and `recall status` keeps naming the trust step because it does not read Codex's trust state.
+- Open from the independent review of the record: `--project` naming a linked worktree or a subdirectory resolves to an empty store of its own, so the startup text and the OpenCode plugin, which pass it, find nothing there, the prompt-history import is not one transaction, the startup text shows the asking session's own prompt and other sessions' requests unlabelled, and the open set only grows until M4's reconciliation lands.
 - A checkpoint is recorded from a real Claude Code session (2026-12-09, `missing_fields_json: []`); OpenCode's own round trip with a real model is still unobserved. Its mid-turn request on Claude Code is off: the API refused both real trials. Its frequency waits for M5.
 - The OpenCode memory plugin is verified with a real model in isolated homes only; in the maintainer's installation it imported one headless session whose model call failed.
 - The memory measurement has no second arm, grader view or report; its answers are ungraded.
@@ -107,7 +116,7 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Next
 
-- Memory plan: M4 (closure from the record) onward in the plan's order.
+- Memory plan: M4's first deliverable, continuity into a new session with `/ai-new` and `recall resume`, then the rest of M4 onward in the plan's order. M5's long task waits for the operator's spending limit after its three probe sessions.
 - The [supervisor token plan](execution-plans/2026-10-27-supervisor-token-reminder.md)
   keeps its reminder in every kit message to an entrusted session, the question
   for the operator excepted; its native behavioral verification remains pending.
