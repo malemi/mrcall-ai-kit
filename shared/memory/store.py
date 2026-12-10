@@ -96,6 +96,22 @@ class LayoutMismatch(ValueError):
     top-level catch already turns it into the one-line refusal the design contract asks for."""
 
 
+def _execute_schema(conn, schema):
+    """Runs `schema`'s own statements one at a time via `execute`, never `executescript`:
+    `executescript` issues an implicit COMMIT the instant the connection is already mid-
+    transaction, regardless of `isolation_level` (verified: a connection opened with
+    `isolation_level=None`, after its own explicit `BEGIN IMMEDIATE`, still has `executescript`
+    commit that transaction before running), which would silently release a caller's own write
+    lock partway through `open_project_db`'s rebuild branch below. Comment lines (`-- ...`) are
+    stripped first; every remaining statement is its own `;`-terminated line and none of
+    `PROJECT_SCHEMA`'s statements contain a semicolon of their own."""
+    body = '\n'.join(line for line in schema.splitlines() if not line.strip().startswith('--'))
+    for statement in body.split(';'):
+        statement = statement.strip()
+        if statement:
+            conn.execute(statement)
+
+
 def _migrate_v2_to_v3(conn):
     """In place, before the mismatch check, so opening a v2 store under the new code never
     raises and never needs `--rebuild` (milestone review of M3, finding B2: all four real
@@ -308,23 +324,58 @@ def _session_moved_away(catalog_conn, client, session_id, project_root, since):
     return row is not None
 
 
+# Milestone review 5, finding 1 (review's own `rev/f13.py`): the restore used to apply to EVERY
+# session not excluded by `_session_moved_away`, including one whose file this rebuild's own
+# fresh pass just read -- so a stale row an older reader wrote (a message under a retired id
+# scheme, a record a reader fix now correctly excludes) never went away, surviving every later
+# `--rebuild` forever, short of `recall forget`. These four tables are the ones the importer
+# itself ever writes (`after_compaction_deliveries`/`checkpoint_requests` are not: only a hook or
+# the OpenCode plugin writes either, so nothing fresh ever competes with their own preserved
+# row, read or not -- that pair stays unconditional, exactly as review finding 3 first set it up).
+# When the file WAS read this round, the fresh pass had a full, current opportunity to re-derive
+# every record of this session's own; `--rebuild`'s own contract ("drops and re-derives every
+# record", docs/memory.md) means trusting that pass completely, not patching its gaps from a
+# stale copy. Only when the file is genuinely unreachable this round -- gone, or a linked
+# worktree keeping it from resolving -- is the preserved row still the only copy, and restored.
+_READER_WRITABLE_STORE_ONLY_TABLES = ('turns', 'compactions', 'checkpoints', 'messages')
+
+
+def _session_file_read_this_rebuild(catalog_conn, client, session_id, project_root, since):
+    """Whether THIS rebuild's own fresh pass actually read some catalog-tracked file of this
+    session under this project -- any `files` row from `last_scanned_at>=since`, whatever its
+    own `status`/`own_belongs` came out to (a moved session's file was read too; that case is
+    `_session_moved_away`'s own, checked separately and first). `since` is the same wall-clock
+    cut-off `_session_moved_away` takes, `import_project`'s own start time."""
+    row = catalog_conn.execute(
+        'SELECT 1 FROM files WHERE client=? AND session_id=? AND project_root=? AND last_scanned_at>=?',
+        (client, session_id, str(project_root), since)).fetchone()
+    return row is not None
+
+
 def apply_preserved_store_only_records(conn, catalog_conn, project_root, since):
     """Reinserts, from the side table `_read_store_only_records` populated before the rebuild's
-    own `DROP TABLE`, any row of `turns`/`compactions`/`checkpoints`/`messages` whose own identity
-    (or, for `messages`, its own stable reference) the fresh pass did not reproduce, and every row
-    of `after_compaction_deliveries`/`checkpoint_requests` unconditionally (the importer never
-    writes either, rebuild or not, so nothing fresh to defer to) -- UNLESS `_session_moved_away`
-    says THIS rebuild's own fresh pass actually read this exact session's file and found it
-    belongs to a different, still-existing project now, in which case nothing of its is restored
-    into this one at all. Must run AFTER `apply_preserved_reconciliation` (see
+    own `DROP TABLE`, a row of `turns`/`compactions`/`checkpoints`/`messages` ONLY for a session
+    this rebuild's own fresh pass did not read at all (`_session_file_read_this_rebuild` false --
+    the file is gone, or a linked worktree keeps it from resolving): when it DID read the file,
+    the fresh pass had a full, current chance to re-derive that session's own record of every one
+    of those four kinds, and is trusted completely, never patched from a preserved row a reader
+    fix might have made stale (milestone review 5, finding 1). Every row of
+    `after_compaction_deliveries`/`checkpoint_requests` is still restored unconditionally,
+    whether or not the file was read (the importer never writes either, rebuild or not, so
+    nothing fresh ever competes with the preserved one) -- UNLESS `_session_moved_away` says this
+    rebuild's own fresh pass actually read this exact session's file and found it belongs to a
+    different, still-existing project now, in which case nothing of its is restored into this one
+    at all, for any of the six kinds. Must run AFTER `apply_preserved_reconciliation` (see
     `importer.import_project`), whose own identity/reference lookups this function's own
-    `messages` branch relies on to decide whether a row was already handled. `since` is threaded
-    straight through to `_session_moved_away`. A no-op unless this project's database was just
-    rebuilt. Returns the number of rows actually reinserted."""
+    `messages` branch relies on to decide whether a row was already handled by it. `since` is
+    threaded straight through to `_session_moved_away` and `_session_file_read_this_rebuild`. A
+    no-op unless this project's database was just rebuilt. Returns the number of rows actually
+    reinserted."""
     if not _table_exists(conn, '_layout_migration_preserved_extra'):
         return 0
     restored = 0
     moved_cache = {}
+    read_cache = {}
     rows = conn.execute('SELECT table_name, row_json FROM _layout_migration_preserved_extra').fetchall()
     for table_name, row_json in rows:
         row = json.loads(row_json)
@@ -334,6 +385,12 @@ def apply_preserved_store_only_records(conn, catalog_conn, project_root, since):
                                                             project_root, since)
         if moved_cache[session_key]:
             continue
+        if table_name in _READER_WRITABLE_STORE_ONLY_TABLES:
+            if session_key not in read_cache:
+                read_cache[session_key] = _session_file_read_this_rebuild(
+                    catalog_conn, row['client'], row['session_id'], project_root, since)
+            if read_cache[session_key]:
+                continue
         if table_name == 'turns':
             exists = conn.execute(
                 'SELECT 1 FROM turns WHERE client=? AND session_id=? AND turn_id=?',
@@ -567,32 +624,50 @@ def open_project_db(root, env=None, rebuild=False):
             raise LayoutMismatch(
                 f"store layout at {path} predates this version; run `recall import --rebuild`")
         if rebuild:
-            preserved = _read_reconciliation_states(conn)
-            preserved_extra = _read_store_only_records(conn)
-            for name in _PROJECT_TABLES:
-                conn.execute(f'DROP TABLE IF EXISTS {name}')
-            conn.executescript(PROJECT_SCHEMA)
-            conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')
-            if preserved:
-                conn.execute(
-                    'CREATE TABLE _layout_migration_preserved(client TEXT, session_id TEXT, msg_id TEXT, '
-                    'reference TEXT, state TEXT, reconciled_to TEXT, origin TEXT, origin_rule TEXT, '
-                    'PRIMARY KEY(client, session_id, msg_id))')
-                conn.executemany('INSERT INTO _layout_migration_preserved VALUES(?,?,?,?,?,?,?,?)',
-                                 [(client, session_id, msg_id, reference, state, reconciled_to, origin, origin_rule)
-                                  for (client, session_id, msg_id), (reference, state, reconciled_to, origin, origin_rule)
-                                  in preserved.items()])
-            if preserved_extra:
-                # Review finding 3: `turns`/`compactions`/`checkpoints`/`after_compaction_
-                # deliveries`/`checkpoint_requests` hold data no client file can ever reproduce
-                # once a session's own file is gone; see `_read_store_only_records`'s own
-                # docstring. One flat side table, tagged by its own source table name, rather
-                # than one side table per record shape -- restored and dropped together by
-                # `apply_preserved_store_only_records`.
-                conn.execute('CREATE TABLE _layout_migration_preserved_extra(table_name TEXT, row_json TEXT)')
-                conn.executemany(
-                    'INSERT INTO _layout_migration_preserved_extra VALUES(?,?)',
-                    [(table_name, json.dumps(row)) for table_name, rows in preserved_extra.items() for row in rows])
+            # Milestone review 5, finding 1's own repair exposed a pre-existing race this
+            # project's own non-blocking "two rebuilds at once" case had always had, masked by
+            # the old, broader restore (which silently re-inserted whatever a second rebuild's
+            # own interleaved DROP had wiped mid-scan): a plain, unguarded `DROP`+recreate here
+            # let a SECOND concurrent `--rebuild` of this SAME project drop and recreate the
+            # tables again while the FIRST one's own `import_project` loop was still mid-way
+            # through writing them, discarding whatever it had already written. `BEGIN IMMEDIATE`
+            # takes the write lock up front, the same technique the version-2 migration above
+            # already uses for the identical reason: a second process's own call blocks cleanly
+            # on `_busy_connect`'s existing busy_timeout until the first commits, instead of
+            # racing a second drop into the middle of the first's own fresh import.
+            conn.execute('BEGIN IMMEDIATE')
+            try:
+                preserved = _read_reconciliation_states(conn)
+                preserved_extra = _read_store_only_records(conn)
+                for name in _PROJECT_TABLES:
+                    conn.execute(f'DROP TABLE IF EXISTS {name}')
+                _execute_schema(conn, PROJECT_SCHEMA)
+                conn.execute(f'PRAGMA user_version={LAYOUT_VERSION}')
+                if preserved:
+                    conn.execute(
+                        'CREATE TABLE _layout_migration_preserved(client TEXT, session_id TEXT, msg_id TEXT, '
+                        'reference TEXT, state TEXT, reconciled_to TEXT, origin TEXT, origin_rule TEXT, '
+                        'PRIMARY KEY(client, session_id, msg_id))')
+                    conn.executemany('INSERT INTO _layout_migration_preserved VALUES(?,?,?,?,?,?,?,?)',
+                                     [(client, session_id, msg_id, reference, state, reconciled_to, origin, origin_rule)
+                                      for (client, session_id, msg_id), (reference, state, reconciled_to, origin, origin_rule)
+                                      in preserved.items()])
+                if preserved_extra:
+                    # Review finding 3: `turns`/`compactions`/`checkpoints`/`messages`/
+                    # `after_compaction_deliveries`/`checkpoint_requests` hold data no client
+                    # file can ever reproduce once a session's own file is gone; see
+                    # `_read_store_only_records`'s own docstring. One flat side table, tagged by
+                    # its own source table name, rather than one side table per record shape --
+                    # restored and dropped together by `apply_preserved_store_only_records`.
+                    conn.execute('CREATE TABLE _layout_migration_preserved_extra(table_name TEXT, row_json TEXT)')
+                    conn.executemany(
+                        'INSERT INTO _layout_migration_preserved_extra VALUES(?,?)',
+                        [(table_name, json.dumps(row)) for table_name, rows in preserved_extra.items() for row in rows])
+            except Exception:
+                conn.execute('ROLLBACK')
+                raise
+            else:
+                conn.execute('COMMIT')
             paths.ensure_private_file_mode(path)
             return conn
     conn.executescript(PROJECT_SCHEMA)

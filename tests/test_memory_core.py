@@ -4096,6 +4096,93 @@ class TouchOnlySessionsReconciledMessageSurvivesRebuildAfterItsFileIsGoneTests(u
             conn.close()
 
 
+class RebuildTrustsTheFreshPassForASessionItJustReadTests(unittest.TestCase):
+    """Milestone review 5, finding 1 (review's own `rev/f13.py`): the broad `messages` restore
+    (milestone review 4, finding 1) applied to every session `_session_moved_away` did not
+    exclude, including one whose file THIS rebuild's own fresh pass just read -- so a stale row
+    an older reader wrote under a retired id scheme, or a record a reader fix now correctly
+    excludes, never went away: a `--rebuild` kept restoring both forever, short of `recall
+    forget`, contradicting its own contract ("drops and re-derives every record") and the same
+    rule `turns`/`compactions`/`checkpoints` have honoured since round 2. `_import_entry_body`
+    forces `previous = None` during a rebuild (`rebuild=True` always re-reads the whole file,
+    never the unchanged-inode/size skip), so a session whose file still exists is always "read"
+    by that round's own fresh pass, and the preserved row must never compete with it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxstale').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        self.session_path = self.claude_home / 'projects/-fxstale/s1.jsonl'
+        with open(self.session_path, 'w') as handle:
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'u1', 'sessionId': 's1', 'timestamp': '2026-02-01T00:00:00Z',
+                'cwd': str(self.repo), 'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                'message': {'role': 'user', 'content': 'FXSTALE-TYPED with history'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'a1', 'sessionId': 's1', 'timestamp': '2026-02-01T00:00:05Z',
+                'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn',
+                           'content': [{'type': 'text', 'text': 'ok'}]}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'user', 'uuid': 'u2', 'sessionId': 's1', 'timestamp': '2026-02-01T00:01:00Z',
+                'cwd': str(self.repo), 'entrypoint': 'sdk-cli', 'promptSource': 'sdk',  # real shape: no 'origin' key at all
+                'message': {'role': 'user', 'content': 'FXSTALE-HEADLESS no history'}}) + '\n')
+            handle.write(json.dumps({
+                'type': 'assistant', 'uuid': 'a2', 'sessionId': 's1', 'timestamp': '2026-02-01T00:01:05Z',
+                'message': {'role': 'assistant', 'model': 'm', 'stop_reason': 'end_turn',
+                           'content': [{'type': 'text', 'text': 'ok2'}]}}) + '\n')
+        with open(self.claude_home / 'history.jsonl', 'w') as handle:
+            handle.write(json.dumps(
+                {'display': 'FXSTALE-TYPED with history', 'timestamp': 1769904000000,
+                 'sessionId': 's1', 'project': str(self.repo)}) + '\n')
+
+    def _import(self, rebuild=False):
+        return importer.import_project(self.repo, env=self.env, clients=['claude'], rebuild=rebuild)
+
+    def test_a_rebuild_drops_a_stale_id_duplicate_and_a_wrongly_extracted_row_for_a_session_it_just_read(self):
+        self._import()
+        conn = store.open_project_db(self.repo, self.env)
+        before = {r[0] for r in conn.execute('SELECT msg_id FROM messages')}
+        conn.close()
+        self.assertEqual(before, {'u1', 'u2'})
+
+        # Simulate an older reader's own shape, written before a later fix: (a) a retired
+        # message-id scheme for the SAME two records; (b) a record the current reader correctly
+        # no longer extracts as a message at all. The session file itself is untouched and still
+        # exists throughout.
+        conn = store.open_project_db(self.repo, self.env)
+        conn.execute("UPDATE messages SET msg_id='old-'||msg_id")
+        conn.execute("UPDATE search SET locator=replace(locator, ':msg:', ':msg:old-') WHERE locator LIKE '%:msg:%'")
+        conn.execute(
+            "INSERT INTO messages(client, session_id, msg_id, turn_id, at, text, origin, origin_rule, "
+            "reference, state, reconciled_to, incomplete) VALUES('claude','s1','bogus-1',NULL,"
+            "1769904030,'NOT-A-MESSAGE','unknown','x',NULL,NULL,NULL,0)")
+        conn.execute(
+            "INSERT INTO search(text, locator, client, session_id, at, origin, is_operator, reference) "
+            "VALUES('NOT-A-MESSAGE','claude:s1:msg:bogus-1','claude','s1',1769904030,'unknown',0,NULL)")
+        conn.commit()
+        conn.close()
+
+        for attempt in range(3):
+            self._import(rebuild=True)
+            conn = store.open_project_db(self.repo, self.env)
+            ids = {r[0] for r in conn.execute('SELECT msg_id FROM messages')}
+            search_count = conn.execute("SELECT count(*) FROM search WHERE locator LIKE '%:msg:%'").fetchone()[0]
+            conn.close()
+            self.assertEqual(ids, {'u1', 'u2'},
+                             f"rebuild {attempt + 1}: a session the fresh pass just read must be trusted "
+                             "completely, dropping a stale id-scheme duplicate and a wrongly-extracted row, "
+                             "not keep restoring them forever")
+            self.assertEqual(search_count, 2, f"rebuild {attempt + 1}: the search table must match")
+
+
 class StableReferenceAcrossRebuildTests(unittest.TestCase):
     """Task A3 (review e8, e9): the stable-reference promise ("docs/memory.md": an operator
     message's reference "survives ... a `--rebuild` of the store") must hold even when the
