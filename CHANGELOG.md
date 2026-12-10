@@ -51,7 +51,10 @@ Release, after an optional first line naming the commit.
   gone or its matched prompt-history entry has since rotated out, and keeps a turn's own final
   answer, files and commands, every compaction, checkpoint, after-compaction delivery and
   checkpoint request — answered or not — for a session the fresh pass could not read at all,
-  never for one it read and found has genuinely moved to a different, still-existing project. A
+  including a session run from a parent or meta-repository that only ever belongs by touching a
+  project's own files, whose working directory permanently resolves elsewhere; never for one this
+  SAME rebuild's own fresh pass read and found has genuinely moved to a different, still-existing
+  project AND does not touch this one at all. A
   session started in a parent repository whose first read is cut by the time budget is now marked
   resumable rather than permanently unrelated to a child project it later touches.
 
