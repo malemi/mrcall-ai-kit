@@ -23,6 +23,14 @@ for mode in copy symlink; do
   test -f "$test_home/.claude/skills/recall/SKILL.md"
   test -f "$test_home/.agents/skills/recall/SKILL.md"
   test -f "$test_home/.config/opencode/commands/recall.md"
+  # M4 ("First deliverable"): ai-new/ai-resume install alongside recall, in each client's own
+  # command/skill location.
+  test -f "$test_home/.claude/commands/ai-new.md"
+  test -f "$test_home/.claude/commands/ai-resume.md"
+  test -f "$test_home/.agents/skills/ai-new/SKILL.md"
+  test -f "$test_home/.agents/skills/ai-resume/SKILL.md"
+  test -f "$test_home/.config/opencode/commands/ai-new.md"
+  test -f "$test_home/.config/opencode/commands/ai-resume.md"
   if [[ "$mode" == symlink ]]; then
     test -L "$test_home/.config/mrcall-ai-kit/recall"
   else
@@ -43,6 +51,8 @@ HOME="$test_home" "$KIT_DIR/install.sh" --environment claude --features doc-harn
 test ! -e "$test_home/.config/mrcall-ai-kit/recall"
 test ! -e "$test_home/.config/mrcall-ai-kit/memory"
 test ! -e "$test_home/.claude/skills/recall"
+test ! -e "$test_home/.claude/commands/ai-new.md"
+test ! -e "$test_home/.claude/commands/ai-resume.md"
 echo "doc-harness without memory installs nothing memory-related: PASS"
 
 # recall on / recall off round-trips a client's configuration to byte-identical,
@@ -114,6 +124,12 @@ test ! -e "$test_home/.config/opencode/plugins/mrcall-memory.ts"
 test ! -e "$test_home/.config/mrcall-ai-kit/memory"
 test ! -e "$test_home/.config/mrcall-ai-kit/recall"
 test -f "$fake_store"
+test ! -e "$test_home/.claude/commands/ai-new.md"
+test ! -e "$test_home/.claude/commands/ai-resume.md"
+test ! -e "$test_home/.agents/skills/ai-new"
+test ! -e "$test_home/.agents/skills/ai-resume"
+test ! -e "$test_home/.config/opencode/commands/ai-new.md"
+test ! -e "$test_home/.config/opencode/commands/ai-resume.md"
 echo "uninstall removes what the kit installed, unregisters first, and leaves the store: PASS"
 
 # Review A1a: a copy-mode install whose `memory` package has actually been run (any `recall`

@@ -12,6 +12,7 @@ means nothing has been imported yet, not that nothing was said.
 |---|---|
 | `recall [--operator] [--session ID] [--context N] TERM...` | Full-text search, newest first. `--operator` keeps operator messages only. `--context N` adds N surrounding turns with their final answers, files and commands. |
 | `recall session [ID]` | One session's operator messages in order, with no query; the most recent session when ID is omitted. |
+| `recall resume [NAME]` | The project's most recent other session with a valid checkpoint, or the one named — its hand-off, the operator messages after it, and its closing exchange. No session id needed; `/ai-new` writes a checkpoint on request, and `/ai-resume` runs this and continues. |
 | `recall show REF` | One operator message with its turn, by its `op-` reference. For a hit that is not an operator message, use `--context N` on the search. |
 | `recall open` | This project's open operator messages — not yet reflected in a document. |
 | `recall status` | Store size, counts by client/origin/state, last import time, and findings. |

@@ -174,11 +174,14 @@ EOF
   echo
   echo "  memory         [cross-tool -> every selected runtime; dormant until \`recall on\`]"
   echo "     installs:   the recall entry point, the memory store/readers, a recall skill for"
-  echo "                 Claude Code and Codex, and the OpenCode plugin and command."
+  echo "                 Claude Code and Codex, the OpenCode plugin and command, and ai-new/"
+  echo "                 ai-resume (a command, a Codex skill, and an OpenCode command each) to"
+  echo "                 checkpoint a session now and resume another one with no session id."
   echo "     activation: \`recall on [CLIENT...]\` registers each client's turn-end/compaction"
   echo "                 hooks (Claude Code, Codex) or plugin (OpenCode) and writes the kit's own"
   echo "                 activation flag. Installing the feature alone creates no flag, no hook,"
-  echo "                 no store. Codex still requires the operator to trust the hooks once."
+  echo "                 no store. Codex still requires the operator to trust the hooks once;"
+  echo "                 \`recall status\` now reads that trust from Codex's own config.toml."
   echo "Destinations: Claude Code -> ~/.claude/{commands,skills,agents}/ ; Codex -> ~/.agents/skills/ + ~/.codex/{agents,AGENTS.md} ; OpenCode -> ~/.config/opencode/{commands,skills,agents}/"
   echo "Agents: every kit agent is rendered once per budget (low, medium, high), each with the"
   echo "        models the kit resolved for it. All three renderings go to ~/.config/mrcall-ai-kit/agents/;"
@@ -554,12 +557,22 @@ if $DO_MEMORY; then
   add_one "$SCRIPT_DIR/shared/memory" "$KIT_GLOBAL/memory"
   if $WANT_CC; then
     add_one "$SCRIPT_DIR/claude/skills/recall" "$CC_DIR/skills/recall"
+    # M4 ("First deliverable: continuity into a new session"), shipped ahead of the automatic
+    # continuity text: `/ai-new` writes the running session's own checkpoint on request;
+    # `/ai-resume` runs `recall resume` and continues from its hand-off. Neither needs a
+    # session id typed by hand.
+    add_one "$SCRIPT_DIR/claude/commands/ai-new.md" "$CC_DIR/commands/ai-new.md"
+    add_one "$SCRIPT_DIR/claude/commands/ai-resume.md" "$CC_DIR/commands/ai-resume.md"
   fi
   if $WANT_CODEX; then
     add_one "$SCRIPT_DIR/codex/skills/recall" "$CODEX_SKILLS_DIR/recall"
+    add_one "$SCRIPT_DIR/codex/skills/ai-new" "$CODEX_SKILLS_DIR/ai-new"
+    add_one "$SCRIPT_DIR/codex/skills/ai-resume" "$CODEX_SKILLS_DIR/ai-resume"
   fi
   if $WANT_OC; then
     add_one "$SCRIPT_DIR/opencode/commands/recall.md" "$OC_DIR/commands/recall.md"
+    add_one "$SCRIPT_DIR/opencode/commands/ai-new.md" "$OC_DIR/commands/ai-new.md"
+    add_one "$SCRIPT_DIR/opencode/commands/ai-resume.md" "$OC_DIR/commands/ai-resume.md"
     # Dormant location, outside $KIT_GLOBAL/memory (the whole-directory
     # install above) so this entry never nests inside that symlinked tree.
     # `recall on opencode` (shared/memory/register.py) symlinks it into the
