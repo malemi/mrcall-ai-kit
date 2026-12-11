@@ -10,9 +10,12 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" resume $ARGUMEN
 ```
 
 With no argument this finds the project's most recent OTHER session (preferring one it can tell
-has stopped over one still running); given a name, it finds the session the operator gave that
-name to with his own rename command — a name can be more than one word. It excludes the session
-you are running in automatically — you never need to name or look up any session id.
+has stopped over one still running); given a session id, the whole of it or an unambiguous start
+of at least 8 characters, it resumes that session directly; otherwise it treats the argument as a
+name and finds the session the operator gave that name to with his own rename command — a name
+can be more than one word. It excludes the session you are running in automatically — you never
+need to name or look up any session id yourself, though `/ai-new` prints one for you to pass
+back. An id matching more than one session is refused with the matches listed; say so and wait.
 
 If it reports no other session, say so in one line and wait for the operator's next request;
 invent nothing.

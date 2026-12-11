@@ -38,5 +38,7 @@ text injected into this conversation (a startup record, an environment dump, a s
 tool-use instruction). Those are the record's own bookkeeping, not the operator's words.
 
 Print the block, then stop and tell the operator, in exactly one line, to start a new session
-and resume from the hand-off: start a new session, then run `/ai-resume` there. Do not act on
-the hand-off yourself — this command only records it.
+and resume from the hand-off: start a new session, then run `/ai-resume` there (OpenCode gives a
+command no way to learn this session's own id, so none is named here — the new session still
+finds this one by recency with no argument at all). Do not act on the hand-off yourself — this
+command only records it.

@@ -439,6 +439,55 @@ class CmdResumeCLITests(unittest.TestCase):
         self.assertIn('fxr-named3', out.stdout)
         self.assertIn('FXRESUME-MULTI-NEXT', out.stdout)
 
+    def test_resume_by_exact_session_id(self):
+        # Task item 10: `recall resume ID` works with no operator-given name at all.
+        self._session_with_checkpoint('fxr-id-exact-0001', '2026-01-01', _block(next_='FXRESUME-EXACTID-NEXT'))
+        out = self.run_cli('resume', 'fxr-id-exact-0001', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-id-exact-0001', out.stdout)
+        self.assertIn('FXRESUME-EXACTID-NEXT', out.stdout)
+
+    def test_resume_by_an_unambiguous_prefix_of_at_least_8_characters(self):
+        self._session_with_checkpoint('fxr-prefix-unique-0001', '2026-01-01',
+                                      _block(next_='FXRESUME-PREFIX-NEXT'))
+        out = self.run_cli('resume', 'fxr-pref', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-prefix-unique-0001', out.stdout)
+        self.assertIn('FXRESUME-PREFIX-NEXT', out.stdout)
+
+    def test_a_prefix_shorter_than_8_characters_is_never_matched_as_an_id(self):
+        # A short token is tried as a name instead -- never a prefix match, which would be far
+        # too likely to collide by accident.
+        self._session_with_checkpoint('fxr-shortid-0001', '2026-01-01', _block())
+        out = self.run_cli('resume', 'fxr-sho', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('No other session', out.stdout)
+
+    def test_an_ambiguous_prefix_lists_the_candidates_and_exits_nonzero(self):
+        self._session_with_checkpoint('fxr-ambig-aaaa0001', '2026-01-01', _block())
+        self._session_with_checkpoint('fxr-ambig-bbbb0002', '2026-01-02', _block())
+        out = self.run_cli('resume', 'fxr-ambig', env=self.env)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('fxr-ambig-aaaa0001', out.stderr)
+        self.assertIn('fxr-ambig-bbbb0002', out.stderr)
+
+    def test_a_name_longer_than_8_characters_that_matches_no_id_still_works_as_a_name(self):
+        self._session_with_checkpoint('fxr-named-fallback', '2026-01-01', _block(next_='FXRESUME-FALLBACK-NEXT'))
+        with open(self.session_path('fxr-named-fallback'), 'a') as handle:
+            handle.write(json.dumps({'type': 'custom-title', 'customTitle': 'FIXTURE-LONG-NAME-NOT-AN-ID',
+                                     'sessionId': 'fxr-named-fallback'}) + '\n')
+        out = self.run_cli('resume', 'FIXTURE-LONG-NAME-NOT-AN-ID', env=self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('fxr-named-fallback', out.stdout)
+        self.assertIn('FXRESUME-FALLBACK-NEXT', out.stdout)
+
+    def test_resume_by_id_excludes_the_asking_session(self):
+        self._session_with_checkpoint('fxr-id-self-00001', '2026-01-01', _block())
+        asking_env = dict(self.env, CLAUDE_CODE_SESSION_ID='fxr-id-self-00001')
+        out = self.run_cli('resume', 'fxr-id-self-00001', env=asking_env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('No other session', out.stdout)
+
     def test_bare_resume_shows_the_sessions_own_name_with_no_name_argument(self):
         # Milestone review (closure, 2026-12-10): the label and the JSON `name` field used to
         # carry the NAME ARGUMENT only, so a bare `recall resume` with no argument never showed

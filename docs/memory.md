@@ -217,7 +217,7 @@ python3 "${MRCALL_KIT_HOME:-$HOME/.config/mrcall-ai-kit}/recall" ...
 |---|---|
 | `recall [--operator] [--session ID] [--context N] TERM...` | Full-text search of the current project, newest first. `--operator` keeps operator messages only. `--context N` adds N surrounding turns with their final answers, files and commands. |
 | `recall session [ID]` | One session's operator messages in order, with no query; the most recent session when ID is omitted. |
-| `recall resume [NAME]` | The project's most recent OTHER session — on Claude Code, preferring one it can tell has stopped over one still running; by time alone on Codex and OpenCode — or, given `NAME` (one or more words), the session the operator gave that name with the client's own rename command. Prints its latest valid checkpoint when it has one (otherwise says it has none), then its operator messages (after the checkpoint when it has one, every one of them when it does not) and its closing exchange with its own answer — the checkpoint never replaces these, only adds to them — followed by up to four further recent sessions (client, name, last activity, `Next`). Needs no session identifier: the asking session is excluded through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the running client sets in the command's own environment (not established on OpenCode either way). With no other session at all, or no session by that name, says so in one line. |
+| `recall resume [ID-OR-NAME]` | The project's most recent OTHER session — on Claude Code, preferring one it can tell has stopped over one still running; by time alone on Codex and OpenCode — or, given an exact session id or an unambiguous prefix of it (at least 8 characters), that session directly, or, given a name (one or more words), the session the operator gave that name with the client's own rename command. Prints its latest valid checkpoint when it has one (otherwise says it has none), then its operator messages (after the checkpoint when it has one, every one of them when it does not) and its closing exchange with its own answer — the checkpoint never replaces these, only adds to them — followed by up to four further recent sessions (client, name, last activity, `Next`). Needs no session identifier: the asking session is excluded through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the running client sets in the command's own environment (not established on OpenCode either way). With no other session at all, no session by that id or name, or an ambiguous prefix (which lists the matches instead), says so and exits nonzero for the ambiguous case. |
 | `recall show REF` | One operator message with its turn, by its `op-` reference. A hit that is not an operator message has no reference; `--context N` on the search shows its turn. |
 | `recall open` | This project's open operator messages. |
 | `recall reconcile REF... --to PATH` / `--nothing` | Records where a message went, or that it carried nothing durable; needs exactly one of `--to`/`--nothing`. Refuses a reference that is not an operator message of this project, and changes nothing at all when it does. |
@@ -675,17 +675,26 @@ operator's own goal, every constraint, what is decided/rejected/done, the immedi
 and what needs the operator — explicitly never text a hook injected into the conversation (a
 startup or after-compaction record, an environment dump, a skill body). It then tells the
 operator, in one line, to start a new session (`/clear` on Claude Code, `/new` on Codex) and run
-`/ai-resume`/`$ai-resume` there. The command only asks for the hand-off; the normal import at the
-next turn end or read still has to record it as a checkpoint — `recall resume`'s own `_refresh`
-call (the same bounded top-up import every reading command already runs) is what makes that
-happen before the new session asks for it, so a hand-off recorded only after the writing session
-has actually ended is still found.
+`/ai-resume <ID>`/`$ai-resume <ID>` there, with this session's own id filled in — read from
+`CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` by running a command, the same variable `recall
+resume` itself reads to exclude the asking session (below). OpenCode exposes neither to a
+command a session runs, so there the line names no id and says to run `/ai-resume` bare; the new
+session still finds this one by recency alone. The command only asks for the hand-off; the
+normal import at the next turn end or read still has to record it as a checkpoint — `recall
+resume`'s own `_refresh` call (the same bounded top-up import every reading command already
+runs) is what makes that happen before the new session asks for it, so a hand-off recorded only
+after the writing session has actually ended is still found.
 
-`recall resume [NAME]` (and the matching `/ai-resume` command on Claude Code and OpenCode,
-`$ai-resume` skill on Codex) is the other half: with no name, it takes the project's most recent
-OTHER session, full stop — "the most recent other session of the project" (plan), never only one
-that happens to hold a checkpoint, so a session that never ran `/ai-new` is still the one resumed
-rather than skipped in favour of an older, stale hand-off. On Claude Code, a session a
+`recall resume [ID-OR-NAME]` (and the matching `/ai-resume` command on Claude Code and OpenCode,
+`$ai-resume` skill on Codex) is the other half: with no argument, it takes the project's most
+recent OTHER session, full stop — "the most recent other session of the project" (plan), never
+only one that happens to hold a checkpoint, so a session that never ran `/ai-new` is still the
+one resumed rather than skipped in favour of an older, stale hand-off. A single-token argument is
+tried first as a session id (`store.find_session_by_id`) — an exact match at any length, or an
+unambiguous prefix of at least 8 characters, matched within the project across every client —
+before falling back to a name match, since a real session id never contains a space; a prefix
+matching more than one session raises a refusal naming every match, the same single path every
+other CLI error already uses, rather than guessing. On Claude Code, a session a
 per-process `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` file still names a pid for is preferred
 LAST among the candidates — "prefer a session known to have stopped over one still running" —
 falling back to the newest running one only when every candidate is confirmed running; on Codex

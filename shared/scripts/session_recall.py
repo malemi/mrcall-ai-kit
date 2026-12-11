@@ -406,12 +406,20 @@ def cmd_resume(args, importer, mpaths, mstore):
         target = None
         target_name = None
         others = []
-        if name:
+        # Task item 10: a single token is tried as a session id (exact, or an unambiguous
+        # prefix of at least 8 characters) before falling back to a name match -- a real
+        # session id never contains a space, so a multi-word argument is a name outright.
+        if len(name_tokens) == 1:
+            row = mstore.find_session_by_id(conn, name_tokens[0], exclude=exclude)
+            if row is not None:
+                target = (row["client"], row["session_id"])
+                target_name = row["name"]
+        if target is None and name:
             row = mstore.find_session_by_name(conn, name, exclude=exclude)
             if row is not None:
                 target = (row["client"], row["session_id"])
                 target_name = row["name"]
-        else:
+        if target is None and not name:
             candidates = mstore.recent_other_sessions(conn, exclude)
             if candidates:
                 import memory.claude_reader as claude_reader

@@ -12,6 +12,16 @@ Release, after an optional first line naming the commit.
   "refreshed this run" only after a refresh genuinely ran and succeeded, says the refresh would
   happen on `--dry-run`, and says it did NOT happen when the refresh itself failed, instead of
   claiming success unconditionally in all three cases.
+- `recall resume` accepts a session id — exact, or an unambiguous prefix of at least 8
+  characters, matched across every client of the project — as well as a name; an ambiguous
+  prefix lists the matches and exits nonzero. `/ai-new`/`$ai-new` now tells the operator to run
+  `/ai-resume <ID>`/`$ai-resume <ID>` with the session's own id filled in (Claude Code, Codex);
+  OpenCode, which cannot learn its own id, still says to run it bare.
+- `--project PATH` resolves to its repository's own root (a linked worktree's main worktree, a
+  subdirectory's own repository), the same way running with no `--project` already does, instead
+  of taking `PATH` literally and creating a separate, empty store for it. Hit by `doc-check.py
+  --startup` inside a linked worktree and by the OpenCode plugin, which always passes
+  `--project`.
 
 ## v9.12.0 — 2026-12-10
 

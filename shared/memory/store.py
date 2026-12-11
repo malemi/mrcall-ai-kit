@@ -861,6 +861,37 @@ def find_session_by_name(conn, name, exclude=()):
     return dict(row) if row else None
 
 
+def find_session_by_id(conn, token, exclude=()):
+    """Task item 10: `recall resume ID` resolves `ID` as an exact session id, or an unambiguous
+    prefix of at least 8 characters, matched within this project across every client -- a name
+    (`find_session_by_name`) still works, tried by the caller only when this returns no match.
+    An exact match wins outright even shorter than 8 characters, since it can never be
+    ambiguous; a real session id is a client-generated identifier (a UUID or similar), never an
+    operator-chosen name, so an accidental exact collision with one is not a real risk. A prefix
+    match naming more than one live candidate raises `ValueError` listing every one, so the
+    ambiguous-prefix contract (list the candidates, exit nonzero) reaches the operator through
+    the same single path every other CLI refusal already uses."""
+    exact = [dict(row) for row in conn.execute(
+        'SELECT client, session_id, name, last_at FROM sessions WHERE session_id=?', (token,)).fetchall()
+        if (row['client'], row['session_id']) not in exclude]
+    if exact:
+        exact.sort(key=lambda row: row['last_at'] or 0, reverse=True)
+        return exact[0]
+    if len(token) < 8:
+        return None
+    escaped = token.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    rows = conn.execute(
+        "SELECT client, session_id, name, last_at FROM sessions WHERE session_id LIKE ? ESCAPE '\\'",
+        (escaped + '%',)).fetchall()
+    candidates = [dict(row) for row in rows if (row['client'], row['session_id']) not in exclude]
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        labels = ', '.join(f"{row['client']}/{row['session_id']}" for row in candidates)
+        raise ValueError(f"ambiguous session id prefix {token!r} matches {len(candidates)} sessions: {labels}")
+    return candidates[0]
+
+
 def recent_other_sessions(conn, exclude):
     """M4 (`recall resume` with no NAME): every session this project's store knows, newest
     `last_at` first, excluding `exclude` (`{(client, session_id), ...}`, the asking session) --

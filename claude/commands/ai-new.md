@@ -38,6 +38,7 @@ text a hook injected into this conversation (a startup or after-compaction recor
 environment dump, a skill body, a tool-use instruction). Those are the record's own bookkeeping,
 not the operator's words.
 
-Print the block, then stop and tell the operator, in exactly one line, to clear this session and
-resume from the hand-off: run `/clear`, then `/ai-resume` in the new session. Do not act on the
-hand-off yourself — this command only records it.
+Print the block, then learn this session's own id — run `echo "$CLAUDE_CODE_SESSION_ID"` — and
+stop with exactly one line, the real id filled in, telling the operator to clear this session and
+resume from the hand-off: run `/clear`, then `/ai-resume <ID>` in the new session. Do not act on
+the hand-off yourself — this command only records it.

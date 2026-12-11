@@ -43,6 +43,7 @@ Base every field on what the operator actually said and on what you actually did
 text a hook injected into this conversation (a startup record, an environment dump, a skill
 body, a tool-use instruction). Those are the record's own bookkeeping, not the operator's words.
 
-Print the block, then stop and tell the operator, in exactly one line, to start a new session
-and resume from the hand-off: run `/new`, then `$ai-resume` in the new session. Do not act on
+Print the block, then learn this session's own id — run `echo "$CODEX_THREAD_ID"` — and stop
+with exactly one line, the real id filled in, telling the operator to start a new session and
+resume from the hand-off: run `/new`, then `$ai-resume <ID>` in the new session. Do not act on
 the hand-off yourself — this skill only records it.

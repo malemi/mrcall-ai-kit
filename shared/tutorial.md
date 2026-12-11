@@ -235,13 +235,18 @@ Reach for `/ai-new` (Claude Code), `$ai-new` (Codex), confirmed with a real
 model on both, when a session's context is getting long and there is no time
 to wait for an automatic checkpoint: it writes the session's own hand-off
 now, in the same delimited format a threshold crossing would ask for, then
-tells you in one line to clear or start a new session and resume there.
-`recall resume [NAME]` — and the matching `/ai-resume` (Claude Code),
+tells you in one line to clear or start a new session and resume there, with
+its own id filled in on Claude Code and Codex (`/ai-resume <ID>`,
+`$ai-resume <ID>`) — OpenCode cannot learn its own id, so there it just says
+to run `/ai-resume` bare.
+`recall resume [ID-OR-NAME]` — and the matching `/ai-resume` (Claude Code),
 `$ai-resume` (Codex) — then prints the project's most recent other session
 (preferring, on Claude Code, one it can tell has stopped over one still
-running), its own hand-off when it has one, the operator messages after it,
-and its closing exchange, and continues from its `Next` field. Neither
-command needs a session id typed by hand. `/ai-new` and `/ai-resume` also
+running), or the session named by that id (exact, or an unambiguous
+8-character-or-longer prefix) or operator-given name, its own hand-off when
+it has one, the operator messages after it, and its closing exchange, and
+continues from its `Next` field. Neither command needs a session id typed by
+hand, though `/ai-new`'s own id can be pasted back. `/ai-new` and `/ai-resume` also
 install as OpenCode commands with the same feature, but these two commands
 are UNVERIFIED with a real model there — only ever proven against a
 fixture provider (the OpenCode memory plugin's own import is separately
