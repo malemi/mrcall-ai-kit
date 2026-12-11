@@ -10,7 +10,7 @@ agents to decide and finish the work, and to ask you only for a credential, a
 payment or a choice you reserved. An experimental supervisor can follow other
 sessions; in its native trial it did not move the supervised work forward.
 
-[Get started](#get-started) · [Commands](#commands-and-skills) ·
+[Get started](#get-started) · [Session memory](#remember-across-sessions) · [Commands](#commands-and-skills) ·
 [Supervise sessions](#supervise-sessions) · [Documentation](docs/README.md) ·
 [Release notes](CHANGELOG.md)
 
@@ -25,13 +25,16 @@ sessions; in its native trial it did not move the supervised work forward.
 | **Model budgets** | Select a budget for the kit's Claude/OpenCode roles and inspect their configured models. | Claude Code, OpenCode |
 | **Orchestration** | Run OpenCode's engineering-lead workflow for substantial implementation. | OpenCode |
 | **Session router** | Opt into model routing and a shared session-memory file. | Claude Code |
-| **Project recall** (`recall`) | Search a private, per-machine record of what the operator said, decided and corrected across every session and client, including sessions the current client never ran. | Claude Code, Codex, OpenCode |
+| **Session memory** (`recall`, `ai-new`, `ai-resume`) | Keep a private, per-machine record of every session in every client; search what the operator said, decided and corrected; hand a full session over to a fresh one without a session id. | Claude Code, Codex, OpenCode² |
 | **Persistent supervision** (experimental) | Observe connected sessions on a real clock, record decisions and spend, and send next actions to their leads. | Codex, Claude Code¹ |
 
 ¹ The Claude supervisor adapter runs on **Linux** with the client's peer
 protocol 1; it is measured on Claude Code 2.1.296 for sends and 2.1.323 for the
 rest. Codex evidence covers CLI and app-server 0.169.0 on Linux.
 See [supervision setup and measured support](docs/supervision.md).
+
+² `ai-new` and `ai-resume` are verified with a real model on Claude Code and
+Codex; on OpenCode they are installed and not yet verified with a real model.
 
 ## Get started
 
@@ -89,6 +92,42 @@ They can reject missing or stale evidence when invoked; instructions cannot
 force a client to run a workflow it skips. See the
 [harness contract](docs/documentation-harness.md) and
 [measured client behavior](docs/harness-runtime-support.md).
+
+## Remember across sessions
+
+The `memory` feature keeps a private record of every session the three clients
+run, per project and outside the repository: the operator's messages word for
+word, the final answers, the files changed and the commands run. Hooks update
+it at every turn end, so it does not depend on anyone running `doc-end`.
+
+```bash
+./install.sh --environment all --features memory --mode copy --on-exist backup --yes
+python3 ~/.config/mrcall-ai-kit/recall on claude codex opencode
+```
+
+Codex runs the kit's hooks only after you trust them once in its `/hooks` view.
+
+- **Hand over a full session.** Run `ai-new` (`/ai-new` in Claude Code,
+  `$ai-new` in Codex): the session writes its hand-off now and tells you what
+  to type next. Start a new session (`/clear` or `/new`) and run `ai-resume`
+  with the id it gave you, a session name, or nothing for the project's most
+  recent other session. The new session continues from the hand-off's next
+  step.
+- **Search the past.** Ask the session what you decided about something, or run
+  `python3 ~/.config/mrcall-ai-kit/recall TERMS` yourself; `--operator` keeps
+  your own messages only, `--all-projects` widens the search.
+- **After a compaction.** The session is given its own operator messages back,
+  verbatim, with its latest hand-off.
+- **Checkpoint.** On Claude Code, at each threshold of context growth (100,000
+  tokens by default, `MRCALL_KIT_SESSION_MEMORY_THRESHOLD_TOKENS` to change it,
+  `MRCALL_KIT_SESSION_MEMORY_CHECKPOINT=off` to stop it), the session writes a
+  hand-off at the end of a turn.
+- **Health.** `doc-start` reports a memory advisory when a hook failed in the
+  last day, a client's registration is gone, or a session file can no longer
+  be read; `recall status` shows the details.
+
+The [memory contract](docs/memory.md) states what is stored, every command,
+the limits and the measured support per client.
 
 ## Supervise sessions
 
@@ -186,6 +225,8 @@ Claude Code and OpenCode.
 | `verification-warnings` | Inspect missing or stale check receipts; optionally enable runtime notifications. |
 | `scope-guard` | Manage optional protection for marked Markdown documents. |
 | `recall` | Search this project's record of earlier sessions, across every client, for what the operator said, decided or corrected. The command works once installed; the hooks and the plugin that keep the record current are dormant until `recall on`. |
+| `ai-new` | Make the running session write its hand-off now, then tell you how to resume it in a new session. |
+| `ai-resume` | Continue in a new session from an earlier one's hand-off: by id, id prefix, name, or the most recent other session. |
 | `supervisor` | Supervise connected Codex or Claude sessions (experimental); manage tasks, memory and detachment. |
 | `/ai-budget` | Inspect or change Claude/OpenCode role budgets: `low`, `medium`, `high`. |
 | `/router` | Manage Claude's opt-in model router and session memory. |
