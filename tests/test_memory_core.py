@@ -577,6 +577,65 @@ class ScopeTests(unittest.TestCase):
         self.assertIn(touched_file, turn['files_json'])
 
 
+class ResolveProjectTakesPathToItsRepositoryRootTests(unittest.TestCase):
+    """Task item 3 (review A5): `recall --project PATH ...` must resolve PATH the same way the
+    no-argument path already does -- to the repository's own root -- never PATH taken literally,
+    which gave a linked worktree or a subdirectory its own, separate, empty store. The OpenCode
+    plugin and `doc-check.py --startup` both always pass `--project`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.env = dict(os.environ, HOME=str(self.base / 'home'),
+                        CLAUDE_CONFIG_DIR=str(self.base / 'home/.claude'),
+                        CODEX_HOME=str(self.base / 'codex-home-unused'),
+                        MRCALL_KIT_MEMORY_HOME=str(self.base / 'store'))
+        (self.base / 'home/.claude/projects').mkdir(parents=True)
+        self.main = self.base / 'main-repo'
+        self.main.mkdir()
+        subprocess.run(['git', '-C', str(self.main), 'init', '-q'], check=True)
+        subprocess.run(['git', '-C', str(self.main), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, str(CLI), *args], capture_output=True, text=True, env=self.env)
+
+    def test_project_naming_a_linked_worktree_resolves_to_the_main_project(self):
+        worktree = self.base / 'main-repo-wt'
+        subprocess.run(['git', '-C', str(self.main), 'worktree', 'add', '-q', '-b', 'wt-branch', str(worktree)],
+                        check=True)
+        result = self.run_cli('--project', str(worktree), 'status')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        store_dir = self.base / 'store' / 'projects'
+        slugs = [p.name for p in store_dir.glob('*.sqlite')]
+        self.assertEqual(len(slugs), 1, f'expected exactly one store, got {slugs}')
+        self.assertTrue(slugs[0].startswith('main-repo-') and not slugs[0].startswith('main-repo-wt-'),
+                         f'store must be keyed to the main repository, not the worktree: {slugs}')
+
+    def test_project_naming_a_subdirectory_resolves_to_the_repository_root(self):
+        subdir = self.main / 'nested' / 'deeper'
+        subdir.mkdir(parents=True)
+        result = self.run_cli('--project', str(subdir), 'status')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        store_dir = self.base / 'store' / 'projects'
+        slugs = [p.name for p in store_dir.glob('*.sqlite')]
+        self.assertEqual(len(slugs), 1, f'expected exactly one store, got {slugs}')
+        self.assertTrue(slugs[0].startswith('main-repo-'), f'store must be keyed to the repository root: {slugs}')
+
+    def test_project_naming_a_non_project_path_is_refused_not_given_its_own_empty_store(self):
+        outside = self.base / 'not-a-repo'
+        outside.mkdir()
+        result = self.run_cli('--project', str(outside), 'status')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not inside a Git repository', result.stderr)
+
+        store_dir = self.base / 'store' / 'projects'
+        self.assertFalse(store_dir.exists() and any(store_dir.glob('*.sqlite')),
+                          'a non-project path must never get its own store')
+
+
 class LedgerConsultationTests(unittest.TestCase):
     """Gap E: a message that looks like a peer/inter-agent one by the client's own mark, but
     carries a `client_id` the supervision ledger already knows, is `kit`, not `inter-agent`

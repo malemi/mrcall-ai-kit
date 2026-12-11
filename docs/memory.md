@@ -879,13 +879,6 @@ installed binary is.
   repository's tracked files cite a reference and a generic paraphrase, never record text.
 - A search covers only sessions the importer has already read; a slow or partial import, or a
   disabled feature, can make an empty result look like silence that was never there.
-- `--project PATH` takes `PATH` literally rather than resolving it to a repository's main
-  worktree the way running without the flag does (`session_recall.py`'s own `_resolve_project`
-  skips `paths.project_root` entirely once `--project` is given): naming a linked worktree or a
-  subdirectory of a project resolves to its own, separate, empty store rather than the main
-  project's. `doc-check.py --startup` passes `--project` at the directory it is run from's own
-  Git toplevel, so inside a linked worktree the startup text reads that worktree's own, empty
-  store rather than the main project's; the OpenCode plugin always passes `--project` too.
 - Codex's prompt history is written by its TUI only; `codex exec` and a raw app-server client
   contribute no typed-prompt evidence beyond the rollout itself, so their user messages are
   `unknown` rather than `operator`.

@@ -208,12 +208,20 @@ def _load_memory():
 
 
 def _resolve_project(args, mpaths):
-    if getattr(args, "project", None):
-        root = str(Path(args.project).resolve())
-    else:
-        root = mpaths.project_root(Path.cwd())
-        if root is None:
-            raise ValueError("not inside a Git repository; pass --project PATH")
+    """Task item 3 (review A5): `--project PATH` must resolve the same way the no-argument path
+    already does -- to the repository's own root (a linked worktree's main worktree, never the
+    linked directory itself), never PATH taken literally. Taking it literally gave a linked
+    worktree or a subdirectory its own, separate, empty store instead of reaching the
+    repository's real one, and the caller passing it (`doc-check.py --startup`, the OpenCode
+    plugin, which always passes `--project`) never asked for that. A PATH that is not inside a
+    Git repository at all is refused outright, the same as the no-argument case, rather than
+    silently creating a store keyed to that non-project path."""
+    start = Path(args.project).resolve() if getattr(args, "project", None) else Path.cwd()
+    root = mpaths.project_root(start)
+    if root is None:
+        if getattr(args, "project", None):
+            raise ValueError(f"not inside a Git repository: {args.project}")
+        raise ValueError("not inside a Git repository; pass --project PATH")
     return root
 
 
