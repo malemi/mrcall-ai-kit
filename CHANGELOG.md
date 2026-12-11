@@ -6,6 +6,13 @@ command are in [`docs/documentation-harness.md`](docs/documentation-harness.md),
 section "Releasing". Each released section below is the body of its GitHub
 Release, after an optional first line naming the commit.
 
+## Unreleased
+
+- `install.sh`'s closing summary now reports the memory hook refresh truthfully: it says
+  "refreshed this run" only after a refresh genuinely ran and succeeded, says the refresh would
+  happen on `--dry-run`, and says it did NOT happen when the refresh itself failed, instead of
+  claiming success unconditionally in all three cases.
+
 ## v9.12.0 — 2026-12-10
 
 - Two commands, shipped ahead of the automatic continuity text: `/ai-new` (a Claude Code and

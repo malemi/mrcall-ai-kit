@@ -974,6 +974,12 @@ fi
 # warning line and never aborts the install: every step after this one, scope-guard and
 # verification-warnings registration and the summary, must still run.
 MEMORY_REGISTER_SOURCE="$SCRIPT_DIR/shared/memory/register.py"
+# Tracks the one true outcome of this run's own refresh attempt -- "refreshed", "dry" or
+# "failed" -- so the closing summary's own "(hook command/timeout refreshed this run)" note can
+# say so only when a refresh genuinely ran and succeeded, never on a --dry-run (which never
+# calls refresh_registered_commands at all, only echoes the plan above) and never when the
+# refresh itself printed the warning just above.
+MEMORY_REFRESH_STATUS=""
 if [[ -f "$MEMORY_REGISTER_SOURCE" ]]; then
   MEMORY_REFRESH_ERR="$(mktemp)"
   if ACTIVE_MEMORY_CLIENTS="$(python3 -c "
@@ -986,9 +992,10 @@ print(' '.join(register.active_clients()))
     if [[ -n "$ACTIVE_MEMORY_CLIENTS" ]]; then
       if $DRY_RUN; then
         echo "  [dry]    refresh the memory hook command/timeout already active for: $ACTIVE_MEMORY_CLIENTS"
+        MEMORY_REFRESH_STATUS="dry"
       else
         echo "Refreshing the memory hook command/timeout already active for: $ACTIVE_MEMORY_CLIENTS"
-        if ! python3 -c "
+        if python3 -c "
 import importlib.util
 spec = importlib.util.spec_from_file_location('register', '$MEMORY_REGISTER_SOURCE')
 register = importlib.util.module_from_spec(spec)
@@ -996,7 +1003,10 @@ spec.loader.exec_module(register)
 for runtime in '$ACTIVE_MEMORY_CLIENTS'.split():
     register.refresh_registered_commands(runtime, False)
 " 2>"$MEMORY_REFRESH_ERR"; then
+          MEMORY_REFRESH_STATUS="refreshed"
+        else
           echo "  warn     could not refresh the memory hook command/timeout; run \`recall on $ACTIVE_MEMORY_CLIENTS\` by hand ($(tail -n1 "$MEMORY_REFRESH_ERR"))" >&2
+          MEMORY_REFRESH_STATUS="failed"
         fi
       fi
     fi
@@ -1079,7 +1089,13 @@ $DO_SUPERVISION && echo "  Protected goals: goal assets and Codex transport use 
 $DO_WARNINGS && echo "  Verification warnings installed: dormant unless explicitly registered; bind a known runtime session/task for advisories."
 if $DO_MEMORY; then
   if [[ -n "${ACTIVE_MEMORY_CLIENTS:-}" ]]; then
-    echo "  Memory active for: $ACTIVE_MEMORY_CLIENTS (hook command/timeout refreshed this run); run \"python3 $KIT_GLOBAL/recall on\" to add any other selected client."
+    case "${MEMORY_REFRESH_STATUS:-}" in
+      refreshed) refresh_note=" (hook command/timeout refreshed this run)" ;;
+      dry) refresh_note=" (dry-run: hook command/timeout would be refreshed, nothing was written)" ;;
+      failed) refresh_note=" (hook command/timeout NOT refreshed this run; see the warning above)" ;;
+      *) refresh_note="" ;;
+    esac
+    echo "  Memory active for: $ACTIVE_MEMORY_CLIENTS${refresh_note}; run \"python3 $KIT_GLOBAL/recall on\" to add any other selected client."
   else
     echo "  Memory installed but dormant: run \"python3 $KIT_GLOBAL/recall on\" to register the hooks/plugin for the clients you selected. Nothing was registered or activated on this machine."
   fi

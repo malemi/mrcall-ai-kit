@@ -343,3 +343,56 @@ grep -q '; exit 0' "$test_home/.claude/settings.json" \
 test -f "$test_home/.config/mrcall-ai-kit/scope-guard/scope_guard_register.py" \
   || { echo "a later feature (scope-guard) must still have run" >&2; exit 1; }
 echo "a skip-mode update with a stale installed register.py still refreshes the hook and finishes the install: PASS"
+
+# Task item 1: the closing summary's "(hook command/timeout refreshed this run)" note must be
+# true in all three cases -- a --dry-run (which never calls refresh_registered_commands, only
+# echoes the plan), a failed refresh (which prints its own warning), and a genuine, successful
+# refresh.
+test_home="$TEST_ROOT/refresh-note-truthful"
+mkdir -p "$test_home/.config/opencode/plugins"
+install_memory "$test_home" claude copy >/dev/null
+HOME="$test_home" python3 "$test_home/.config/mrcall-ai-kit/memory/register.py" on claude >/dev/null
+
+dry_output="$(HOME="$test_home" "$KIT_DIR/install.sh" --environment claude --features memory \
+  --mode copy --on-exist skip --yes --dry-run)"
+echo "$dry_output" | grep -q 'hook command/timeout refreshed this run' \
+  && { echo "a --dry-run summary must not claim the hook was refreshed this run" >&2; exit 1; }
+echo "$dry_output" | grep -q 'would be refreshed' \
+  || { echo "a --dry-run summary must say the refresh would happen, not stay silent" >&2; exit 1; }
+
+# Force the refresh itself to fail (never `active_clients`, which reads the same file and would
+# then report no clients at all, masking this case): downgrade to the stale hook form so a write
+# is actually attempted, then deny write access to the directory `atomic_json` must create its
+# temp file and backup in.
+python3 -c "
+import json
+path = '$test_home/.claude/settings.json'
+value = json.load(open(path))
+entry = '$test_home/.config/mrcall-ai-kit/recall'
+for event, groups in value['hooks'].items():
+    for group in groups:
+        for hook in group.get('hooks', []):
+            if hook.get('command', '').startswith('python3 \"' + entry + '\" hook'):
+                hook['command'] = f'python3 \"{entry}\" hook {event} --client claude'
+                hook.pop('timeout', None)
+json.dump(value, open(path, 'w'), indent=2)
+"
+chmod 555 "$test_home/.claude"
+set +e
+fail_output="$(HOME="$test_home" "$KIT_DIR/install.sh" --environment claude --features memory \
+  --mode copy --on-exist skip --yes 2>&1)"
+set -e
+chmod 755 "$test_home/.claude"
+echo "$fail_output" | grep -q 'hook command/timeout refreshed this run' \
+  && { echo "a summary must not claim the hook was refreshed this run when the refresh itself failed" >&2; exit 1; }
+echo "$fail_output" | grep -q 'NOT refreshed this run' \
+  || { echo "a failed refresh must say so in the summary" >&2; exit 1; }
+
+# Repair the fixture and confirm a genuine, successful refresh still says so.
+printf '%s\n' '{"foreign":"keep","hooks":{"Stop":[{"hooks":[{"type":"command","command":"foreign-stop"}]}]}}' > "$test_home/.claude/settings.json"
+HOME="$test_home" python3 "$test_home/.config/mrcall-ai-kit/memory/register.py" on claude >/dev/null
+ok_output="$(HOME="$test_home" "$KIT_DIR/install.sh" --environment claude --features memory \
+  --mode copy --on-exist skip --yes)"
+echo "$ok_output" | grep -q 'hook command/timeout refreshed this run' \
+  || { echo "a genuine, successful refresh must still say so in the summary" >&2; exit 1; }
+echo "a dry-run, a failed refresh and a successful refresh each describe themselves truthfully: PASS"
