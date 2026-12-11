@@ -22,6 +22,10 @@ Release, after an optional first line naming the commit.
   of taking `PATH` literally and creating a separate, empty store for it. Hit by `doc-check.py
   --startup` inside a linked worktree and by the OpenCode plugin, which always passes
   `--project`.
+- `recall show` prints a readable line and the message text instead of a Python `dict`'s own
+  `repr()`; a bare `recall` with nothing at all now exits 2 (usage error) as documented, instead
+  of 1; `recall session` on an unknown id says so instead of printing nothing; `--context -1` is
+  refused instead of silently accepted.
 
 ## v9.12.0 — 2026-12-10
 

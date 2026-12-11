@@ -262,6 +262,8 @@ def cmd_search(args, importer, mpaths, mstore):
     terms = " ".join(args.query).split()
     if not terms:
         raise ValueError("Enter one or more search terms")
+    if args.context < 0:
+        raise ValueError(f"--context must not be negative, got {args.context}")
     match = " AND ".join('"' + word.replace('"', '""') + '"' for word in terms)
     hits = []
     for root in roots:
@@ -336,6 +338,13 @@ def cmd_session(args, importer, mpaths, mstore):
             params).fetchall()
         if args.json:
             print(json.dumps([dict(row) for row in rows]))
+            return
+        if not rows:
+            # Task item 9 (review B4): an unknown id must say so, not print nothing at all --
+            # the same silence a missing session shares with a real one that simply has no
+            # operator messages yet.
+            print(f"No operator messages for session {args.id!r}." if args.id else
+                 "No operator messages recorded.")
             return
         for row in rows:
             # A readable time, not raw epoch seconds, as `cmd_search` already gives (D6); this
@@ -515,11 +524,23 @@ def cmd_show(args, importer, mpaths, mstore):
             row = conn.execute("SELECT * FROM messages WHERE reference=?", (args.ref,)).fetchone()
             if row:
                 result = dict(row)
+                turn = None
                 if result.get("turn_id"):
                     turn = mstore.get_turn(conn, result["client"], result["session_id"], result["turn_id"])
                     if turn:
                         result["turn"] = turn
-                print(json.dumps(result) if args.json else f"{result}")
+                if args.json:
+                    print(json.dumps(result))
+                else:
+                    # Task item 9 (review B4): a Python `dict`'s own `repr()` is not output
+                    # anyone reads -- the same readable shape `cmd_search`'s own hit line and
+                    # turn-context line already give.
+                    print(f"{result['reference']}  {result['client']}/{result['session_id']}  "
+                         f"{result['origin']}  {_readable_time(result['at'])}")
+                    print(result["text"])
+                    if turn:
+                        print(f"\n  turn {turn['turn_id']} answer={turn['final_answer']!r} "
+                             f"files={turn['files']} commands={turn['commands']}")
                 return
         finally:
             conn.close()
@@ -1242,6 +1263,11 @@ def recall_main(argv):
     # of it: only the three flags advanced over above are ever top-level, so anything else here,
     # dash or not, belongs to a subcommand (D5: this used to stop at any leading "-" and leave
     # `--operator` to the top-level parser, which does not know it, exit 2).
+    # Task item 9 (review B4): a bare `recall`, nothing at all, is a usage error (contract: exit
+    # 2), never the same "a refusal or failure" exit 1 as an explicit, empty `recall --operator`
+    # search -- the difference being whether anything was asked for at all.
+    if not argv:
+        parser.error("recall: a subcommand or one or more search terms is required")
     index = 0
     while index < len(argv):
         token = argv[index]

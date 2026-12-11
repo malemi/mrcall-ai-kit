@@ -1872,6 +1872,58 @@ class SearchOutputTests(unittest.TestCase):
         self.assertNotIn('1767', result.stdout)
 
 
+class CommandOutputTests(unittest.TestCase):
+    """Task item 9 (review B4): `recall show` must not print a Python `dict`'s own `repr()`;
+    bare `recall` must exit 2 (usage error), not 1; `recall session <unknown id>` must say so
+    rather than print nothing; `--context -1` must be refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        self.claude_home = base / 'claude-home'
+        (self.claude_home / 'projects/-fxb4').mkdir(parents=True)
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
+                        CODEX_HOME=str(base / 'codex-home-unused'), MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+        with open(self.claude_home / 'projects/-fxb4/sid.jsonl', 'w') as handle:
+            handle.write(json.dumps({'type': 'user', 'uuid': 'u1', 'sessionId': 'sid',
+                                     'timestamp': '2026-01-02T03:04:05Z', 'cwd': str(self.repo),
+                                     'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+                                     'message': {'role': 'user', 'content': 'FXB4SHOW hello'}}) + '\n')
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, str(CLI), *args], cwd=str(self.repo),
+                              text=True, capture_output=True, env=self.env)
+
+    def test_show_does_not_print_a_python_dict_repr(self):
+        search = self.run_cli('FXB4SHOW')
+        ref = next(line.split()[0] for line in search.stdout.splitlines() if line.startswith('op-'))
+        result = self.run_cli('show', ref)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("{'reference'", result.stdout)
+        self.assertNotIn("'turn_id':", result.stdout)
+        self.assertIn('FXB4SHOW hello', result.stdout)
+
+    def test_bare_recall_exits_2_not_1(self):
+        result = subprocess.run([sys.executable, str(CLI)], cwd=str(self.repo),
+                                text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_session_with_an_unknown_id_says_so(self):
+        result = self.run_cli('session', 'no-such-session-id')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('No operator messages', result.stdout)
+
+    def test_negative_context_is_refused(self):
+        result = self.run_cli('search', '--context', '-1', 'FXB4SHOW')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--context', result.stderr)
+
+
 class RecallStatusDeliverableTests(unittest.TestCase):
     """Task B6: `recall status` is a plan M2 deliverable and must report each client's own
     retention of session files (read from its settings, never changed), the time of the last
