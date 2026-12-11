@@ -205,12 +205,15 @@ work does not start its next turn unaware. `status` shows the stop as
 `requested` and lists the turn as continuing while it is still the running one.
 
 **What the client decides.** A session in a prompting permission mode, `auto`
-included, accepts a peer message. A session in bypass-permissions mode holds it
-for its user's approval, outside the queue the adapter reads, unless that
-user's Claude settings accept inbound cross-session messages. The setting is
-`crossSessionInbound`, one of `accept`, `hold` or `refuse` (confirmed in the
-installed 2.1.323 binary's own strings); `hold` is what a bypass-permissions
-session falls back to by default. A held message may be able to expire with
+included, accepts a peer message. A session in bypass-permissions mode is
+inferred to hold it for its user's approval, outside the queue the adapter
+reads, unless that user's Claude settings accept inbound cross-session
+messages. The setting is `crossSessionInbound`, one of `accept`, `hold` or
+`refuse`, read from the installed 2.1.323 binary's own strings. Those strings
+name `hold` as a bypass-permissions session's own default, but that default —
+like the fallback behaviour itself — is read from the strings, not observed in
+a real bypass-permissions session accepting a peer message; no real run has
+confirmed either one. A held message may be able to expire with
 no approval ever granted: the installed 2.1.323 binary's own strings
 enumerate an `expired` outcome for a dropped hold, described there as "no one
 approved it before the approval deadline." That text is read from the
