@@ -163,8 +163,18 @@ def discover_session_files(env=None, handle=None, deadline=None):
             yield session_file(path, CLIENT, None, unreadable=str(error))
             return
     try:
-        rows = conn.execute(
-            'SELECT id, directory, model FROM session_v2 WHERE parent_id IS NULL ORDER BY time_created').fetchall()
+        # Task item 7 (review B2): an upstream format drift that renames or drops this table
+        # entirely must become one finding for THIS session discovery, never an uncaught
+        # exception that -- raised while this generator is driven from inside the shared
+        # per-client loop in `importer.import_project` -- would abort every other client's own
+        # share of the same `recall import`/search, not only OpenCode's. The legacy `session`
+        # table below was already this tolerant; this query was the one gap.
+        try:
+            rows = conn.execute(
+                'SELECT id, directory, model FROM session_v2 WHERE parent_id IS NULL ORDER BY time_created').fetchall()
+        except sqlite3.OperationalError as error:
+            yield session_file(path, CLIENT, None, unreadable=str(error))
+            rows = []
         v2_ids = {row['id'] for row in rows}
         for row in rows:
             yield session_file(path, CLIENT, row['id'], working_dir=row['directory'], model=_model_label(row['model']))

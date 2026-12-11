@@ -259,6 +259,24 @@ def run_checks():
         check('read_prompt_history is silent when there is no history file at all',
               list(oc.read_prompt_history(empty_history_env)) == [])
 
+        # Task item 7 (review B2): an upstream format drift that renames or drops `session_v2`
+        # entirely must become one finding, never an uncaught `sqlite3.OperationalError` that
+        # would abort the whole shared per-client import loop in `importer.import_project`, not
+        # only OpenCode's own share of it.
+        drift_base = Path(env['XDG_DATA_HOME']) / 'opencode-drift'
+        drift_dir = drift_base / 'opencode'
+        drift_dir.mkdir(parents=True)
+        drift_db = drift_dir / 'opencode.db'
+        drift_conn = sqlite3.connect(str(drift_db))
+        drift_conn.execute('CREATE TABLE session_v2_renamed(id TEXT PRIMARY KEY, directory TEXT, '
+                           'parent_id TEXT, time_created INTEGER)')
+        drift_conn.commit()
+        drift_conn.close()
+        drift_env = dict(env, XDG_DATA_HOME=str(drift_base))
+        drift_entries = list(oc.discover_session_files(drift_env))
+        check('a renamed session_v2 table yields exactly one finding entry, never an exception',
+              len(drift_entries) == 1 and drift_entries[0].unreadable is not None)
+
     print('All OpenCode memory reader checks passed.')
 
 

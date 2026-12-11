@@ -26,6 +26,10 @@ Release, after an optional first line naming the commit.
   `repr()`; a bare `recall` with nothing at all now exits 2 (usage error) as documented, instead
   of 1; `recall session` on an unknown id says so instead of printing nothing; `--context -1` is
   refused instead of silently accepted.
+- An OpenCode database whose own `session_v2` table has been renamed or dropped (an upstream
+  format drift) now becomes one finding for OpenCode's own share of the import, instead of an
+  uncaught error that aborted `recall import`/every search for every client, Claude Code and
+  Codex included.
 
 ## v9.12.0 — 2026-12-10
 
