@@ -2518,6 +2518,38 @@ Also corrected: the validity recount's own wording named `Ask` as the one empty 
 81-byte rejected row; all seven fields are empty in each (confirmed by re-reading one such row's
 own `invalid_fields` read-only), corrected everywhere this count is written.
 
+### Round 10: install.sh wording, A5, B2, A7, B4, and `recall resume` by id
+
+Closed, each with a fail-before/pass-after regression test, re-run against the pre-fix commit to
+confirm the failure: `install.sh`'s closing summary claimed "hook command/timeout refreshed this
+run" on `--dry-run` and after a failed refresh, now tracked and reported truthfully in all three
+cases; `docs/supervision.md`'s bypass-permissions `hold` default reworded as an inference from
+the client binary's strings, never observed; A5 (`--project PATH` taking `PATH` literally instead
+of resolving it to the repository root, so a linked worktree or subdirectory got its own, empty
+store); B2 (a renamed/dropped OpenCode `session_v2` table raising uncaught inside the shared
+per-client import loop, aborting `recall import`/every search for every client, not only
+OpenCode's); A7 (the startup record showing the asking session's own open message and closing
+exchange back to itself, with no label saying the text is a record rather than an instruction);
+B4 (`recall show` printing a Python `dict`'s own `repr()`; a bare `recall` exiting 1 instead of
+the documented 2; `recall session` on an unknown id printing nothing; `--context -1` silently
+accepted). A later request added `recall resume ID` (exact id or an unambiguous prefix of at
+least 8 characters, any client, ambiguous prefix refused with the matches listed) and `/ai-new`
+naming the real id in its closing line (`CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID`; OpenCode
+cannot learn its own id, so there it still says to run `/ai-resume` bare).
+
+Deferred, each diagnosed but not implemented under this round's spending limit, since each
+touches shared hot-path code (the prompt-history transaction and match logic, every store
+connection's own busy-wait, or several distinct registration paths) with real regression risk
+disproportionate to the remaining budget: A6 (the prompt-history import is not one transaction,
+and its own text match ignores time), B1 (a locked store holds a turn-end hook for the full 10s
+busy-wait before giving up, well under the 15s hook timeout but still a real, needless delay),
+B3 (a symlinked `settings.json`, `CLAUDE_CONFIG_DIR`, `recall off` after `MRCALL_KIT_HOME`
+changed, and `recall on claude opencode` with a foreign OpenCode plugin). Verified: the targeted
+files (`tests/test_memory_core.py`, `tests/test_memory_resume.py`,
+`tests/test_memory_opencode_reader.py`, `tests/test_memory_install.sh`) pass; the full suite and
+`doc-check.py --completion check` were explicitly left to the next full milestone review, per the
+coordinator's own instruction for this round.
+
 ## Completed: the recall experiment
 
 The first delivery under this plan measured recall of documented decisions
