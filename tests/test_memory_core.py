@@ -963,6 +963,59 @@ class StartupAndAfterCompactionSliceTests(unittest.TestCase):
         self.assertIn('FXCLOSEANSWER', result['text'])
         self.assertNotIn('FXCLOSEINJ', result['text'])
 
+    def test_a_label_names_the_text_as_a_record_not_an_instruction(self):
+        cwd = str(self.repo)
+        self.write_session('slbl', [
+            {'type': 'user', 'uuid': 'l1', 'sessionId': 'slbl', 'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd,
+             'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FXLABEL still open item'}},
+        ])
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        result = slices.startup_slice(self.repo, self.env)
+        self.assertIn('record', result['text'].lower())
+        self.assertIn('not a request', result['text'].lower())
+
+    def test_the_asking_sessions_own_open_message_is_excluded(self):
+        # Task item 5 (review A7): the asking session must never see its own still-open message
+        # read back to it as another session's record.
+        cwd = str(self.repo)
+        self.write_session('sself', [
+            {'type': 'user', 'uuid': 's1', 'sessionId': 'sself', 'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd,
+             'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FXSELFOPEN own current prompt'}},
+        ])
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        unfiltered = slices.startup_slice(self.repo, self.env)
+        self.assertIn('FXSELFOPEN', unfiltered['text'])
+        filtered = slices.startup_slice(self.repo, self.env, exclude={('claude', 'sself')})
+        self.assertIsNone(filtered['text'])
+        self.assertEqual(filtered['open_total'], 0)
+
+    def test_the_asking_sessions_own_closing_exchange_is_excluded(self):
+        cwd = str(self.repo)
+        self.write_session('solder', [
+            {'type': 'user', 'uuid': 'o1', 'sessionId': 'solder', 'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd,
+             'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FXOLDERCLOSE older session closing'}},
+            {'type': 'assistant', 'uuid': 'oa', 'sessionId': 'solder', 'timestamp': '2026-01-01T00:00:05Z',
+             'message': {'role': 'assistant', 'model': 'fixture-model', 'stop_reason': 'end_turn',
+                         'content': [{'type': 'text', 'text': 'FXOLDERANSWER'}]}},
+        ])
+        self.write_session('snewest', [
+            {'type': 'user', 'uuid': 'n1', 'sessionId': 'snewest', 'timestamp': '2026-01-02T00:00:00Z', 'cwd': cwd,
+             'entrypoint': 'cli', 'origin': {'kind': 'human'}, 'promptSource': 'typed',
+             'turnOrigin': True, 'turnPosition': {'turnIndex': 0},
+             'message': {'role': 'user', 'content': 'FXNEWESTOWN the asking session own prompt'}},
+        ])
+        importer.import_project(self.repo, env=self.env, clients=['claude'])
+        filtered = slices.startup_slice(self.repo, self.env, exclude={('claude', 'snewest')})
+        self.assertIn('FXOLDERCLOSE', filtered['text'])
+        self.assertIn('FXOLDERANSWER', filtered['text'])
+        self.assertNotIn('FXNEWESTOWN', filtered['text'])
+
     def test_after_compaction_bounds_a_single_huge_message_with_a_cut_mark_and_reference(self):
         cwd = str(self.repo)
         records = [{'type': 'user', 'uuid': 'h1', 'sessionId': 'sah', 'timestamp': '2026-01-01T00:00:00Z', 'cwd': cwd,

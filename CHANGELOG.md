@@ -30,6 +30,9 @@ Release, after an optional first line naming the commit.
   format drift) now becomes one finding for OpenCode's own share of the import, instead of an
   uncaught error that aborted `recall import`/every search for every client, Claude Code and
   Codex included.
+- The startup `memory` member excludes the asking session's own open message and its own closing
+  exchange (where the client exposes its session id), and, when it has anything to show, opens
+  with one line naming it a record of earlier sessions rather than an instruction to act on.
 
 ## v9.12.0 — 2026-12-10
 

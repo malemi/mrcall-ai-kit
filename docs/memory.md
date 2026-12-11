@@ -276,8 +276,12 @@ creates one.
 
 **Startup.** `doc-check.py --startup --json` gains a `memory` member when the feature is installed
 and a store exists for the repository: the project's open operator messages, newest first, and the
-closing exchange of its most recent session — that session's own last operator message and that
-turn's final answer. The member's text is bounded to a hard 4,096 UTF-8 bytes, envelope included. In the startup JSON
+closing exchange of its most recent OTHER session — that session's own last operator message and
+that turn's final answer. The asking session's own open message and its own closing exchange are
+excluded, through whichever of `CLAUDE_CODE_SESSION_ID`/`CODEX_THREAD_ID` the running client sets
+(not established on OpenCode either way, the same gap `recall resume` already has); a non-empty
+text opens with one fixed line naming it a record of earlier sessions, read into this one without
+being asked for it, never an instruction to act on. The member's text is bounded to a hard 4,096 UTF-8 bytes, envelope included. In the startup JSON
 the text is escaped and sits beside a few counters: the member is about 4.3 KB there when its text
 fills the bound, and larger when that text is dense in newlines or quotes. Its `import_incomplete`
 field is true when the 1.5-second import before the text ran out of time, so the text can miss

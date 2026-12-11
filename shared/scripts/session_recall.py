@@ -1069,7 +1069,18 @@ def cmd_slice(args, importer, mpaths, mstore):
         # store that already exists, by hand or by an activated hook.
         existed = mpaths.project_db_path(root, ensure=False).exists()
         refreshed = _refresh(root, importer, budget=STARTUP_REFRESH_BUDGET) if existed else None
-        result = slices.startup_slice(root)
+        # Task item 5 (review A7): the asking session's own open message and its own closing
+        # exchange must never be read back to itself as another session's record -- the same
+        # exclusion `cmd_resume` already applies, by whichever of these two environment
+        # variables the running client sets (not established on OpenCode either way).
+        exclude = set()
+        claude_sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if claude_sid:
+            exclude.add(("claude", claude_sid))
+        codex_tid = os.environ.get("CODEX_THREAD_ID")
+        if codex_tid:
+            exclude.add(("codex", codex_tid))
+        result = slices.startup_slice(root, exclude=exclude)
         # `import_incomplete` answers "did the import behind this text finish" -- meaningless,
         # and left off, when there was no store to import at all: `existed` is exactly when
         # `result` can be the real member rather than a health-only `{"health": [...]}` (health
