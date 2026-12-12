@@ -8,6 +8,8 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+## v9.13.1 — 2026-12-12
+
 - Recover Codex hand-offs written before the final answer, including in
   previously indexed sessions.
 
