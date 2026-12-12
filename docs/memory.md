@@ -749,6 +749,12 @@ fixture provider (native-probes, 2026-12-09), never with a real model, and are U
 that basis — distinct from the OpenCode memory plugin's own import, which IS verified with a
 real model in isolated homes (`docs/active-context.md`).
 
+A Codex hand-off can appear in assistant commentary before a separate final
+answer. A complete final-answer hand-off takes precedence over commentary.
+Resume catches up the selected session's older indexed rollout files with a
+checkpoint-only replay. Its parsing deadline is cooperative because file reads
+and decompression precede parsing.
+
 **Real-model compliance.** Claude Code complies, repeatedly: a real `claude-opus-5-5` session,
 run with no threshold override, under this module's own default resolution at the time (window
 400,000, threshold 200,000 -- `CLAUDE_DEFAULT_WINDOW` is 200,000 today, threshold 100,000;

@@ -6,6 +6,11 @@ command are in [`docs/documentation-harness.md`](docs/documentation-harness.md),
 section "Releasing". Each released section below is the body of its GitHub
 Release, after an optional first line naming the commit.
 
+## Unreleased
+
+- Recover Codex hand-offs written before the final answer, including in
+  previously indexed sessions.
+
 ## v9.13.0 — 2026-12-11
 
 - `install.sh`'s closing summary now reports the memory hook refresh truthfully: it says
