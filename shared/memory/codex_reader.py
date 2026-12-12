@@ -403,6 +403,9 @@ def read_session(entry, cursor, deadline=None, handle=None):
     line_index = skip_lines
     incomplete = False
     for number, raw_line in enumerate(lines, 1):
+        # A compressed rollout includes its already processed prefix.
+        if number <= skip_lines:
+            continue
         # The hook's own one-second budget (design contract, "Speed") must hold on the first,
         # largest read of a session too (task item 7: 2.4s/22s/16s measured on this machine's
         # biggest files); checked every 200 lines, not every one, so the check itself stays
@@ -417,12 +420,6 @@ def read_session(entry, cursor, deadline=None, handle=None):
         line = raw_line.strip() if isinstance(raw_line, bytes) else raw_line.strip()
         position += len(raw_line) + 1
         line_index = number
-        if number <= skip_lines:
-            # Already fully read and stored by an earlier call into this same, always-whole-file
-            # decompress (task item 1): walk past it with no `json.loads` and no `Message`/`Turn`
-            # built from it at all -- this is what lets a compressed rollout make real, visible
-            # progress call after call instead of repeating the same prefix of work forever.
-            continue
         if not line:
             continue
         try:
@@ -510,6 +507,8 @@ def read_session(entry, cursor, deadline=None, handle=None):
                 msg_id = 'noid-' + hashlib.sha1(f'{at}|{text}'.encode('utf-8', 'replace')).hexdigest()[:20]
             kinds = _content_item_kinds(payload)
             if role == 'user':
+                if current_turn in turns_map:
+                    turns_map[current_turn]['finished'] = True
                 marked = None
                 if kinds and any(item not in ('user.text', 'user.image') for item in kinds):
                     marked = 'injected'

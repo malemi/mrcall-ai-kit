@@ -228,6 +228,11 @@ CREATE TABLE IF NOT EXISTS files(
     kind TEXT NOT NULL, inode INTEGER, size INTEGER, cursor TEXT, status TEXT, last_scanned_at REAL,
     working_dir TEXT, own_belongs INTEGER,
     PRIMARY KEY(client, path, session_id, project_root));
+CREATE TABLE IF NOT EXISTS codex_checkpoint_replays(
+    project_root TEXT NOT NULL, session_id TEXT NOT NULL, path TEXT NOT NULL,
+    version INTEGER NOT NULL, inode INTEGER NOT NULL, size INTEGER NOT NULL,
+    position INTEGER NOT NULL, cursor TEXT NOT NULL, complete INTEGER NOT NULL,
+    PRIMARY KEY(project_root, session_id, path));
 CREATE TABLE IF NOT EXISTS findings(
     client TEXT, path TEXT, kind TEXT, detail TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS prompt_history_seen(
@@ -1002,19 +1007,20 @@ def insert_compaction(conn, client, session_id, compaction):
     return False
 
 
-def insert_checkpoint(conn, client, session_id, turn_id, at, text, context_tokens, missing_fields):
-    """One VALID hand-off per turn (M3). Returns True for a genuinely new row; a repeat of an
-    already-recorded turn's own checkpoint (a reader that re-emits a turn it has already
-    reported) is a no-op, never a duplicate. Marks every still-unanswered request of this
-    session as answered as of `at` -- the task names no finer correlation than "a later valid
-    checkpoint answers whatever was still open", and a session asks for at most one at a time
-    (`checkpoint._latest_mark`'s own baseline rule)."""
+def insert_checkpoint(conn, client, session_id, turn_id, at, text, context_tokens, missing_fields, *, refresh=False):
+    """Store one checkpoint per turn. A reader may refresh an older projection with
+    a valid authoritative block. Repeated reads of the same block are a no-op.
+    A newly stored or corrected checkpoint answers the requests due by its time."""
     cursor = conn.execute("""
         INSERT INTO checkpoints(client, session_id, at, text, state, turn_id, context_tokens, missing_fields_json)
         VALUES(?,?,?,?,?,?,?,?)
-        ON CONFLICT(client, session_id, turn_id) DO NOTHING
+        ON CONFLICT(client, session_id, turn_id) DO UPDATE SET
+            at=excluded.at, text=excluded.text, missing_fields_json=excluded.missing_fields_json,
+            context_tokens=COALESCE(checkpoints.context_tokens, excluded.context_tokens)
+        WHERE ? AND COALESCE(excluded.at, 0) >= COALESCE(checkpoints.at, 0)
+          AND excluded.text != checkpoints.text
     """, (client, session_id, at, _sanitize_text(text), 'received', turn_id, context_tokens,
-          json.dumps(list(missing_fields or []))))
+          json.dumps(list(missing_fields or [])), refresh))
     if cursor.rowcount == 0:
         return False
     conn.execute(
@@ -1168,7 +1174,33 @@ def forget_project(catalog_conn, project_root):
     project_root = str(project_root)
     catalog_conn.execute('DELETE FROM files WHERE project_root=?', (project_root,))
     catalog_conn.execute('DELETE FROM prompt_history_seen WHERE project_root=?', (project_root,))
+    catalog_conn.execute('DELETE FROM codex_checkpoint_replays WHERE project_root=?', (project_root,))
     catalog_conn.execute('DELETE FROM projects WHERE root=?', (project_root,))
+
+
+def get_codex_checkpoint_replay(conn, root, session_id, path):
+    return conn.execute(
+        'SELECT * FROM codex_checkpoint_replays WHERE project_root=? AND session_id=? AND path=?',
+        (str(root), session_id, path),
+    ).fetchone()
+
+
+def put_codex_checkpoint_replay(conn, root, session_id, path, inode, size, version, cursor, complete):
+    position = cursor['raw_offset'] if cursor['raw_offset'] is not None else cursor['zst_line_index']
+    conn.execute(
+        """
+        INSERT INTO codex_checkpoint_replays(project_root, session_id, path, version, inode,
+                                             size, position, cursor, complete)
+        VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(project_root, session_id, path) DO UPDATE SET
+            version=excluded.version, inode=excluded.inode, size=excluded.size, position=excluded.position,
+            cursor=excluded.cursor, complete=excluded.complete
+        WHERE excluded.version != codex_checkpoint_replays.version
+           OR excluded.inode != codex_checkpoint_replays.inode
+           OR excluded.position >= codex_checkpoint_replays.position
+        """,
+        (str(root), session_id, path, version, inode, size, position, json.dumps(cursor), complete),
+    )
 
 
 def files_for_session(catalog_conn, project_root, client, session_id):

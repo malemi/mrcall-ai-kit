@@ -379,6 +379,14 @@ class CmdResumeCLITests(unittest.TestCase):
                 self.assertIn(f'- Next: {expected}', data['checkpoint']['text'])
                 self.assertEqual(data['closing']['answer'], final)
 
+    def test_codex_commentary_checkpoint_can_close_on_the_next_user_message(self):
+        sid = '00000000-0000-4000-8000-000000000001'
+        rollout = self._codex_rollout(sid)
+        self._append_codex_message(rollout, 3, 'user', 'Next prompt')
+        resumed = self.run_cli('resume', sid, '--json')
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertIn('- Next: commentary next', json.loads(resumed.stdout)['checkpoint']['text'])
+
     def test_codex_resume_reimports_only_its_selected_legacy_rollout(self):
         old = '00000000-0000-4000-8000-000000000001'
         wanted = '00000000-0000-4000-8000-000000000002'
@@ -388,7 +396,7 @@ class CmdResumeCLITests(unittest.TestCase):
         imported = self.run_cli('import')
         self.assertEqual(imported.returncode, 0, imported.stderr)
         with store.open_project_db(str(self.repo), self.env) as db:
-            db.execute("DELETE FROM checkpoints WHERE client='codex'")
+            db.execute("UPDATE checkpoints SET text='Incomplete legacy projection' WHERE client='codex'")
         with store.open_catalog_db(self.env) as catalog:
             catalog.execute("UPDATE files SET cursor=json_remove(cursor, '$.checkpoint_version') WHERE client='codex'")
         resumed = self.run_cli('resume', '--json', env=dict(self.env, CODEX_THREAD_ID=old))
@@ -397,7 +405,8 @@ class CmdResumeCLITests(unittest.TestCase):
         self.assertEqual(data['session_id'], wanted)
         self.assertIn('- Next: commentary next', data['checkpoint']['text'])
         with store.open_project_db(str(self.repo), self.env) as db:
-            self.assertEqual([row['session_id'] for row in db.execute('SELECT session_id FROM checkpoints')], [wanted])
+            self.assertIsNone(checkpoint.latest_valid_checkpoint(db, 'codex', old)[2])
+            self.assertIsNotNone(checkpoint.latest_valid_checkpoint(db, 'codex', wanted)[2])
 
     def test_no_other_session_says_so_in_one_line(self):
         out = self.run_cli('resume', env=self.env)

@@ -531,25 +531,8 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
             for compaction in result.compactions:
                 if store.insert_compaction(project_db, client, session_id, compaction):
                     stats['compactions_added'] += 1
-            # M3: every turn's own final answer is checked for the delimited hand-off -- scoped
-            # to `effective_own_belongs`, like compactions just above, because a checkpoint is the SESSION's
-            # own account, which belongs to the project that is its own working directory, never
-            # to a project it only happened to touch a file in. Checked on every client alike,
-            # whether the hand-off arrived as a continuation turn the Stop-block asked for
-            # (Claude, Codex) or inside the model's ordinary reply to an injected system part
-            # (OpenCode); `insert_checkpoint` itself is the only guard against re-recording an
-            # already-seen turn, exactly as `insert_compaction` already guards a re-emitted
-            # compaction.
-            for turn in result.turns:
-                final = None if turn.final_answer_is_commentary else turn.final_answer
-                body, missing = checkpoint.extract_checkpoint(final)
-                if turn.commentary_checkpoint and not checkpoint.is_valid_checkpoint(body):
-                    body, missing = turn.commentary_checkpoint, []
-                if body is not None:
-                    if store.insert_checkpoint(project_db, client, session_id, turn.id,
-                                               turn.ended_at or turn.started_at, body,
-                                               last_context_tokens, missing):
-                        stats['checkpoints_added'] += 1
+            stats['checkpoints_added'] += _store_checkpoints(
+                project_db, client, session_id, result.turns, last_context_tokens)
         # Scoped to `belongs` (own session or one it only touched), matching every other record
         # this block writes for this session: the after-compaction text asks this same store for
         # the same session id regardless of which made it belong here (task item 7).
@@ -582,6 +565,21 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
                          result.cursor, status, time.time(), working_dir, own_belongs=live_own_belongs)
     catalog.commit()
     return stats
+
+
+def _store_checkpoints(project_db, client, session_id, turns, context_tokens):
+    count = 0
+    for turn in turns:
+        final = None if turn.final_answer_is_commentary else turn.final_answer
+        body, missing = checkpoint.extract_checkpoint(final)
+        if turn.commentary_checkpoint and not checkpoint.is_valid_checkpoint(body):
+            body, missing = turn.commentary_checkpoint, []
+        if body is not None and store.insert_checkpoint(
+            project_db, client, session_id, turn.id, turn.ended_at or turn.started_at,
+            body, context_tokens, missing, refresh=client == 'codex' and checkpoint.is_valid_checkpoint(body),
+        ):
+            count += 1
+    return count
 
 
 def _merge(totals, increment):
@@ -888,32 +886,49 @@ def import_session(root, client, session_id, path=None, env=None, budget=None):
 
 
 def refresh_codex_checkpoints(root, session_id, env=None, budget=2.0):
-    """Catch up older readers' checkpoint coverage for one selected Codex session."""
+    """Replay just checkpoints for a Codex session catalogued by an older reader."""
     from .reader import session_file
 
     reader = _reader('codex')
+    version = reader.CHECKPOINT_CURSOR_VERSION
     catalog = store.open_catalog_db(env)
     project_db = None
     deadline = time.monotonic() + budget
     incomplete = False
     try:
         for record in store.files_for_session(catalog, root, 'codex', session_id):
-            if record['own_belongs'] == 0 or record['status'] not in ('complete', 'partial'):
+            if record['own_belongs'] != 1 or record['status'] not in ('complete', 'partial'):
                 continue
-            cursor = json.loads(record['cursor']) if record['cursor'] else None
-            outdated = (cursor or {}).get('checkpoint_version') != reader.CHECKPOINT_CURSOR_VERSION
-            if (not outdated and record['status'] == 'complete') or not os.path.isfile(record['path']):
+            indexed = json.loads(record['cursor']) if record['cursor'] else {}
+            if (indexed or {}).get('checkpoint_version') == version:
                 continue
+            path = record['path']
+            inode, size = _stat(path)
+            if inode is None:
+                continue
+            progress = store.get_codex_checkpoint_replay(catalog, root, session_id, path)
+            cursor = None
+            if progress and progress['version'] == version and progress['inode'] == inode and progress['size'] <= size:
+                if progress['complete'] and progress['size'] == size:
+                    continue
+                cursor = json.loads(progress['cursor'])
             if time.monotonic() >= deadline:
                 return True
-            if project_db is None:
-                project_db = store.open_project_db(root, env)
-                history_by_session, history_loose = _load_prompt_history(reader, env)
-            entry = session_file(record['path'], 'codex', session_id)
-            _import_entry(reader, 'codex', project_db, catalog, root, entry,
-                          history_by_session, history_loose, rebuild=outdated, env=env, deadline=deadline)
-            refreshed = store.get_file_state(catalog, 'codex', entry.path, session_id, root)
-            incomplete |= refreshed is not None and refreshed['status'] == 'partial'
+
+            try:
+                result = reader.read_session(session_file(path, 'codex', session_id), cursor, deadline=deadline)
+            except ReaderError as error:
+                store.record_finding(catalog, 'codex', path, 'unreadable', str(error), time.time())
+                continue
+            if _belongs(result.cursor.get('cwd') or record['working_dir'], root) is not False:
+                if project_db is None:
+                    project_db = store.open_project_db(root, env)
+                with project_db:
+                    project_db.execute('BEGIN')
+                    _store_checkpoints(project_db, 'codex', session_id, result.turns, None)
+                store.put_codex_checkpoint_replay(catalog, root, session_id, path, inode, size,
+                                                   version, result.cursor, not result.incomplete)
+            incomplete |= result.incomplete
         return incomplete
     finally:
         if project_db is not None:
