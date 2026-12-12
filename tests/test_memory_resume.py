@@ -283,6 +283,7 @@ class CmdResumeCLITests(unittest.TestCase):
         (self.claude_home / 'projects/-fixture-resume').mkdir(parents=True)
         self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
                         CODEX_HOME=str(base / 'codex-home-unused'),
+                        MRCALL_KIT_HOME=str(base / 'kit-home'),
                         MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'),
                         XDG_DATA_HOME=str(base / 'data'), XDG_CONFIG_HOME=str(base / 'config'),
                         XDG_STATE_HOME=str(base / 'state'))
