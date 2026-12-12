@@ -1,3 +1,16 @@
+## 2026-12-10 — Session hand-off delivery
+
+M4's first deliverable ships its two commands first: `ai-new` writes the session's hand-off now and
+`recall resume [NAME]` / `ai-resume` gives a new session the project's most recent other session
+with no session identifier; a real round trip passed on Claude Code and Codex, OpenCode's is not
+run. The automatic continuity text at every start is not built. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
+
+## 2026-12-06 — Migration staging verification
+
+optional; measured native support is in `harness-runtime-support.md`. Migration
+staging now preserves relative sibling links and checks references back into the
+target against staged postimages. The migration plan retains the CLI and downstream verification evidence.
+
 ## 2026-11-25 — Controller trial and migration verification
 
 A native

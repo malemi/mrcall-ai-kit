@@ -23,10 +23,9 @@ whatever the script does, with a timeout, and `recall status` names an older reg
 maintainer's Claude Code and Codex registrations carry that form. `doc-check.py --startup` reports a
 memory health advisory for recent hook failures, a lost registration or an unreadable session file
 (`python3 ~/.config/mrcall-ai-kit/doc-check.py --repo . --startup --json`, `advisories.memory`).
-M4's first deliverable ships its two commands first: `ai-new` writes the session's hand-off now and
-`recall resume [NAME]` / `ai-resume` gives a new session the project's most recent other session
-with no session identifier; a real round trip passed on Claude Code and Codex, OpenCode's is not
-run. The automatic continuity text at every start is not built. The first [recall benchmark](session-recall.md) scores 17/20 with and without its index.
+`ai-new` records an explicit hand-off. `ai-resume` can reopen the most recent other
+project session without an ID. The explicit round trip has native evidence on
+Claude Code and Codex. Automatic continuity at every start remains open.
 
 The supervision controller and the debugger role are installed locally. Python
 observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
@@ -58,9 +57,8 @@ check and explicit migration when needed. The checker rejects stale/missing evid
 when invoked; whole-lifecycle bypass and agent judgment are not authenticated.
 `documentation-harness.md` owns skill resolution, reviewed delivery, customized
 migration, preservation/rollback and releases. Migration compatibility reports are
-optional; measured native support is in `harness-runtime-support.md`. Migration
-staging now preserves relative sibling links and checks references back into the
-target against staged postimages. The migration plan retains the CLI and downstream verification evidence.
+optional. [Migration staging](documentation-harness.md#profile-and-version-handshake)
+preserves sibling links and validates links back into the target against staged content.
 
 Codex roles inherit the session model; Claude/OpenCode roles follow `/ai-budget`.
 Generated agents carry bounded mandate-completion and final-answer re-read rules.
@@ -78,7 +76,7 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
-- On Codex the kit's memory hooks are observed from the terminal client only; a resumed session split over several files is unobserved. Its checkpoint is off: no real trial produced a hand-off. Codex runs a changed hook definition only after the operator trusts it again in `/hooks`; `recall status` reads Codex's trust table and says whether an entry exists, not whether it matches the current definition.
+- On Codex the kit's memory hooks are observed from the terminal client only; a resumed session split over several files is unobserved. Its automatic checkpoint request is opt-in. The retained native trials produced no hand-off through that hook. Codex runs a changed hook definition only after the operator trusts it again in `/hooks`; `recall status` reads Codex's trust table and says whether an entry exists, not whether it matches the current definition.
 - Open from the independent review of the record: the prompt-history import is not one transaction and its matching ignores time; a hook waits up to the store's busy timeout (about 10 s) on a locked store; registration does not keep a symlinked `settings.json`, ignores `CLAUDE_CONFIG_DIR`, misses the kit's hooks after `MRCALL_KIT_HOME` changes, and a multi-client `recall on` is not all-or-nothing.
 - A checkpoint is recorded from a real Claude Code session (2026-12-09, `missing_fields_json: []`); OpenCode's own round trip with a real model is still unobserved. Its mid-turn request on Claude Code is off: the API refused both real trials. Its frequency waits for M5.
 - The OpenCode memory plugin is verified with a real model in isolated homes only; in the maintainer's installation it imported one headless session whose model call failed.
