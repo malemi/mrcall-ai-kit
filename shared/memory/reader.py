@@ -58,7 +58,11 @@ Shapes (plain tuples of built-in types; no reader constructs a `sqlite3` row or 
                      rollout item's own `client_id` on Codex), or `None` where the client carries
                      none; it exists only so the importer can consult that ledger (design
                      contract, origin rule 1) and is never itself an origin mark.
-    Turn           = (id, started_at, ended_at, final_answer, files, commands)
+    Turn           = (id, started_at, ended_at, final_answer, files, commands,
+                      commentary_checkpoint, final_answer_is_commentary)
+                     The optional commentary checkpoint is a valid block body.
+                     The phase flag keeps interim commentary out of the ordinary
+                     final-answer checkpoint extraction.
                      `files` and `commands` are lists of strings (a changed path, a run command
                      line), in first-seen order, a subagent's own folded into its parent turn
                      where the client's files attribute them deterministically; `[]` otherwise,
@@ -123,8 +127,8 @@ ScanResult = namedtuple('ScanResult', 'cursor messages turns compactions finding
 ScanResult.__new__.__defaults__ = (False,)
 Message = namedtuple('Message', 'id turn_id at text client_marked_origin prompt_source client_id')
 Message.__new__.__defaults__ = (None,)  # client_id defaults to None for a reader built before this grew
-Turn = namedtuple('Turn', 'id started_at ended_at final_answer files commands')
-Turn.__new__.__defaults__ = ([], [])  # files, commands default to empty for a reader built before this grew
+Turn = namedtuple('Turn', 'id started_at ended_at final_answer files commands commentary_checkpoint final_answer_is_commentary')
+Turn.__new__.__defaults__ = ([], [], None, False)
 Compaction = namedtuple('Compaction', 'at trigger pre_tokens post_tokens model window')
 PromptEntry = namedtuple('PromptEntry', 'client session_id at text is_draft is_placeholder project incomplete')
 PromptEntry.__new__.__defaults__ = (None, False)  # project, incomplete default for a reader built before they existed

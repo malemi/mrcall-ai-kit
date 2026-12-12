@@ -454,6 +454,8 @@ def cmd_resume(args, importer, mpaths, mstore):
                     print("(the import behind this answer is incomplete; the next run picks up the rest.)")
             return
         client, session_id = target
+        if client == 'codex':
+            import_incomplete |= importer.refresh_codex_checkpoints(root, session_id)
         at, _tokens, text = checkpoint.latest_valid_checkpoint(conn, client, session_id)
         message_clause = "AND at>?" if at is not None else ""
         params = (client, session_id, at) if at is not None else (client, session_id)

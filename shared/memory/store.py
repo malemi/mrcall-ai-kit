@@ -1171,6 +1171,13 @@ def forget_project(catalog_conn, project_root):
     catalog_conn.execute('DELETE FROM projects WHERE root=?', (project_root,))
 
 
+def files_for_session(catalog_conn, project_root, client, session_id):
+    return catalog_conn.execute(
+        'SELECT * FROM files WHERE client=? AND session_id=? AND project_root=? ORDER BY path DESC',
+        (client, session_id, str(project_root)),
+    ).fetchall()
+
+
 def files_for_project(catalog_conn, project_root):
     rows = catalog_conn.execute('SELECT * FROM files WHERE project_root=?', (str(project_root),)).fetchall()
     return [dict(row) for row in rows]

@@ -19,11 +19,12 @@ import stat
 import time
 import subprocess
 
-from . import paths
+from . import checkpoint, paths
 from .reader import ReaderError, ScanResult, Message, Turn, Compaction, PromptEntry, session_file
 
 
 CLIENT = 'codex'
+CHECKPOINT_CURSOR_VERSION = 1
 # The TUI writes a complete prompt history; `exec` and app-server clients write none at all.
 # That makes Codex a "complete history" client under the origin rule's rule 4: an unmatched
 # message on any front end is `unknown`, never promoted by rule 5's post-activation fallback.
@@ -475,6 +476,9 @@ def read_session(entry, cursor, deadline=None, handle=None):
                         pending_compaction['window'] = window
                     compactions.append(dict(pending_compaction))
                     pending_compaction = None
+        elif kind == 'event_msg' and payload.get('type') in ('task_complete', 'turn_aborted'):
+            if current_turn in turns_map:
+                turns_map[current_turn]['finished'] = True
         elif kind == 'event_msg':
             pass  # a recognised envelope whose own payload.type this reader does not act on
         elif kind == 'compacted':
@@ -517,6 +521,12 @@ def read_session(entry, cursor, deadline=None, handle=None):
                 turn['ended_at'] = at
                 if text.strip():
                     turn['final_answer'] = text
+                    is_commentary = payload.get('phase') == 'commentary'
+                    turn['final_answer_is_commentary'] = is_commentary
+                    if is_commentary:
+                        body, _ = checkpoint.extract_checkpoint(text)
+                        if checkpoint.is_valid_checkpoint(body):
+                            turn['commentary_checkpoint'] = body
         elif kind in _OTHER_KNOWN_KINDS:
             pass
         else:
@@ -524,9 +534,14 @@ def read_session(entry, cursor, deadline=None, handle=None):
             # type are each stored as a finding" (design contract, "Nothing skipped silently").
             findings.append({'path': entry.path, 'kind': 'unfamiliar-record-type', 'detail': f'type {kind}', 'at': at})
 
-    turns = [Turn(turn_id, info['started_at'], info['ended_at'], info['final_answer'],
-                  info.get('files', []), info.get('commands', []))
-             for turn_id, info in turns_map.items()]
+    turns = []
+    for turn_id, info in turns_map.items():
+        is_commentary = info.get('final_answer_is_commentary', False)
+        # Keep a complete block from commentary pending while the assistant may
+        # still write a separate final answer. Preserve the closing text either way.
+        handoff = info.get('commentary_checkpoint') if info.get('finished') or not is_commentary else None
+        turns.append(Turn(turn_id, info['started_at'], info['ended_at'], info['final_answer'],
+                          info.get('files', []), info.get('commands', []), handoff, is_commentary))
     compaction_objs = [Compaction(record['at'], record['trigger'], record['pre_tokens'], record.get('post_tokens'),
                                   record.get('model') or meta['model'], record.get('window'))
                       for record in compactions]
@@ -547,6 +562,7 @@ def read_session(entry, cursor, deadline=None, handle=None):
         'current_turn': current_turn, 'open_turn': turns_map.get(current_turn) if current_turn is not None else None,
         'last_context_tokens': last_context_tokens, 'last_context_window': last_context_window,
         'pending_compaction': pending_compaction,
+        'checkpoint_version': CHECKPOINT_CURSOR_VERSION if fresh else cursor.get('checkpoint_version'),
     }
     return ScanResult(new_cursor, messages, turns, compaction_objs, findings, incomplete)
 

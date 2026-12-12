@@ -283,7 +283,9 @@ class CmdResumeCLITests(unittest.TestCase):
         (self.claude_home / 'projects/-fixture-resume').mkdir(parents=True)
         self.env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.claude_home),
                         CODEX_HOME=str(base / 'codex-home-unused'),
-                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'))
+                        MRCALL_KIT_MEMORY_HOME=str(base / 'memory-store'),
+                        XDG_DATA_HOME=str(base / 'data'), XDG_CONFIG_HOME=str(base / 'config'),
+                        XDG_STATE_HOME=str(base / 'state'))
         self.base = base
 
     def session_path(self, session_id):
@@ -335,6 +337,67 @@ class CmdResumeCLITests(unittest.TestCase):
              'message': {'role': 'assistant', 'model': 'fixture-model', 'stop_reason': 'end_turn',
                          'content': [{'type': 'text', 'text': f'FXRESUME-PLAIN-ANSWER-{session_id}'}]}},
         ])
+
+    def _codex_rollout(self, session_id):
+        home = Path(self.env['CODEX_HOME'])
+        directory = home / 'sessions/2026/01/01'
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f'rollout-2026-01-01T00-00-00-{session_id}.jsonl'
+        path.write_text(json.dumps({
+            'type': 'session_meta', 'timestamp': '2026-01-01T00:00:00Z',
+            'payload': {'id': session_id, 'cwd': str(self.repo), 'originator': 'codex-tui'},
+        }) + '\n')
+        with (home / 'history.jsonl').open('a') as history:
+            history.write(json.dumps({'session_id': session_id, 'text': '$ai-new'}) + '\n')
+        self._append_codex_message(path, 1, 'user', '$ai-new')
+        self._append_codex_message(path, 2, 'assistant', _block(next_='commentary next'), 'commentary')
+        return path
+
+    def _append_codex_message(self, path, second, role, text, phase=None):
+        with path.open('a') as handle:
+            handle.write(json.dumps({
+                'type': 'response_item', 'timestamp': f'2026-01-01T00:00:{second:02}Z',
+                'payload': {'type': 'message', 'role': role, 'phase': phase, 'id': f'item-{second}',
+                            'content': [{'type': 'text', 'text': text}]},
+            }) + '\n')
+
+    def test_codex_commentary_survives_incremental_import_and_final_has_precedence(self):
+        for suffix, final, expected in (
+            ('001', 'Start a new session and use ai-resume', 'commentary next'),
+            ('002', _block(next_='final next'), 'final next'),
+        ):
+            with self.subTest(suffix=suffix):
+                sid = f'00000000-0000-4000-8000-000000000{suffix}'
+                rollout = self._codex_rollout(sid)
+                first = self.run_cli('resume', sid, '--json')
+                self.assertEqual(first.returncode, 0, first.stderr)
+                self.assertIsNone(json.loads(first.stdout)['checkpoint'])
+                self._append_codex_message(rollout, 3, 'assistant', final, 'final_answer')
+                resumed = self.run_cli('resume', sid, '--json')
+                self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                data = json.loads(resumed.stdout)
+                self.assertIn(f'- Next: {expected}', data['checkpoint']['text'])
+                self.assertEqual(data['closing']['answer'], final)
+
+    def test_codex_resume_reimports_only_its_selected_legacy_rollout(self):
+        old = '00000000-0000-4000-8000-000000000001'
+        wanted = '00000000-0000-4000-8000-000000000002'
+        for sid in (old, wanted):
+            rollout = self._codex_rollout(sid)
+            self._append_codex_message(rollout, 3, 'assistant', 'Use ai-resume', 'final_answer')
+        imported = self.run_cli('import')
+        self.assertEqual(imported.returncode, 0, imported.stderr)
+        with store.open_project_db(str(self.repo), self.env) as db:
+            db.execute("DELETE FROM checkpoints WHERE client='codex'")
+        with store.open_catalog_db(self.env) as catalog:
+            catalog.execute("UPDATE files SET cursor=json_remove(cursor, '$.checkpoint_version') WHERE client='codex'")
+        resumed = self.run_cli('resume', '--json', env=dict(self.env, CODEX_THREAD_ID=old))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        data = json.loads(resumed.stdout)
+        self.assertEqual(data['session_id'], wanted)
+        self.assertIn('- Next: commentary next', data['checkpoint']['text'])
+        with store.open_project_db(str(self.repo), self.env) as db:
+            self.assertEqual([row['session_id'] for row in db.execute('SELECT session_id FROM checkpoints')], [wanted])
 
     def test_no_other_session_says_so_in_one_line(self):
         out = self.run_cli('resume', env=self.env)

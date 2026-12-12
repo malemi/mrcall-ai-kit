@@ -541,7 +541,10 @@ def _import_entry_body(reader, client, project_db, catalog, root, entry, history
             # already-seen turn, exactly as `insert_compaction` already guards a re-emitted
             # compaction.
             for turn in result.turns:
-                body, missing = checkpoint.extract_checkpoint(turn.final_answer)
+                final = None if turn.final_answer_is_commentary else turn.final_answer
+                body, missing = checkpoint.extract_checkpoint(final)
+                if turn.commentary_checkpoint and not checkpoint.is_valid_checkpoint(body):
+                    body, missing = turn.commentary_checkpoint, []
                 if body is not None:
                     if store.insert_checkpoint(project_db, client, session_id, turn.id,
                                                turn.ended_at or turn.started_at, body,
@@ -881,6 +884,40 @@ def import_session(root, client, session_id, path=None, env=None, budget=None):
         if handle is not None:
             handle.close()
         project_db.close()
+        catalog.close()
+
+
+def refresh_codex_checkpoints(root, session_id, env=None, budget=2.0):
+    """Catch up older readers' checkpoint coverage for one selected Codex session."""
+    from .reader import session_file
+
+    reader = _reader('codex')
+    catalog = store.open_catalog_db(env)
+    project_db = None
+    deadline = time.monotonic() + budget
+    incomplete = False
+    try:
+        for record in store.files_for_session(catalog, root, 'codex', session_id):
+            if record['own_belongs'] == 0 or record['status'] not in ('complete', 'partial'):
+                continue
+            cursor = json.loads(record['cursor']) if record['cursor'] else None
+            outdated = (cursor or {}).get('checkpoint_version') != reader.CHECKPOINT_CURSOR_VERSION
+            if (not outdated and record['status'] == 'complete') or not os.path.isfile(record['path']):
+                continue
+            if time.monotonic() >= deadline:
+                return True
+            if project_db is None:
+                project_db = store.open_project_db(root, env)
+                history_by_session, history_loose = _load_prompt_history(reader, env)
+            entry = session_file(record['path'], 'codex', session_id)
+            _import_entry(reader, 'codex', project_db, catalog, root, entry,
+                          history_by_session, history_loose, rebuild=outdated, env=env, deadline=deadline)
+            refreshed = store.get_file_state(catalog, 'codex', entry.path, session_id, root)
+            incomplete |= refreshed is not None and refreshed['status'] == 'partial'
+        return incomplete
+    finally:
+        if project_db is not None:
+            project_db.close()
         catalog.close()
 
 
