@@ -1,5 +1,5 @@
 ---
-status: active
+status: completed
 created: 2026-12-12
 brief: ../briefs/2026-12-12-codex-commentary-checkpoints.md
 ---
