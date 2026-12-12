@@ -16,9 +16,11 @@ candidate when the final answer has no valid checkpoint.
 
 After selecting a Codex session, the normal resume command refreshes any old
 checkpoint cursors for that session's own catalogued rollout files. It reuses
-the ordinary importer and its idempotent writes, and resumes partial imports
-within a bounded time. Keep that repair separate from the catalog-wide import.
-Preserve the user's closing answer and reconciliation state.
+the importer's checkpoint writes and resumes partial checkpoint replay with
+the existing reader's cooperative parsing deadline. File reads and decompression
+precede parsing and can outlast that deadline. Keep the replay separate from
+the catalog-wide import and preserve the indexed closing answer, occupancy and
+reconciliation state.
 
 Ownership covers the Codex reader, the shared turn and importer contracts, the
 resume command, and focused regression coverage. Exercise a fresh import, an
