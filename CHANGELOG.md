@@ -8,6 +8,9 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+- Add `ai-update-features` for incremental customer feature catalogs from
+  local repositories and a platform register covering shared skill discovery.
+
 ## v9.13.1 — 2026-12-12
 
 - Recover Codex hand-offs written before the final answer, including in

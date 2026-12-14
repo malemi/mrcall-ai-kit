@@ -10,9 +10,34 @@ agents to decide and finish the work, and to ask you only for a credential, a
 payment or a choice you reserved. An experimental supervisor can follow other
 sessions; in its native trial it did not move the supervised work forward.
 
-[Get started](#get-started) · [Session memory](#remember-across-sessions) · [Commands](#commands-and-skills) ·
+[Coding platforms](#coding-platforms) · [Get started](#get-started) · [Session memory](#remember-across-sessions) · [Commands](#commands-and-skills) ·
 [Supervise sessions](#supervise-sessions) · [Documentation](docs/README.md) ·
 [Release notes](CHANGELOG.md)
+
+## Coding platforms
+
+This register distinguishes installer targets from clients that discover the
+same shared skill. Check each capability separately before relying on hooks,
+agent roles or session memory. Update this register when adding a client.
+
+| Platform | Installation and skill discovery | Verified for `ai-update-features` |
+|---|---|---|
+| Claude Code | `--environment claude` → `~/.claude/skills` | 2.1.323 lists the skill at initialization |
+| Codex | `--environment codex` → `~/.agents/skills` | 0.177.3 creates a catalog and evidence file |
+| OpenCode | `--environment opencode` → `~/.config/opencode/skills` | 2.5.0 lists the skill in its session commands |
+| Antigravity (`agy`) | Discovers `~/.agents/skills` | 1.5.30 lists the skill in its session commands |
+| Muse Code (`muse`) | Discovers `~/.agents/skills` | 1.4.28 reports the user skill enabled via `muse skills inspect ai-update-features` |
+
+For agy and Muse, an existing shared installation suffices. To install just
+this skill without configuring another client, run from the kit checkout
+with an unused destination, then start a fresh session.
+
+```bash
+mkdir -p ~/.agents/skills
+ln -sT "$PWD/shared/skills/ai-update-features" ~/.agents/skills/ai-update-features
+```
+
+This manual link is outside the installer's ownership manifest.
 
 ## What you get
 
@@ -20,7 +45,7 @@ sessions; in its native trial it did not move the supervised work forward.
 |---|---|---|
 | **Project memory** | Start from current repository context; reconcile documentation when work ends. | Claude Code, Codex, OpenCode |
 | **Reviewed delivery** | Use briefs, plans, independent reviews and recorded verification for substantial changes. | Claude Code, Codex, OpenCode (its `reviewer` role comes with `orchestration`) |
-| **Specialized agents** | Delegate execution, causal debugging, verification, planning and review to roles with explicit responsibilities. | Runtime-specific roles on all three clients |
+| **Specialized agents** | Delegate execution, causal debugging, verification, planning and review to roles with explicit responsibilities. | Runtime-specific roles on the three installer targets |
 | **Test pruning** | Remove redundant tests while preserving distinct functional risks and recording the reasons in repository memory. | Claude Code, Codex, OpenCode |
 | **Model budgets** | Select a budget for the kit's Claude/OpenCode roles and inspect their configured models. | Claude Code, OpenCode |
 | **Orchestration** | Run OpenCode's engineering-lead workflow for substantial implementation. | OpenCode |
@@ -48,14 +73,14 @@ The installer detects your tools and asks which features to install. It writes
 to your user configuration, never into your project repositories. Choose copy
 or symlink installation and how existing files should be handled.
 
-For a noninteractive documentation-harness installation on all three clients:
+For a noninteractive documentation-harness installation on the three installer targets:
 
 ```bash
 ./install.sh --environment all --features doc-harness \
   --mode copy --on-exist backup --yes
 ```
 
-The documentation harness includes `test-prune`. Optional features such as
+The documentation harness includes `test-prune` and `ai-update-features`. Optional features such as
 shortcuts, the router, supervision or memory are selected separately. Run
 `./install.sh --help` for the complete feature list, or add `--dry-run` to
 inspect an installation before applying it.
@@ -190,6 +215,27 @@ sudo or session migration; installation remains dormant until activation.
 
 [Setup, permissions, recovery and limits →](docs/supervision.md)
 
+## Update a customer feature catalog
+
+In Codex, start in the project that owns the catalog. For example, choose
+one of these first runs.
+
+```text
+$ai-update-features Review the last three months.
+$ai-update-features Use ../portal and ../desktop since 2026-01-01. Write in Italian.
+```
+
+The first run covers current capabilities. The date limits the search for
+news. Later, run `$ai-update-features` alone to review changes since each
+saved revision. The skill uses local committed snapshots. It separates
+customer copy in `docs/features.md` from internal evidence in
+`docs/.features-state.json`. Keep that evidence private. Review both before
+sharing anything. The skill sends nothing.
+
+For recurring choices, put sources, product mappings, audience, language
+and catalog path in the optional `docs/ai-update-features.md`.
+See the [settings example and workflow](shared/skills/ai-update-features/SKILL.md).
+
 ## Keep tests useful
 
 Invoke `test-prune` for a test-cleanup task, for example in Codex:
@@ -219,6 +265,7 @@ Claude Code and OpenCode.
 | `doc-create` | Create or explicitly migrate a repository's documentation harness. |
 | `doc-start` / `doc-end` | Load current context / reconcile and verify it. |
 | `doc-critic` | Check documentation claims against actual code and evidence. |
+| `ai-update-features` | [Refresh a customer feature catalog](#update-a-customer-feature-catalog) from local repositories. |
 | `test-prune` | Audit and consolidate tests with retained rationale. |
 | `nr` | Answer one question immediately, without the repository workflow for that turn. |
 | `av` | Restate the engineering-lead stance and resume the session's open work; only what the operator alone holds, or damage that cannot be undone, goes back to the operator. |
