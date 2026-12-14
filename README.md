@@ -107,12 +107,13 @@ python3 ~/.config/mrcall-ai-kit/recall on claude codex opencode
 
 Codex runs the kit's hooks only after you trust them once in its `/hooks` view.
 
-- **Hand over a full session.** Run `ai-new` (`/ai-new` in Claude Code,
-  `$ai-new` in Codex): the session writes its hand-off now and tells you what
-  to type next. Start a new session (`/clear` or `/new`) and run `ai-resume`
-  with the id it gave you, a session name, or nothing for the project's most
-  recent other session. The new session continues from the hand-off's next
-  step.
+- **Hand over a full session.** In Codex, run `$ai-new` and wait for the
+  hand-off. Start a new session with `/new`, then run `$ai-resume` without
+  arguments. In Claude Code, use `/ai-new`, `/clear`, then `/ai-resume`.
+  By default, Codex continues from the project's most recent other session.
+  Supply an ID or a session name to choose a specific session. Codex hand-offs
+  also work when the checkpoint and the closing instruction appear in separate
+  messages.
 - **Search the past.** Ask the session what you decided about something, or run
   `python3 ~/.config/mrcall-ai-kit/recall TERMS` yourself; `--operator` keeps
   your own messages only, `--all-projects` widens the search.

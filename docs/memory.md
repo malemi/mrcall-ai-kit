@@ -689,6 +689,15 @@ resume`'s own `_refresh` call (the same bounded top-up import every reading comm
 runs) is what makes that happen before the new session asks for it, so a hand-off recorded only
 after the writing session has actually ended is still found.
 
+In Codex, the hand-off can appear in assistant commentary while the final
+answer contains the resume instruction. The importer keeps a valid commentary
+checkpoint across incremental reads and preserves the closing answer. When both
+messages carry a valid hand-off, the final answer takes precedence. Both bare
+`$ai-resume` and an explicit ID use this rule. When the selected session's
+rollout was indexed by an older reader, resume replays its checkpoints and
+leaves the rest of the index intact. File reads and decompression can take
+the replay past its cooperative parsing deadline.
+
 `recall resume [ID-OR-NAME]` (and the matching `/ai-resume` command on Claude Code and OpenCode,
 `$ai-resume` skill on Codex) is the other half: with no argument, it takes the project's most
 recent OTHER session, full stop — "the most recent other session of the project" (plan), never
@@ -748,12 +757,6 @@ OpenCode's own `/ai-new`/`/ai-resume` commands install the same way; confirmed o
 fixture provider (native-probes, 2026-12-09), never with a real model, and are UNVERIFIED on
 that basis — distinct from the OpenCode memory plugin's own import, which IS verified with a
 real model in isolated homes (`docs/active-context.md`).
-
-A Codex hand-off can appear in assistant commentary before a separate final
-answer. A complete final-answer hand-off takes precedence over commentary.
-Resume catches up the selected session's older indexed rollout files with a
-checkpoint-only replay. Its parsing deadline is cooperative because file reads
-and decompression precede parsing.
 
 **Real-model compliance.** Claude Code complies, repeatedly: a real `claude-opus-5-5` session,
 run with no threshold override, under this module's own default resolution at the time (window
