@@ -8,6 +8,8 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+## v9.14.0 — 2026-12-14
+
 - Add `ai-update-features` for incremental customer feature catalogs from
   local repositories and a platform register covering shared skill discovery.
 
