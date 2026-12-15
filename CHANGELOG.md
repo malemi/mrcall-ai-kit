@@ -8,6 +8,8 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+## v9.15.0 — 2026-12-15
+
 - Add `get.sh`, a POSIX `sh` bootstrapper for `curl -fsSL ... | sh` installs
   with client detection, `/dev/tty` prompts when piped, non-interactive flags
   (`--clients`, `--activate-memory`, `--no-activate-memory`, `--yes`, `--dry-run`),
