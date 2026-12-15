@@ -1,18 +1,133 @@
-# MrCall AI-Kit
+<div align="center">
 
-Project memory and reviewed delivery for **Claude Code**, **Codex** and
-**OpenCode**.
+# PA²S
 
-AI-Kit installs reusable commands, skills and agent roles into the coding tools
-you already use. Repository documentation carries context between sessions, and
-review workflows connect changes to evidence. Its managed instructions tell
-agents to decide and finish the work, and to ask you only for a credential, a
-payment or a choice you reserved. An experimental supervisor can follow other
-sessions; in its native trial it did not move the supervised work forward.
+**PERSISTENT AGENTS ACROSS SESSIONS**
 
-[Coding platforms](#coding-platforms) · [Get started](#get-started) · [Session memory](#remember-across-sessions) · [Commands](#commands-and-skills) ·
-[Supervise sessions](#supervise-sessions) · [Documentation](docs/README.md) ·
-[Release notes](CHANGELOG.md)
+## YOUR AGENT FORGOT. 🔴 WE DIDN’T.
+
+Pick up work in a fresh coding session. Keep decisions in the repository
+and searchable session history on your machine.
+
+[**Install**](#install)　·　[Try a handoff](#try-a-handoff)　·　[Platforms](#coding-platforms)　·　[Explore PA²S](docs/pa2s.md)　·　[Documentation](docs/README.md)
+
+</div>
+
+<a id="get-started"></a>
+
+## Install
+
+### 1. Download and run
+
+For **Claude Code, Codex or OpenCode**, open a Linux terminal with Bash,
+Git, Python 3, curl and tar. Run this from a directory where you want a
+new `pa2s` folder. Use your own account, without sudo. The command downloads
+[release v9.14.0](https://github.com/malemi/mrcall-ai-kit/releases/tag/v9.14.0)
+and starts its [installer](https://github.com/malemi/mrcall-ai-kit/blob/v9.14.0/install.sh).
+
+```bash
+mkdir pa2s && \
+  curl -fsSL https://github.com/malemi/mrcall-ai-kit/archive/refs/tags/v9.14.0.tar.gz | \
+  tar -xz -C pa2s --strip-components=1 && \
+  cd pa2s && \
+  ./install.sh --features doc-harness,memory --mode copy --on-exist backup
+```
+
+Choose your coding clients and review the plan before answering **yes** to
+`Proceed?`. This copies the project workflows and memory tools into your
+user configuration and backs up files it replaces. Session recording stays
+off on a fresh install until step 2.
+
+PA²S ships as `mrcall-ai-kit`. The repository and configuration paths use
+that name. **Only using agy or Muse?** [Install a shared skill instead](#coding-platforms).
+
+<details>
+<summary><strong>Prefer Git or a noninteractive install?</strong></summary>
+
+Use this alternative to step 1 if you want to inspect the installer,
+keep a Git checkout for updates or select a client without prompts.
+
+```bash
+git clone https://github.com/malemi/mrcall-ai-kit.git
+cd mrcall-ai-kit
+./install.sh --help
+```
+
+Set `client` to `codex`, `claude`, `opencode` or `all`. Remove `--dry-run`
+after checking the preview. With `--yes` the real install skips confirmation.
+
+```bash
+client=codex
+./install.sh --environment "$client" --features doc-harness,memory \
+  --mode copy --on-exist backup --yes --dry-run
+```
+
+Use `--features doc-harness` alone if you only want project documentation
+and review workflows. Skip memory activation and go to [project setup](#project-setup).
+
+</details>
+
+### 2. Turn on session memory
+
+Skip this step if you only want the documentation workflow. Enabling memory
+registers hooks or a plugin for the selected client. Sessions can include
+sensitive text. [Review what gets stored](docs/memory.md) before enabling it.
+
+Run **one** activation command for the clients you installed.
+
+| Client | Terminal command |
+|---|---|
+| Codex | `python3 ~/.config/mrcall-ai-kit/recall on codex` |
+| Claude Code | `python3 ~/.config/mrcall-ai-kit/recall on claude` |
+| OpenCode | `python3 ~/.config/mrcall-ai-kit/recall on opencode` |
+| All three | `python3 ~/.config/mrcall-ai-kit/recall on claude codex opencode` |
+
+**Codex users** should start a new Codex session, open `/hooks`, review the
+kit’s hooks and trust them before the first handoff.
+
+### 3. Check your installation
+
+In a terminal, switch to **your own Git repository** and run the following command.
+
+```bash
+python3 ~/.config/mrcall-ai-kit/recall status
+```
+
+Under `Activation`, look for `'enabled': True` for your client and follow any
+`todo` instructions. Empty counts are normal before your first session.
+
+### Project setup
+
+Start a fresh client session in your project. To add project documentation and review
+workflows, invoke `$doc-create` in Codex or `/doc-create` in Claude Code or
+OpenCode. This separate step writes project files. Review any migration
+proposal for existing documentation.
+
+## Try a handoff
+
+In a disposable project, ask your agent to remember a small decision.
+
+```text
+We chose CSV for the first export. Our next task is to test commas in names.
+Summarize the decision without editing any files.
+```
+
+Then use the following commands **inside your coding client**. Wait for
+the handoff to finish before starting a fresh session in the same project.
+
+| Client | Save | Fresh context | Resume |
+|---|---|---|---|
+| Codex | `$ai-new` | `/new` | `$ai-resume` |
+| Claude Code | `/ai-new` | `/clear` | `/ai-resume` |
+
+The new session should recover the CSV choice and the test for commas.
+To select a specific session in Codex, use `$ai-resume SESSION_ID`.
+Codex can recover a checkpoint even when the closing instruction appears
+in a separate assistant message.
+If a command is missing, restart the client and check that you installed
+`memory` for that client. [Troubleshooting and measured support](docs/memory.md)
+
+---
 
 ## Coding platforms
 
@@ -28,8 +143,8 @@ agent roles or session memory. Update this register when adding a client.
 | Antigravity (`agy`) | Discovers `~/.agents/skills` | 1.5.30 lists the skill in its session commands |
 | Muse Code (`muse`) | Discovers `~/.agents/skills` | 1.4.28 reports the user skill enabled via `muse skills inspect ai-update-features` |
 
-For agy and Muse, an existing shared installation suffices. To install just
-this skill without configuring another client, run from the kit checkout
+For agy and Muse, a shared installation of this skill suffices. To install just
+this skill without configuring another client, run from the [Git checkout](#install)
 with an unused destination, then start a fresh session.
 
 ```bash
@@ -41,6 +156,15 @@ This manual link is outside the installer's ownership manifest.
 
 ## What you get
 
+**Two kinds of memory** keep a project moving.
+
+| On your machine | In your repository |
+|---|---|
+| Session history, searches and handoffs | Briefs, decisions, plans and review evidence |
+| Resume your own work with `ai-resume` | Share reviewed project context by committing it |
+| Stays local when a teammate pulls | Travels with the project across clients and contributors |
+
+
 | Capability | What it does | Available in |
 |---|---|---|
 | **Project memory** | Start from current repository context; reconcile documentation when work ends. | Claude Code, Codex, OpenCode |
@@ -50,7 +174,7 @@ This manual link is outside the installer's ownership manifest.
 | **Model budgets** | Select a budget for the kit's Claude/OpenCode roles and inspect their configured models. | Claude Code, OpenCode |
 | **Orchestration** | Run OpenCode's engineering-lead workflow for substantial implementation. | OpenCode |
 | **Session router** | Opt into model routing and a shared session-memory file. | Claude Code |
-| **Session memory** (`recall`, `ai-new`, `ai-resume`) | Keep a private, per-machine record of every session in every client; search what the operator said, decided and corrected; hand a full session over to a fresh one without a session id. | Claude Code, Codex, OpenCode² |
+| **Session memory** (`recall`, `ai-new`, `ai-resume`) | Keep a private, per-machine record of sessions from enabled clients; search what the operator said, decided and corrected; hand a full session over to a fresh one without a session id. | Claude Code, Codex, OpenCode² |
 | **Persistent supervision** (experimental) | Observe connected sessions on a real clock, record decisions and spend, and send next actions to their leads. | Codex, Claude Code¹ |
 
 ¹ The Claude supervisor adapter runs on **Linux** with the client's peer
@@ -60,39 +184,6 @@ See [supervision setup and measured support](docs/supervision.md).
 
 ² `ai-new` and `ai-resume` are verified with a real model on Claude Code and
 Codex; on OpenCode they are installed and not yet verified with a real model.
-
-## Get started
-
-```bash
-git clone https://github.com/malemi/mrcall-ai-kit.git
-cd mrcall-ai-kit
-./install.sh
-```
-
-The installer detects your tools and asks which features to install. It writes
-to your user configuration, never into your project repositories. Choose copy
-or symlink installation and how existing files should be handled.
-
-For a noninteractive documentation-harness installation on the three installer targets:
-
-```bash
-./install.sh --environment all --features doc-harness \
-  --mode copy --on-exist backup --yes
-```
-
-The documentation harness includes `test-prune` and `ai-update-features`. Optional features such as
-shortcuts, the router, supervision or memory are selected separately. Run
-`./install.sh --help` for the complete feature list, or add `--dry-run` to
-inspect an installation before applying it.
-
-Then open a fresh coding session in your project and invoke `doc-create`:
-`$doc-create` in Codex, `/doc-create` in Claude Code or OpenCode. It creates the
-repository's `docs/` harness or guides an explicitly requested migration.
-Existing customized instructions require a preservation proposal before adoption.
-
-Once configured, repository instructions direct the lead to load context before
-investigation and reconcile it before delivering changes. You can also invoke
-`doc-start` and `doc-end` explicitly.
 
 ## Work with project memory
 
@@ -120,25 +211,13 @@ force a client to run a workflow it skips. See the
 
 ## Remember across sessions
 
-The `memory` feature keeps a private record of every session the three clients
-run, per project and outside the repository: the operator's messages word for
-word, the final answers, the files changed and the commands run. Hooks update
-it at every turn end, so it does not depend on anyone running `doc-end`.
+The `memory` feature keeps a private record for each project outside the
+repository. It includes your messages, the final answers, files changed
+and commands run. Enabled hooks update the record at the end of a turn,
+independently of `doc-end`.
 
-```bash
-./install.sh --environment all --features memory --mode copy --on-exist backup --yes
-python3 ~/.config/mrcall-ai-kit/recall on claude codex opencode
-```
+[Install and activate memory](#install) · [Try a handoff](#try-a-handoff)
 
-Codex runs the kit's hooks only after you trust them once in its `/hooks` view.
-
-- **Hand over a full session.** In Codex, run `$ai-new` and wait for the
-  hand-off. Start a new session with `/new`, then run `$ai-resume` without
-  arguments. In Claude Code, use `/ai-new`, `/clear`, then `/ai-resume`.
-  By default, Codex continues from the project's most recent other session.
-  Supply an ID or a session name to choose a specific session. Codex hand-offs
-  also work when the checkpoint and the closing instruction appear in separate
-  messages.
 - **Search the past.** Ask the session what you decided about something, or run
   `python3 ~/.config/mrcall-ai-kit/recall TERMS` yourself; `--operator` keeps
   your own messages only, `--all-projects` widens the search.
@@ -272,7 +351,7 @@ Claude Code and OpenCode.
 | `sc` | Re-read an answer against the installed checklist. |
 | `verification-warnings` | Inspect missing or stale check receipts; optionally enable runtime notifications. |
 | `scope-guard` | Manage optional protection for marked Markdown documents. |
-| `recall` | Search this project's record of earlier sessions, across every client, for what the operator said, decided or corrected. The command works once installed; the hooks and the plugin that keep the record current are dormant until `recall on`. |
+| `recall` | Search this project's record of earlier sessions, across enabled clients, for what the operator said, decided or corrected. The command works once installed; the hooks and the plugin that keep the record current are dormant until `recall on`. |
 | `ai-new` | Make the running session write its hand-off now, then tell you how to resume it in a new session. |
 | `ai-resume` | Continue in a new session from an earlier one's hand-off: by id, id prefix, name, or the most recent other session. |
 | `supervisor` | Supervise connected Codex or Claude sessions (experimental); manage tasks, memory and detachment. |
@@ -304,10 +383,15 @@ divergence, separates observations from hypotheses and hands a diagnosis to
 
 ## Update or uninstall
 
-Pull the kit's updates, then rerun the installer for the clients and features
-you use. Copy installations need an explicit refresh. Symlinks expose source
+For a Git checkout, run `git pull --ff-only` in the kit directory. For an
+archive install, download the new release into a fresh directory. Rerun the
+installer for the same clients and features with `--on-exist backup`.
+Copy installations need an explicit refresh. Symlinks expose source
 changes immediately but do not install newly added files. Start fresh sessions
 to load newly installed instructions and skills.
+
+To remove the kit, preview the changes from the kit directory. Run the
+second command only when you are ready to uninstall.
 
 ```bash
 ./uninstall.sh --dry-run

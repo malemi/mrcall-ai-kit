@@ -20,6 +20,8 @@ Do not duplicate that inventory here.
 
 ## Durable
 
+- [PA²S](pa2s.md) — a worked example of project continuity, local memory and review across sessions.
+
 - [`session-recall.md`](session-recall.md) — native recall experiment, its scoring and private replay, and the second protocol the memory measurement runs under on Claude Code and Codex.
 - [`memory.md`](memory.md) — the `recall` command, the per-project session
   store, activation, startup integration and measured per-client support.
