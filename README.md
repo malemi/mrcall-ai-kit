@@ -103,7 +103,7 @@ What else ships with the kit:
 
 - **Reviewed delivery (`doc-start` / `doc-end`)** — loads repository context at the start of work, gates substantial changes through a brief, independent review, execution plan, and final verification (`doc-critic`), and updates the docs baseline only after checks pass.
 - **Dedicated roles (`execute`, `debugger`, `verify`, `reviewer`, `plan`)** — separate investigation, causal root-cause debugging, implementation, and adversarial review.
-- **Extra workflows** — `ai-update-features` (customer feature catalogs from local Git history), `test-prune` (consolidate redundant tests safely), `/ai-budget` & `/router` (Claude/OpenCode model budgets), `/orchestrator` (OpenCode lead workflow), and experimental same-runtime `supervisor` (Claude Code, Codex).
+- **Extra workflows** — `ai-update-features` (customer feature catalogs from local Git history), `test-prune` (consolidate redundant tests safely), `/ai-budget` (Claude/OpenCode model budgets), `/router` (Claude Code opt-in router), `/orchestrator` (OpenCode lead workflow), and experimental same-runtime `supervisor` (Claude Code, Codex).
 
 ---
 
@@ -112,10 +112,10 @@ What else ships with the kit:
 | Platform | Install method | Handoffs & local recall | Project workflow & roles |
 |---|---|---|---|
 | **Claude Code** | `get.sh --clients claude` | `/ai-new`, `/ai-resume`, `recall`, hooks (real-model verified) | `/doc-create`, `/doc-start`, `/doc-end`, `doc-critic`, budget roles, `/router` |
-| **Codex** | `get.sh --clients codex` | `$ai-new`, `$ai-resume`, `$recall`, hooks via `/hooks` trust (real-model verified) | `$doc-create`, `$doc-start`, `$doc-end`, `$doc-critic`, session-model TOML roles |
+| **Codex** | `get.sh --clients codex` | `$ai-new`, `$ai-resume`, `$recall`, hooks via `/hooks` trust (real-model handoff verified; auto-checkpoint opt-in) | `$doc-create`, `$doc-start`, `$doc-end`, `$doc-critic`, session-model TOML roles |
 | **OpenCode** | `get.sh --clients opencode` | `/ai-new`, `/ai-resume`, `/recall`, plugin (`ai-new`/`ai-resume` unverified¹) | `/doc-create`, `/doc-start`, `/doc-end`, `doc-critic`, roles, `/orchestrator` |
-| **Antigravity (`agy`)** | Discovers `~/.agents/skills` | — | Shared skills (`doc-start`, `doc-end`, `doc-critic`, `test-prune`, `ai-update-features`) |
-| **Muse Code (`muse`)** | Discovers `~/.agents/skills` | — | Shared skills (`doc-start`, `doc-end`, `doc-critic`, `test-prune`, `ai-update-features`) |
+| **Antigravity (`agy`)** | Discovers `~/.agents/skills` | — | Shared skills (`ai-update-features` verified; `doc-critic`, `test-prune` in `~/.agents/skills`) |
+| **Muse Code (`muse`)** | Discovers `~/.agents/skills` | — | Shared skills (`ai-update-features` verified; `doc-critic`, `test-prune` in `~/.agents/skills`) |
 
 See [`docs/platforms.md`](docs/platforms.md) for verified versions, exact directories, and capability boundaries.
 

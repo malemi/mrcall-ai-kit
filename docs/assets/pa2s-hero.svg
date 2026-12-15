@@ -57,8 +57,8 @@
     <text x="26" y="82" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Goal:</text>
     <text x="90" y="82" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Stop duplicate checkout receipts</text>
 
-    <text x="26" y="118" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Ruled out:</text>
-    <text x="122" y="118" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Payment gateway charges once</text>
+    <text x="26" y="118" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Rejected:</text>
+    <text x="114" y="118" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Gateway patch (charges once)</text>
 
     <text x="26" y="154" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">State:</text>
     <text x="96" y="154" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Retry test reproduced 2 emails</text>

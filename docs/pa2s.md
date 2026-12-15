@@ -36,12 +36,15 @@ dropped the nuance that mattered.
 
 Imagine a checkout service that sends two receipts whenever a payment request
 is retried. At the end of a long debugging session, type `/ai-new` (Claude Code)
-or `$ai-new` (Codex). The agent writes a structured handoff:
+or `$ai-new` (Codex). The agent writes a structured seven-field handoff:
 
-- **Reproduced** — Retrying a successful payment sends a second receipt.
-- **Ruled out** — The payment gateway only charges the card once.
+- **Goal** — One payment produces one receipt, even on retry.
+- **Constraints** — Keep the payment gateway idempotency key untouched.
+- **Decided** — Reproduce via the retry integration test before changing workers.
+- **Rejected** — Patching the payment service (it already charges the card once).
+- **State** — Retry test reproduces two receipt emails reliably.
 - **Next** — Check whether both requests enqueue a notification job.
-- **Done when** — One payment produces one receipt, even on retry.
+- **Ask** — None.
 
 Next morning, open a fresh session in the same project and type `/ai-resume` or
 `$ai-resume`. No session ID to paste: the agent loads yesterday’s handoff and
