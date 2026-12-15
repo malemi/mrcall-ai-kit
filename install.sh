@@ -21,7 +21,7 @@ set -euo pipefail
 #              migrate-from-cc
 #
 # Flags (any provided value skips its prompt):
-#   --environment claude|codex|opencode|all|both
+#   --environment claude|codex|opencode|all|both (or comma-separated list, e.g. claude,codex)
 #   --features    doc-harness,orchestration,workers,migrate,router,reread,scope-guard,verification-warnings,supervision,memory,shortcuts (or: all)
 #   --activate-scope-guard claude|codex|opencode|all (explicit hook opt-in)
 #   --mode        symlink|copy
@@ -61,17 +61,18 @@ print_help() {
 mrcall-ai-kit installer — global AI-tool config for Claude Code, Codex, and/or OpenCode.
 Interactive by default; pass flags for non-interactive / CI use.
 
-Usage: ./install.sh [--environment claude|codex|opencode|all|both] [--features LIST|all]
+Usage: ./install.sh [--environment LIST] [--features LIST|all]
                     [--mode symlink|copy] [--on-exist skip|overwrite|backup]
                     [--activate-scope-guard RUNTIMES|all]
                     [--activate-verification-warnings RUNTIMES|all]
                     [--yes] [--dry-run] [--help]
 
-  --environment: which AI tools to install for. claude, codex, opencode, or a
-              shorthand: both = Claude Code + OpenCode, all = all three. A
-              runtime you do not have installed is harmless — the files land in
-              its config directory and nothing reads them until it exists.
-              Features that only make sense elsewhere are skipped with a note.
+  --environment: which AI tools to install for. claude, codex, opencode, a
+              comma-separated combination (e.g. claude,codex), or a shorthand:
+              both = Claude Code + OpenCode, all = all three. A runtime you do
+              not have installed is harmless — the files land in its config
+              directory and nothing reads them until it exists. Features that
+              only make sense elsewhere are skipped with a note.
   --features: doc-harness, orchestration, workers, migrate, router, reread, scope-guard,
               verification-warnings, supervision, memory, shortcuts (comma list, or: all). Each is described below.
   --activate-scope-guard: explicitly register scope-guard hooks/plugins for a
@@ -246,14 +247,17 @@ echo
 # ── Resolve environment(s) ─────────────────────────────────────────────────
 WANT_CC=false ; WANT_CODEX=false ; WANT_OC=false
 if [[ -n "$ENVIRONMENT" ]]; then
-  case "$ENVIRONMENT" in
-    claude)   WANT_CC=true ;;
-    codex)    WANT_CODEX=true ;;
-    opencode) WANT_OC=true ;;
-    both)     WANT_CC=true; WANT_OC=true ;;
-    all)      WANT_CC=true; WANT_CODEX=true; WANT_OC=true ;;
-    *) echo "--environment must be claude|codex|opencode|all|both" >&2; exit 1 ;;
-  esac
+  IFS=',' read -r -a requested_envs <<< "$ENVIRONMENT"
+  for env_item in "${requested_envs[@]}"; do
+    case "$env_item" in
+      claude)   WANT_CC=true ;;
+      codex)    WANT_CODEX=true ;;
+      opencode) WANT_OC=true ;;
+      both)     WANT_CC=true; WANT_OC=true ;;
+      all)      WANT_CC=true; WANT_CODEX=true; WANT_OC=true ;;
+      *) echo "--environment must be claude, codex, opencode, both, all, or a comma-separated combination" >&2; exit 1 ;;
+    esac
+  done
 else
   need_tty_or_flag "--environment"
   ask_yn "Install for Claude Code?" "$([[ -d $CC_DIR ]] && echo y || echo n)" && WANT_CC=true

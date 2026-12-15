@@ -170,7 +170,7 @@ Codex and Claude persistent session supervision is documented in [`docs/supervis
 - `opencode/` — OpenCode-only: orchestration and its leads, the role agents
   (both rendered once per budget under `agents/<budget>/`), watchdog, and
   migration tooling.
-- `install.sh` / `uninstall.sh` — global installer / uninstaller.
+- `get.sh` / `install.sh` / `uninstall.sh` — one-line curl bootstrapper, global installer, and uninstaller.
 - `CHANGELOG.md` — release notes per version. `doc-end` cuts a release through
   `shared/scripts/release.sh` after every passing closure whose `Unreleased` is not
   empty, unless the operator withholds it (rule and

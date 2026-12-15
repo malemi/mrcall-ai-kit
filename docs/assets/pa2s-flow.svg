@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-labelledby="pa2s-flow-title pa2s-flow-desc">
+  <title id="pa2s-flow-title">How PA²S carries work across sessions</title>
+  <desc id="pa2s-flow-desc">Three steps: 01 Save a handoff with /ai-new or $ai-new; 02 Switch context or client with repo briefs and local memory; 03 Resume from Next with /ai-resume or $ai-resume.</desc>
+
+  <rect x="0" y="0" width="1200" height="280" fill="#fffdf7" />
+  <rect x="8" y="8" width="1184" height="264" fill="none" stroke="#131313" stroke-width="2.5" />
+
+  <!-- Step 01: SAVE (Yellow) -->
+  <g transform="translate(34 32)">
+    <rect x="7" y="7" width="336" height="212" fill="#131313" />
+    <rect x="0" y="0" width="336" height="212" fill="#ffe142" stroke="#131313" stroke-width="3" />
+    <text x="22" y="32" font-family="'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#131313">01 · END OF SESSION</text>
+    <text x="22" y="76" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="40" fill="#131313">SAVE HANDOFF</text>
+    <rect x="22" y="94" width="218" height="30" fill="#131313" />
+    <text x="34" y="114" font-family="'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#ffe142">/ai-new  or  $ai-new</text>
+    <text x="22" y="152" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#131313">Writes Goal, Decided, Rejected,</text>
+    <text x="22" y="174" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#131313">State, and Next before you close.</text>
+    <text x="22" y="198" font-family="'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="700" fill="#575757">No manual copy-paste required.</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <g transform="translate(384 126)">
+    <line x1="0" y1="12" x2="32" y2="12" stroke="#131313" stroke-width="4" />
+    <polygon points="28,2 46,12 28,22" fill="#131313" />
+  </g>
+
+  <!-- Step 02: SWITCH (Cobalt) -->
+  <g transform="translate(432 32)">
+    <rect x="7" y="7" width="336" height="212" fill="#131313" />
+    <rect x="0" y="0" width="336" height="212" fill="#153dee" stroke="#131313" stroke-width="3" />
+    <text x="22" y="32" font-family="'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#ffe142">02 · CLEAR OR SWITCH</text>
+    <text x="22" y="76" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="40" fill="#fffdf7">KEEP CONTEXT</text>
+    <rect x="22" y="94" width="248" height="30" fill="#fffdf7" stroke="#131313" stroke-width="2" />
+    <text x="34" y="114" font-family="'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#131313">/clear · /new · git push</text>
+    <text x="22" y="152" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#fffdf7">Repo holds briefs, plans &amp; decisions.</text>
+    <text x="22" y="174" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#fffdf7">Your machine keeps private recall</text>
+    <text x="22" y="196" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#e7ecff">across Claude Code, Codex &amp; OpenCode.</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <g transform="translate(782 126)">
+    <line x1="0" y1="12" x2="32" y2="12" stroke="#131313" stroke-width="4" />
+    <polygon points="28,2 46,12 28,22" fill="#131313" />
+  </g>
+
+  <!-- Step 03: RESUME (Red) -->
+  <g transform="translate(830 32)">
+    <rect x="7" y="7" width="336" height="212" fill="#131313" />
+    <rect x="0" y="0" width="336" height="212" fill="#ed3426" stroke="#131313" stroke-width="3" />
+    <text x="22" y="32" font-family="'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#ffe142">03 · FRESH SESSION</text>
+    <text x="22" y="76" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="40" fill="#fffdf7">PICK UP AT NEXT</text>
+    <rect x="22" y="94" width="250" height="30" fill="#131313" />
+    <text x="34" y="114" font-family="'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#fffdf7">/ai-resume  or  $ai-resume</text>
+    <text x="22" y="152" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#fffdf7">Finds the last session automatically</text>
+    <text x="22" y="174" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#fffdf7">(no ID needed), restores constraints,</text>
+    <text x="22" y="196" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#ffe142">and continues from Next.</text>
+  </g>
+</svg>

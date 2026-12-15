@@ -25,7 +25,11 @@ memory health advisory for recent hook failures, a lost registration or an unrea
 (`python3 ~/.config/mrcall-ai-kit/doc-check.py --repo . --startup --json`, `advisories.memory`).
 `ai-new` records an explicit hand-off. `ai-resume` can reopen the most recent other
 project session without an ID. The explicit round trip has native evidence on
-Claude Code and Codex. Automatic continuity at every start remains open.
+Claude Code and Codex; OpenCode's `/ai-new` and `/ai-resume` install and remain
+unverified with a real model. `get.sh` provides a POSIX `curl | sh` bootstrapper
+over `install.sh` (which accepts comma-separated `--environment` lists while
+keeping `memory` dormant by default); client capabilities live in
+[the platform register](platforms.md). Automatic continuity at every start remains open.
 
 The supervision controller and the debugger role are installed locally. Python
 observes Codex and Claude Code sessions, keeps a trigger clock, measures closures

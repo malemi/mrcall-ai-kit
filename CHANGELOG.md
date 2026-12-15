@@ -8,6 +8,17 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+- Add `get.sh`, a POSIX `sh` bootstrapper for `curl -fsSL ... | sh` installs
+  with client detection, `/dev/tty` prompts when piped, non-interactive flags
+  (`--clients`, `--activate-memory`, `--no-activate-memory`, `--yes`, `--dry-run`),
+  explicit `recall on` client activation, and non-Git-dependent verification.
+- Extend `install.sh --environment` to accept comma-separated client lists
+  (`claude,codex,opencode`) while keeping `memory` dormant by default.
+- Redesign `README.md` and `docs/pa2s.md` around one-line install and agent-native
+  handoffs, add pop-editorial SVG visuals (`docs/assets/pa2s-hero.svg`,
+  `docs/assets/pa2s-flow.svg`), and split platform capability tracking into
+  `docs/platforms.md`.
+
 ## v9.14.0 — 2026-12-14
 
 - Add `ai-update-features` for incremental customer feature catalogs from

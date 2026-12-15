@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-labelledby="pa2s-hero-title pa2s-hero-desc">
+  <title id="pa2s-hero-title">PA²S — Persistent Agents Across Sessions</title>
+  <desc id="pa2s-hero-desc">Pop-editorial banner: Your agent forgot. We didn't. Handoffs, local session memory, and reviewed project workflows across Claude Code, Codex, and OpenCode.</desc>
+  <defs>
+    <pattern id="halftone" width="10" height="10" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.3" fill="#131313" fill-opacity="0.14" />
+    </pattern>
+    <pattern id="halftone-light" width="10" height="10" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#fffdf7" fill-opacity="0.18" />
+    </pattern>
+  </defs>
+
+  <!-- Paper canvas & outer ink frame -->
+  <rect x="0" y="0" width="1200" height="430" fill="#fffdf7" />
+  <rect x="8" y="8" width="1184" height="414" fill="none" stroke="#131313" stroke-width="3" />
+
+  <!-- Editorial top bar -->
+  <line x1="8" y1="54" x2="1192" y2="54" stroke="#131313" stroke-width="2.5" />
+  <circle cx="34" cy="31" r="7" fill="#ed3426" stroke="#131313" stroke-width="2" />
+  <text x="52" y="36" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="2.2" fill="#131313">PA²S · PERSISTENT AGENTS ACROSS SESSIONS</text>
+  <text x="1166" y="36" text-anchor="end" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.8" fill="#575757">CLAUDE CODE · CODEX · OPENCODE</text>
+
+  <!-- Left editorial headline & subtitle -->
+  <text x="44" y="140" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="78" letter-spacing="1" fill="#131313">YOUR AGENT</text>
+  <text x="44" y="218" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="78" letter-spacing="1" fill="#131313">FORGOT<tspan fill="#ed3426">.</tspan></text>
+  <text x="44" y="296" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="78" letter-spacing="1" fill="#153dee">WE DIDN’T<tspan fill="#ed3426">.</tspan></text>
+
+  <text x="46" y="338" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="500" fill="#131313">Handoffs, local session recall, and reviewed repo workflows</text>
+  <text x="46" y="364" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="500" fill="#575757">that survive /clear, /new, and switching tools.</text>
+
+  <!-- Bottom pills -->
+  <rect x="46" y="382" width="118" height="26" fill="#ed3426" stroke="#131313" stroke-width="2" />
+  <text x="105" y="400" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#fffdf7">curl | sh</text>
+
+  <rect x="176" y="382" width="154" height="26" fill="#ffe142" stroke="#131313" stroke-width="2" />
+  <text x="253" y="400" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#131313">NO DAEMON NEEDED</text>
+
+  <rect x="342" y="382" width="214" height="26" fill="#fffdf7" stroke="#131313" stroke-width="2" />
+  <text x="449" y="400" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#131313">YOUR MACHINE + YOUR GIT</text>
+
+  <!-- Right tilted handoff print card -->
+  <g transform="translate(650 84) rotate(2.2)">
+    <!-- Hard offset shadow -->
+    <rect x="12" y="12" width="490" height="288" fill="#131313" />
+    <!-- Cobalt poster card -->
+    <rect x="0" y="0" width="490" height="288" fill="#153dee" stroke="#131313" stroke-width="3" />
+    <!-- Halftone accent corner -->
+    <rect x="330" y="0" width="160" height="288" fill="url(#halftone-light)" />
+
+    <!-- Card header strip -->
+    <rect x="0" y="0" width="490" height="44" fill="#131313" />
+    <circle cx="24" cy="22" r="6" fill="#ed3426" />
+    <circle cx="44" cy="22" r="6" fill="#ffe142" />
+    <text x="66" y="27" font-family="'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#fffdf7">## HAND-OFF  ·  9:02 AM</text>
+
+    <!-- Card content -->
+    <text x="26" y="82" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Goal:</text>
+    <text x="90" y="82" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Stop duplicate checkout receipts</text>
+
+    <text x="26" y="118" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Ruled out:</text>
+    <text x="122" y="118" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Payment gateway charges once</text>
+
+    <text x="26" y="154" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">State:</text>
+    <text x="96" y="154" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Retry test reproduced 2 emails</text>
+
+    <line x1="26" y1="176" x2="464" y2="176" stroke="#fffdf7" stroke-opacity="0.35" stroke-width="1.5" />
+
+    <text x="26" y="206" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Next:</text>
+    <text x="86" y="206" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#fffdf7">Check retry idempotency in queue</text>
+
+    <text x="26" y="236" font-family="'DejaVu Sans Mono', monospace" font-size="13" fill="#e7ecff">$ai-resume  /  /ai-resume</text>
+  </g>
+
+  <!-- Tilted yellow RESUMED stamp -->
+  <g transform="translate(970 330) rotate(-7)">
+    <rect x="4" y="4" width="184" height="52" fill="#131313" />
+    <rect x="0" y="0" width="184" height="52" fill="#ffe142" stroke="#131313" stroke-width="3" />
+    <text x="92" y="37" text-anchor="middle" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="30" letter-spacing="2" fill="#131313">RESUMED</text>
+  </g>
+</svg>

@@ -1,96 +1,126 @@
 # PA²S · Persistent Agents Across Sessions
 
-**[Install PA²S](../README.md#install)　/　[Check your coding tool](../README.md#coding-platforms)　/　[Read the docs](README.md)**
+**[Install in one line](../README.md#install) · [Try in 60s](../README.md#try-it-in-60-seconds) · [Platforms](platforms.md) · [Docs](README.md)**
 
-# YOUR AGENT FORGOT. 🔴
-# WE DIDN’T.
+<div align="center">
+  <img src="assets/pa2s-flow.svg" alt="Save with /ai-new or $ai-new, keep context across /clear or git push, resume from Next with /ai-resume or $ai-resume" width="100%" />
+</div>
 
-At 6:04 yesterday you finally found the failing test. At 9:02 this morning
-your new coding session asks what you’re working on.
+At 6:04 yesterday you finally reproduced the bug. At 9:02 this morning a fresh
+coding session asks what you are working on.
 
-You can spend the next ten minutes explaining yesterday. Or you can give
-the next session a handoff.
+You can spend ten minutes re-explaining yesterday, or you can pick up straight
+from the next step.
 
 ---
 
-## 01　MEMORY.　● REC
+## 01 · MEMORY — *“What did we actually decide?”*
 
-**What did we actually decide?**
+When a project has session memory, PA²S indexes your conversations privately on
+your machine across **Claude Code**, **Codex**, and **OpenCode**. Instead of
+hunting through scrollback, just ask your agent:
 
-In a project with session memory enabled, the kit records exchanges on your
-machine. Search your own words when a summary leaves out the one exception
-that mattered.
-
-```bash
-python3 ~/.config/mrcall-ai-kit/recall "duplicate invoice"
+```text
+What did we decide yesterday about duplicate checkout invoices, and what did I reject?
 ```
+
+Your agent calls its installed `recall` skill, checks your own words alongside
+past answers, and brings back the exact decision — even if a compact summary
+dropped the nuance that mattered.
 
 [What gets stored and where](memory.md)
 
-## 02　CONTINUITY.　▶ PLAY
+---
 
-**The test still fails. Good. We know where to start.**
+## 02 · CONTINUITY — *“The test still fails. Good. We know where to start.”*
 
-Imagine a checkout that sends two receipts when a request is retried.
-A useful handoff might read like this.
+Imagine a checkout service that sends two receipts whenever a payment request
+is retried. At the end of a long debugging session, type `/ai-new` (Claude Code)
+or `$ai-new` (Codex). The agent writes a structured handoff:
 
-- **Reproduced**　Retrying a successful payment sends a second receipt.
-- **Ruled out**　The payment service charges the card once.
-- **Next**　Check whether both requests enqueue a notification.
-- **Done when**　One payment produces one receipt, even on retry.
+- **Reproduced** — Retrying a successful payment sends a second receipt.
+- **Ruled out** — The payment gateway only charges the card once.
+- **Next** — Check whether both requests enqueue a notification job.
+- **Done when** — One payment produces one receipt, even on retry.
 
-Ask the current session to save a handoff. Open another in the same project
-and resume. The new session can check the diagnosis against the code.
+Next morning, open a fresh session in the same project and type `/ai-resume` or
+`$ai-resume`. No session ID to paste: the agent loads yesterday’s handoff and
+starts straight at checking the notification queue.
 
-[Try the two-session example](../README.md#try-a-handoff)
-
-## 03　FREEDOM.　⇄ SWITCH
-
-**Keep the decision when you change tools.**
-
-A Markdown brief opens in any editor. A plan records what counts as finished.
-The project carries both across a change of model, client or teammate.
-Each client has its own support for hooks, roles and commands.
-
-[Find your platform](../README.md#coding-platforms)
-
-## 04　TEAMWORK.　↗ SHARE
-
-**What does a teammate get after a pull?**
-
-The brief you committed. The plan. The decision to test delivery as well as
-billing. The open question about the queue, if you recorded it in the project.
-
-Your local session history stays on your machine. Put the facts your team
-needs in the repository and review them before you push.
-
-[How project memory works](../README.md#work-with-project-memory)
-
-## 05　DISCIPLINE.　✓ REVIEW
-
-**“All tests passed.” Which ones?**
-
-For substantial changes, a reviewer checks the brief and plan before
-implementation. An independent final review asks for evidence through
-the path a user actually takes. In our example, a payment record proves
-one charge. You still need to count the receipts.
-
-[Follow a change from brief to final review](documentation-harness.md)
-
-## 06　SUPERVISION.　◉ EXPERIMENTAL
-
-**Who checks on the session that says it’s done?**
-
-A supervisor can follow connected sessions, check progress against a goal
-and ask for missing evidence. Each supervisor works within its own runtime.
-The native trial has yet to show better error detection or lower cost.
-
-[See what supervision can enforce](supervision.md)
+*(Claude Code and Codex handoffs are verified with a real model; OpenCode’s `/ai-new` and `/ai-resume` install the same way and are awaiting real-model verification.)*
 
 ---
 
-**Tomorrow, start with the next step.**
+## 03 · FREEDOM — *Switch tools without losing the thread*
 
-`$ai-resume` in Codex　·　`/ai-resume` in Claude Code
+Lock-in happens when your workflow lives only inside one vendor’s proprietary
+state. PA²S keeps durable project decisions in plain Markdown inside your Git
+repository:
 
-[Install PA²S](../README.md#install)
+- A **brief** explains why the work exists and what is out of scope.
+- An **execution plan** tracks milestones, owners, and real-world checks.
+- A tiny **snapshot** (`docs/active-context.md`) holds what is true right now.
+
+Open the repo in **Claude Code**, continue in **Codex**, or inspect a feature
+catalog with **Antigravity (`agy`)** or **Muse Code (`muse`)**: the files in
+Git belong to the project, while each client contributes what its runtime
+supports.
+
+[Check every platform’s capabilities](platforms.md)
+
+---
+
+## 04 · TEAMWORK — *What does a teammate get after `git pull`?*
+
+Your local session transcripts and `recall` database stay private on your
+machine — they never leak into Git when you push.
+
+What your teammate gets on `git pull` is the signal you chose to commit:
+
+- The brief and execution plan for the checkout fix
+- The architectural decision to enforce idempotency on the notification queue
+- The current state in `docs/active-context.md`
+
+When their agent starts in the repo, `doc-start` loads that shared reality in
+one step so nobody re-debates settled choices.
+
+---
+
+## 05 · DISCIPLINE — *“All tests passed.” Which ones?*
+
+Before writing a line of code for a substantial change, an independent
+**reviewer** checks the brief and plan for hidden gaps. During implementation,
+**debugger**, **execute**, and **verify** keep diagnosis separate from fixes.
+
+When work wraps up, `doc-end` checks every documentation claim against actual
+files (`doc-critic`) and asks for real-user verification — in our checkout
+example, a payment record only proves one charge; final review insists on
+proving one receipt was emitted too.
+
+[Follow the full lifecycle](documentation-harness.md)
+
+---
+
+## 06 · SUPERVISION *(Experimental)* — *Checking in on long runs*
+
+For long autonomous tasks on Linux, PA²S includes an optional, opt-in
+**supervisor** for **Claude Code** and **Codex**. A lightweight Python clock
+watches connected sessions within the **same runtime**, tracks token spend, and
+wakes a supervisor model only when a session stalls or needs judgment against
+acceptance items.
+
+Supervision is off by default and experimental: deterministic harness rules are
+tested, while real-model supervisory judgment has not yet demonstrated better
+error detection or lower spend in native trials.
+
+[See how supervision works](supervision.md)
+
+---
+
+**Ready to try it?**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | sh
+```
+
+Then inside your next session: `/ai-new` → `/ai-resume` (Claude Code) or `$ai-new` → `$ai-resume` (Codex).
