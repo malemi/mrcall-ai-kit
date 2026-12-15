@@ -1,5 +1,5 @@
 ---
-status: active
+status: completed
 ---
 
 # Execution Plan — PA²S One-Line `curl | sh` Installer & Showcase Redesign
