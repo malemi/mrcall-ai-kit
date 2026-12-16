@@ -446,6 +446,7 @@ if $DO_DOC; then
     add_one "$SCRIPT_DIR/shared/skills/doc-critic" "$CODEX_SKILLS_DIR/doc-critic"
     add_one "$SCRIPT_DIR/shared/skills/test-prune" "$CODEX_SKILLS_DIR/test-prune"
     add_one "$SCRIPT_DIR/shared/skills/ai-update-features" "$CODEX_SKILLS_DIR/ai-update-features"
+    add_one "$SCRIPT_DIR/shared/skills/pa2s-tutorial" "$CODEX_SKILLS_DIR/pa2s-tutorial"
     for agent in "$SCRIPT_DIR/codex/agents"/*.toml; do
       add_one "$agent" "$CODEX_AGENTS_DIR/$(basename "$agent")"
       if [[ "$ON_EXIST" == skip && ( -e "$CODEX_AGENTS_DIR/$(basename "$agent")" || -L "$CODEX_AGENTS_DIR/$(basename "$agent")" ) ]] \

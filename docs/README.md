@@ -22,6 +22,7 @@ Do not duplicate that inventory here.
 
 - [PA²S](pa2s.md) — visual tour of session handoffs, local recall, and team continuity across sessions.
 - [`user-guide.md`](user-guide.md) — complete user guide from installation and client switching to roles, commands, and uninstall.
+- [`commands.md`](commands.md) — complete reference of every PA²S command, skill, role, and opt-in workflow across clients.
 - [`platforms.md`](platforms.md) — supported coding clients, installer targets, shared skill discovery, and verified limits.
 
 - [`session-recall.md`](session-recall.md) — native recall experiment, its scoring and private replay, and the second protocol the memory measurement runs under on Claude Code and Codex.
