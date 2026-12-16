@@ -657,7 +657,14 @@ def board_post(payload, board_home=None, env=None):
             if kind == 'release':
                 return store.release(project_root, 'dashboard', 'dashboard', scope_key, body, attribution_source='dashboard')
             if kind == 'handoff':
-                return store.handoff(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, ref_id=payload.get('ref_id'), attribution_source='dashboard')
+                return store.handoff(
+                    project_root, 'dashboard', 'dashboard', body,
+                    target_runtime=payload.get('target_runtime'),
+                    target_session_id=payload.get('target_session_id'),
+                    recall_ref=payload.get('recall_ref') or payload.get('ref_id'),
+                    scope_key=scope_key,
+                    attribution_source='dashboard',
+                )
             if kind == 'hold':
                 return store.hold(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, attribution_source='dashboard')
             if kind == 'veto':

@@ -469,6 +469,16 @@ class DashboardSecurityAndServerTests(unittest.TestCase):
         self.assertEqual(st, 200, vresp)
         vid = json.loads(vresp)['result']['id']
 
+        st, _, hresp = _raw_http(port, 'POST', '/api/board/post', headers=headers, body=json.dumps({
+            'project_root': str(wt_repo), 'kind': 'handoff', 'scope_key': 'auth',
+            'ref_id': 'op-handoff-1', 'target_runtime': 'codex', 'body': 'Handoff to Codex reviewer',
+        }))
+        self.assertEqual(st, 200, hresp)
+        hres = json.loads(hresp)['result']
+        self.assertEqual(hres['kind'], 'handoff')
+        self.assertEqual(hres['ref_id'], 'op-handoff-1')
+        self.assertEqual(hres['attribution_source'], 'dashboard')
+
         st, _, ov_wt_raw = _raw_http(port, 'GET', f'/api/overview?project={wt_repo}', headers={'Authorization': f'Bearer {srv.state.auth_token}'})
         self.assertEqual(st, 200, ov_wt_raw)
         ov_wt = json.loads(ov_wt_raw)['result']
