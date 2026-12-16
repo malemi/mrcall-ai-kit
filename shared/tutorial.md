@@ -276,3 +276,22 @@ cron entries before removing helpers and retains task and memory history.
 Claude uses a version-gated Linux inbox/transcript adapter; socket submission
 remains uncertain until history proves delivery. OpenCode orchestration is a
 separate capability.
+
+<!-- capability: board | proof: skills/board/SKILL.md | covers: board -->
+## Shared coordination board (`board`)
+
+Reach for it when multiple sessions across Claude Code, Codex, OpenCode, `agy`,
+or `muse` work in the same Git repository and need an append-only local place
+for status updates, scope `claim`/`release`, `handoff`, advisory `hold`, blocking
+`veto`/`lift`, and `question`/`reply`. Install with `--features board`; it creates
+zero directories or databases until the first write.
+
+<!-- capability: dashboard | proof: scripts/dashboard.py | covers: dashboard -->
+## Local PA²S operator dashboard (`dashboard`)
+
+Reach for it when you want a loopback-only browser UI (`127.0.0.1`) joining
+`recall` hand-offs, live board feeds, supervision parks/spend, and a
+non-spawning cross-runtime launcher over already-live Claude Code and Codex root
+sessions. Install with `--features dashboard` and start explicitly with
+`~/.config/mrcall-ai-kit/dashboard start`.
+

@@ -129,6 +129,21 @@ if $DRY_RUN; then RM="would remove"; RS="would restore"; else RM="removed"; RS="
 # Registrations live in runtime-owned settings/plugin locations and therefore
 # are not manifest artifacts. Remove only entries identified by the shared
 # structural helper before that helper itself is uninstalled.
+DASHBOARD_ENTRY="$KIT_GLOBAL/dashboard"
+DASHBOARD_APP="$KIT_GLOBAL/dashboard_app"
+if [[ -v SRC_OF["$DASHBOARD_ENTRY"] || -v SRC_OF["$DASHBOARD_APP"] ]]; then
+  if [[ ! -f "$DASHBOARD_ENTRY" || ! -d "$DASHBOARD_APP" || ! -v SRC_OF["$DASHBOARD_ENTRY"] || ! -v SRC_OF["$DASHBOARD_APP"] ]] \
+     || ! owned_item "$DASHBOARD_ENTRY" || ! owned_item "$DASHBOARD_APP"; then
+    echo "Cannot stop or remove dashboard safely: missing or modified owned helper under $KIT_GLOBAL/dashboard*. No dashboard assets were removed." >&2
+    exit 1
+  fi
+  if $DRY_RUN; then
+    dash_status="$(PYTHONDONTWRITEBYTECODE=1 python3 "$DASHBOARD_ENTRY" status)"
+    printf '  dashboard: %s\n' "$dash_status"
+  else
+    PYTHONDONTWRITEBYTECODE=1 python3 "$DASHBOARD_ENTRY" stop
+  fi
+fi
 SUPERVISION_CLI="$KIT_GLOBAL/supervision/cli.py"
 if [[ -v SRC_OF["$SUPERVISION_CLI"] ]]; then
   for module in cli.py store.py scheduler.py cron.py harness.py control.py ledger.py observe.py authority.py review.py; do

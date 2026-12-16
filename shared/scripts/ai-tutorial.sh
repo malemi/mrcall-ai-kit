@@ -52,6 +52,8 @@ have() { # $1 = proof path relative to a runtime root
       commands/*.md)
         local name="${proof#commands/}"; name="${name%.md}"
         [ -e "$root/skills/$name/SKILL.md" ] && return 0 ;;
+      scripts/dashboard.py)
+        [ -e "$HOME/.config/mrcall-ai-kit/dashboard" ] && return 0 ;;
     esac
   done < <(roots)
   return 1

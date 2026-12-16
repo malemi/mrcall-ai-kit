@@ -22,7 +22,7 @@ set -euo pipefail
 #
 # Flags (any provided value skips its prompt):
 #   --environment claude|codex|opencode|all|both (or comma-separated list, e.g. claude,codex)
-#   --features    doc-harness,orchestration,workers,migrate,router,reread,scope-guard,verification-warnings,supervision,memory,shortcuts (or: all)
+#   --features    doc-harness,orchestration,workers,migrate,router,reread,scope-guard,verification-warnings,supervision,memory,board,dashboard,shortcuts (or: all)
 #   --activate-scope-guard claude|codex|opencode|all (explicit hook opt-in)
 #   --mode        symlink|copy
 #   --on-exist    skip|overwrite|backup
@@ -74,7 +74,7 @@ Usage: ./install.sh [--environment LIST] [--features LIST|all]
               directory and nothing reads them until it exists. Features that
               only make sense elsewhere are skipped with a note.
   --features: doc-harness, orchestration, workers, migrate, router, reread, scope-guard,
-              verification-warnings, supervision, memory, shortcuts (comma list, or: all). Each is described below.
+              verification-warnings, supervision, memory, board, dashboard, shortcuts (comma list, or: all). Each is described below.
   --activate-scope-guard: explicitly register scope-guard hooks/plugins for a
               comma-separated subset of claude,codex,opencode (or: all).
               --yes and --features scope-guard alone leave it dormant.
@@ -185,6 +185,14 @@ EOF
   echo "                 activation flag. Installing the feature alone creates no flag, no hook,"
   echo "                 no store. Codex still requires the operator to trust the hooks once;"
   echo "                 \`recall status\` reads that trust from Codex's own config.toml."
+  echo
+  echo "  board          [cross-tool; opt-in local SQLite coordination board; dormant]"
+  echo "     installs:   $KIT_GLOBAL/board CLI + board_app module + client-agnostic board skill"
+  echo "                 Creates no state directory or database until first CLI write."
+  echo
+  echo "  dashboard      [GLOBAL; opt-in local-only PA²S operator dashboard; dormant]"
+  echo "     installs:   $KIT_GLOBAL/dashboard CLI/server + dashboard_app module"
+  echo "                 Binds 127.0.0.1 only when explicitly started; installs no cron or running process."
   echo "Destinations: Claude Code -> ~/.claude/{commands,skills,agents}/ ; Codex -> ~/.agents/skills/ + ~/.codex/{agents,AGENTS.md} ; OpenCode -> ~/.config/opencode/{commands,skills,agents}/"
   echo "Agents: every kit agent is rendered once per budget (low, medium, high), each with the"
   echo "        models the kit resolved for it. All three renderings go to ~/.config/mrcall-ai-kit/agents/;"
@@ -268,7 +276,7 @@ $WANT_CC || $WANT_CODEX || $WANT_OC || { echo "Nothing selected. Exiting." >&2; 
 
 # ── Resolve features (offer OC-only content only if OpenCode is selected) ───
 want_feature() { [[ ",$FEATURES," == *",$1,"* || "$FEATURES" == all ]]; }
-DO_DOC=false ; DO_ORCH=false ; DO_WORKERS=false ; DO_MIGRATE=false ; DO_ROUTER=false ; DO_SCOPE=false ; DO_SHORTCUTS=false ; DO_REREAD=false ; DO_WARNINGS=false ; DO_SUPERVISION=false ; DO_MEMORY=false
+DO_DOC=false ; DO_ORCH=false ; DO_WORKERS=false ; DO_MIGRATE=false ; DO_ROUTER=false ; DO_SCOPE=false ; DO_SHORTCUTS=false ; DO_REREAD=false ; DO_WARNINGS=false ; DO_SUPERVISION=false ; DO_MEMORY=false ; DO_BOARD=false ; DO_DASHBOARD=false
 if [[ -n "$FEATURES" ]]; then
   want_feature doc-harness  && DO_DOC=true
   want_feature orchestration && DO_ORCH=true
@@ -281,6 +289,8 @@ if [[ -n "$FEATURES" ]]; then
   want_feature verification-warnings && DO_WARNINGS=true
   want_feature supervision && DO_SUPERVISION=true
   want_feature memory       && DO_MEMORY=true
+  want_feature board        && DO_BOARD=true
+  want_feature dashboard    && DO_DASHBOARD=true
 else
   need_tty_or_flag "--features"
   ask_yn "Install doc-harness (doc-create/start/end + doc-check + doc-critic)? [GLOBAL, cross-tool]" y && DO_DOC=true
@@ -299,6 +309,8 @@ else
     ask_yn "Install persistent supervision (dormant until supervisor activation)? [Claude Code + Codex]" n && DO_SUPERVISION=true
   fi
   ask_yn "Install memory (recall across sessions and clients; dormant until recall on)? [GLOBAL, cross-tool]" n && DO_MEMORY=true
+  ask_yn "Install shared local board (client-agnostic messages/claims/holds/vetoes/questions)? [GLOBAL, cross-tool]" n && DO_BOARD=true
+  ask_yn "Install local PA²S dashboard (127.0.0.1 HTTP view + live launcher; dormant until start)? [GLOBAL]" n && DO_DASHBOARD=true
   ask_yn "Install shortcuts (nr, av — on-demand instruction overrides; typed commands on Claude Code/OpenCode, a model-invoked skill on Codex)? [GLOBAL, cross-tool]" n && DO_SHORTCUTS=true
 fi
 # OC-only features are meaningless without OpenCode selected.
@@ -598,6 +610,17 @@ if $DO_MEMORY; then
     # resolving that import, so the sibling has to live right beside it here too.
     add_one "$SCRIPT_DIR/opencode/plugins/memory-delivery.js" "$KIT_GLOBAL/memory-opencode/memory-delivery.js"
   fi
+fi
+if $DO_BOARD; then
+  add_one "$SCRIPT_DIR/shared/scripts/board.py" "$KIT_GLOBAL/board"
+  add_one "$SCRIPT_DIR/shared/board" "$KIT_GLOBAL/board_app"
+  $WANT_CC    && add_one "$SCRIPT_DIR/shared/skills/board" "$CC_DIR/skills/board"
+  $WANT_CODEX && add_one "$SCRIPT_DIR/shared/skills/board" "$CODEX_SKILLS_DIR/board"
+  $WANT_OC    && add_one "$SCRIPT_DIR/shared/skills/board" "$OC_DIR/skills/board"
+fi
+if $DO_DASHBOARD; then
+  add_one "$SCRIPT_DIR/shared/scripts/dashboard.py" "$KIT_GLOBAL/dashboard"
+  add_one "$SCRIPT_DIR/shared/dashboard" "$KIT_GLOBAL/dashboard_app"
 fi
 if $DO_SCOPE; then
   add_one "$SCRIPT_DIR/shared/scripts/scope_guard.py" "$KIT_GLOBAL/scope-guard/scope_guard.py"
@@ -1114,4 +1137,6 @@ if $DO_MEMORY; then
   fi
 fi
 $DO_SHORTCUTS && echo "  Shortcuts installed: /nr and /av on Claude Code/OpenCode; on Codex, ask for the nr or av skill by name."
+$DO_BOARD && echo "  Shared board installed: use $KIT_GLOBAL/board (or the board skill); creates state on demand under ~/.local/state/mrcall-ai-kit/board/."
+$DO_DASHBOARD && echo "  Local dashboard installed (dormant): run $KIT_GLOBAL/dashboard start to serve on 127.0.0.1 only."
 $DRY_RUN || echo "  Install log: $MANIFEST  (run ./uninstall.sh to undo exactly these)."

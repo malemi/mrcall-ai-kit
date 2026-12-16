@@ -1,5 +1,6 @@
 """Owner-only append-only SQLite store for the PA²S shared local board."""
 import contextlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -191,16 +192,25 @@ class BoardStore:
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         os.close(fd)
         self._private(self.path)
-        self.conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute('PRAGMA busy_timeout=10000')
+        lock_path = self.root / '.lock'
+        if lock_path.is_symlink():
+            raise BoardError(f'symlink board lock refused: {lock_path}')
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
-            self.conn.execute('PRAGMA journal_mode=WAL')
-            with self._transaction():
-                self._schema()
-        except BaseException:
-            self.close()
-            raise
+            os.chmod(lock_path, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            self.conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute('PRAGMA busy_timeout=10000')
+            try:
+                self.conn.execute('PRAGMA journal_mode=WAL')
+                with self._transaction():
+                    self._schema()
+            except BaseException:
+                self.close()
+                raise
+        finally:
+            os.close(lock_fd)
 
     def __enter__(self):
         return self

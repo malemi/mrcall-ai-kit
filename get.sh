@@ -26,7 +26,7 @@ Usage:
 Options:
   --clients LIST          Comma-separated clients: claude, codex, opencode, both, all
                           (default: auto-detect installed clients, or all three if none found)
-  --features LIST         Comma-separated installer features or 'all'
+  --features LIST         Comma-separated installer features or 'all' (opt-in includes board,dashboard)
                           (default: doc-harness,memory)
   --activate-memory       Register automatic turn-end/compaction hooks without prompting
   --no-activate-memory    Keep automatic hooks dormant (skills/commands still work on demand)
@@ -347,22 +347,31 @@ fi
 if features_has memory; then
   check_path "$KIT_GLOBAL/recall"
 fi
+if features_has board; then
+  check_path "$KIT_GLOBAL/board"
+fi
+if features_has dashboard; then
+  check_path "$KIT_GLOBAL/dashboard"
+fi
 for c in $CLIENTS_SPACE; do
   case "$c" in
     claude)
       features_has memory && check_path "$HOME/.claude/commands/ai-new.md"
       features_has memory && check_path "$HOME/.claude/commands/ai-resume.md"
       features_has doc-harness && check_path "$HOME/.claude/commands/doc-start.md"
+      features_has board && check_path "$HOME/.claude/skills/board/SKILL.md"
       ;;
     codex)
       features_has memory && check_path "$HOME/.agents/skills/ai-new/SKILL.md"
       features_has memory && check_path "$HOME/.agents/skills/ai-resume/SKILL.md"
       features_has doc-harness && check_path "$HOME/.agents/skills/doc-start/SKILL.md"
+      features_has board && check_path "$HOME/.agents/skills/board/SKILL.md"
       ;;
     opencode)
       features_has memory && check_path "$HOME/.config/opencode/commands/ai-new.md"
       features_has memory && check_path "$HOME/.config/opencode/commands/ai-resume.md"
       features_has doc-harness && check_path "$HOME/.config/opencode/commands/doc-start.md"
+      features_has board && check_path "$HOME/.config/opencode/skills/board/SKILL.md"
       ;;
   esac
 done

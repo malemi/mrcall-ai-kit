@@ -92,4 +92,13 @@ if { show Codex || show "Claude Code"; } && [ -f "$HOME/.config/mrcall-ai-kit/su
   printf '\nSupervision: runtime adapters installed; activation is separate. Invoke the supervisor skill or use its runtime.py run status command to inspect tasks and health.\n'
 fi
 
+if [ -e "$HOME/.config/mrcall-ai-kit/board" ]; then
+  printf '\nShared board: installed at ~/.config/mrcall-ai-kit/board (client-agnostic local SQLite board under ~/.local/state/mrcall-ai-kit/board/).\n'
+fi
+
+if [ -e "$HOME/.config/mrcall-ai-kit/dashboard" ]; then
+  printf '\nLocal dashboard: installed at ~/.config/mrcall-ai-kit/dashboard (%s).\n' \
+    "$(PYTHONDONTWRITEBYTECODE=1 "$HOME/.config/mrcall-ai-kit/dashboard" status 2>/dev/null || echo 'status unavailable')"
+fi
+
 [ "$here" = all ] || printf '\nShowing %s only. `/ai-help all` for every runtime.\n' "$here"
