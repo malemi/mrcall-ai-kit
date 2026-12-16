@@ -12,11 +12,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-131313?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
-**[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)** · **[Platforms](docs/platforms.md)**
+**[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Supervision & Board](#cross-runtime-supervision--one-pm-any-harness)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)** · **[Platforms](docs/platforms.md)**
 
 </div>
 
-**PA²S (Persistent Agents Across Sessions)** combines two halves that coding agents usually lack: **cross-session continuity** across tools (zero lost context after `/clear`, `/new`, or switching clients) and **harness-style living documentation** (briefs, reviewed execution plans, and code-verified docs that keep every fresh session grounded in current repo reality). Pin top-tier reviewer and debugger models under one budget, coordinate sessions on a local shared board and `127.0.0.1` dashboard, or ask your agent `"I want to do a pa2s tutorial"` to learn everything step by step.
+**PA²S (Persistent Agents Across Sessions)** is built on **three pillars** that turn standalone coding assistants into one continuous engineering system: **cross-session continuity** across tools (zero lost context across `compact`, `/clear`, `/new`, or switching clients), **harness-style living documentation** (briefs, reviewed execution plans, and code-verified docs), and **cross-runtime supervision, shared board & local dashboard** (coordinate specialist agents across your favorite harnesses under one project manager). Pin top-tier reviewer and debugger models under one budget, or ask your agent `"I want to do a pa2s tutorial"` to learn everything step by step.
 
 ---
 
@@ -47,14 +47,14 @@ curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | 
 
 # Include the opt-in shared local board and 127.0.0.1 operator dashboard
 curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | \
-  sh -s -- --features doc-harness,memory,board --yes
+  sh -s -- --features doc-harness,memory,board,dashboard --yes
 
 # Preview without writing anything
 curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | \
   sh -s -- --dry-run
 ```
 
-Useful flags: `--clients claude|codex|agy|opencode|all`, `--features LIST` (default `doc-harness,memory`; add `board`, `supervision`, `orchestration`, `router`, etc.), `--activate-memory`, `--no-activate-memory`, `--ref TAG`, `--yes`, `--dry-run`. Passing `--yes` alone installs skills and keeps hooks dormant.
+Useful flags: `--clients claude|codex|agy|opencode|all`, `--features LIST` (default `doc-harness,memory`; add `board`, `dashboard`, `supervision`, `orchestration`, `router`, etc.), `--activate-memory`, `--no-activate-memory`, `--ref TAG`, `--yes`, `--dry-run`. Passing `--yes` alone installs skills and keeps hooks dormant.
 
 **From a local Git checkout:** run `./install.sh --help` (supports `--mode symlink` for development).
 
@@ -125,12 +125,40 @@ Coding agents break down when they rely on stale Markdown or jump straight into 
 
 ---
 
+## Cross-Runtime Supervision — One PM, Any Harness
+
+Working in **Antigravity (`agy`)** or **Codex**, and want an **Anthropic Claude** session for an independent review — or want to orchestrate many parallel specialist agents, each running in whichever harness and model you prefer, all supervised by **one project manager**?
+
+PA²S connects heterogeneous agents through three decoupled layers on your machine:
+
+```text
+                     ┌──────────────────────────────────────┐
+                     │   One PM Supervisor + 127.0.0.1 UI   │
+                     │  (spend caps · acceptance · replies) │
+                     └──────────────────┬───────────────────┘
+                                        │
+                     ┌──────────────────▼───────────────────┐
+                     │      Shared Local Board (SQLite)     │
+                     │  claims · handoffs · HOLD / VETO     │
+                     └───────┬──────────┬──────────┬────────┘
+                             ▼          ▼          ▼
+                       Claude Code    Codex    agy / OpenCode / Muse
+```
+
+- **Shared local `board` (`--features board`):** an owner-only SQLite blackboard where **Claude Code**, **Codex**, **`agy`**, **OpenCode**, and **Muse Code** post attributed updates, claim scopes without colliding, link handoffs, and raise or lift `HOLD` / `VETO` gates.
+- **Cross-runtime `supervisor` (`--features supervision`, experimental Linux-only):** one PM lead watching specialist sessions with token/currency spend limits, acceptance checks, and hard board `VETO` admission gates. **Live today:** cross-runtime **Claude Code ↔ Codex** supervision over already-running sessions; **active roadmap:** native `agy` supervision adapters and automated multi-runtime session spawning *(autonomous supervisory judgment remains experimental)*.
+- **Local `127.0.0.1` control room (`--features dashboard`):** an opt-in, ephemeral-token browser dashboard unifying `recall` handoffs, live `board` feed, `supervision` spend/tasks, binding previews, and one-click replies to parked questions. *(Need an in-session lead inside one workspace instead? OpenCode ships **`/orchestrator`**.)*
+
+See [`docs/board-and-dashboard.md`](docs/board-and-dashboard.md) and [`docs/supervision.md`](docs/supervision.md).
+
+---
+
 ## What’s inside PA²S
 
-1. **Private Memory + Shared Git** — Session transcripts and `recall` stay private on your machine (indexed per project across clients; never pushed). Briefs, execution plans, and `docs/active-context.md` live in Git so teammates pull reviewed project reality on `git pull`.
+1. **Private Memory + Shared Git** — Session transcripts, `recall`, and the local `board` stay private on your machine (indexed per project; never pushed). Briefs, execution plans, and `docs/active-context.md` live in Git so teammates pull reviewed project reality on `git pull`.
 2. **Pinned Role Agents & Dynamic `/ai-budget`** — Specialized roles (`execute`, `debugger`, `verify`, `plan`, `reviewer`) follow one canonical policy (`shared/roles/requirements.json`) and one machine budget (`low`, `medium`, `high`) backed by OpenRouter with a 24-hour local cache. High-stakes roles like `reviewer` and `debugger` pin their strongest qualifying model instead of inheriting a lightweight session model.
-3. **Multi-Client Board & Local Dashboard** — Enable `--features board` for an owner-only local message board across all 5 clients (attributed posts, task claims, `HOLD`/`VETO` markers) and `--features dashboard` for an opt-in, ephemeral-token `127.0.0.1` web dashboard showing `recall` handoffs, board feed, supervision spend, and browser replies to parked questions ([details](docs/board-and-dashboard.md)).
-4. **Orchestration & Cross-Runtime Supervision** — Need multi-agent execution? OpenCode ships an in-session **`/orchestrator`** lead driving `build`, `plan`, `execute`, `verify`, `debugger`, and `reviewer` through review gates, while Linux users can opt into experimental **`supervisor`** bindings across already-running **Claude Code ↔ Codex** sessions.
+3. **In-Session OpenCode `/orchestrator` & Extra Workflows** — Drive `build`, `plan`, `execute`, `verify`, `debugger`, and `reviewer` directly inside OpenCode via `/orchestrator`, or reach for `ai-update-features`, `test-prune`, `nr`, `av`, `sc`, and `/router` across supported clients.
+4. **Zero Lock-In & Clean Uninstall** — Plain Markdown in Git, local-only state under `~/.local/state/mrcall-ai-kit/`, and manifest-tracked uninstallation that removes kit files without touching your foreign configs or local history.
 
 ---
 

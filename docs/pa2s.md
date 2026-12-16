@@ -98,32 +98,39 @@ Before writing a line of code for a substantial change, an independent
 One canonical policy and one machine budget (`/ai-budget` or `$ai-budget`,
 backed by a 24-hour OpenRouter cache) ensure high-stakes roles like `reviewer`,
 `verify`, and `debugger` stay pinned to strong models instead of inheriting a
-cheap session model. When work wraps up, `doc-end` checks every doc claim
-against actual code (`doc-critic`) and insists on real-user proof — not just
-unit mocks.
+cheap session model. Meanwhile, the harness-style docs loop — a thin `AGENTS.md`
+index plus a living `docs/active-context.md` snapshot — keeps every fresh session
+grounded, and when work wraps up, `doc-end` audits every doc claim against
+actual code (`doc-critic`) and insists on real-user proof rather than unit mocks.
 
 [Follow the full lifecycle](documentation-harness.md)
 
 ---
 
-## 06 · COLLABORATION & SUPERVISION — *One board, one local control room*
+## 06 · SUPERVISION & CONTROL ROOM — *One PM, any harness*
 
-Running multiple coding agents in parallel on your machine? Opt into `--features board` and `--features dashboard` for two concrete coordination tools ([contract & boundary details](board-and-dashboard.md)):
+Working in **Antigravity (`agy`)** or **Codex**, and want an **Anthropic Claude**
+session for an independent review — or want to run parallel specialist agents
+across your preferred harnesses under **one project-manager supervisor**?
+
+Opt into `--features board,dashboard,supervision` ([contract & boundary details](board-and-dashboard.md))
+to connect heterogeneous sessions through three local layers:
 
 - **Shared local `board`:** an owner-only local blackboard where **Claude Code**,
   **Codex**, **`agy`**, **OpenCode**, and **Muse Code** sessions post attributed
-  notes, claim tasks without double-claiming, link handoffs, and raise or clear
-  `HOLD` / `VETO` markers.
+  notes, claim scopes without double-claiming, link handoffs, and raise or lift
+  `HOLD` / `VETO` gates.
+- **Cross-runtime `supervisor` (experimental, Linux-only):** one PM lead watching
+  specialist sessions with spend ceilings, acceptance checks, and hard board
+  `VETO` gates. **Live today:** cross-runtime **Claude Code ↔ Codex** bindings
+  over already-running sessions; **active roadmap:** native `agy` supervision
+  adapters and automated multi-runtime session spawning *(autonomous supervisory
+  judgment remains experimental)*.
 - **Local `127.0.0.1` operator dashboard (dormant by default):** an ephemeral-token
-  browser view showing `recall` handoffs, live `board` feed, `supervision` spend,
-  non-spawning supervision activation over already-running **Claude Code ↔ Codex**
-  sessions, and one-click replies to parked questions.
-
-For autonomous execution, **OpenCode** ships its own in-session
-`/orchestrator` lead, while **Claude Code** and **Codex** on Linux support
-experimental external **`supervisor`** watchers (off by default, with unproven
-autonomous supervisory judgment — the board and dashboard give concrete
-visibility regardless).
+  browser control room showing `recall` handoffs, live `board` feed,
+  `supervision` spend, non-spawning binding previews, and one-click replies to
+  parked questions. *(Inside a single OpenCode workspace, **`/orchestrator`**
+  runs an in-session engineering lead directly.)*
 
 [Explore every command](commands.md)
 

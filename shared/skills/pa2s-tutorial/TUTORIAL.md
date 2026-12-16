@@ -9,9 +9,9 @@ one real workflow inside the user's active coding agent.
 - **Lesson 1 — Beat compaction with a fresh session**: hand off a full-context discussion with `ai-new` and `ai-resume` (zero session IDs).
 - **Lesson 2 — Switch coding clients mid-task**: close Codex and pick up in `agy`, Claude Code, or OpenCode.
 - **Lesson 3 — Ask about past decisions (`recall`)**: search your local project history in plain language.
-- **Lesson 4 — Team memory & reviewed delivery (`doc-*`)**: `doc-create`, `doc-start`, fast path vs. reviewed plans, `doc-end` + `doc-critic`.
+- **Lesson 4 — Harness-style docs & team memory (`doc-*`)**: `doc-create`, `doc-start`, fast path vs. reviewed plans, `doc-end` + `doc-critic`.
 - **Lesson 5 — Dedicated roles & dynamic `/ai-budget`**: `execute`, `debugger`, `verify`, `plan`, `reviewer`, and OpenRouter-backed budgets.
-- **Lesson 6 — Multi-session collaboration (`board`, dashboard & supervision)**: shared local `board`, opt-in `127.0.0.1` dashboard, OpenCode `/orchestrator`, and experimental `supervisor`.
+- **Lesson 6 — Cross-runtime supervision, shared board & local dashboard**: one PM coordinating specialist harnesses (`board`, `dashboard`, `supervisor`, `/orchestrator`).
 
 ---
 
@@ -90,9 +90,11 @@ Your agent uses `recall` to search your local history across enabled clients (pr
 
 ---
 
-## Lesson 4 — Team memory & reviewed delivery (`doc-*`)
+## Lesson 4 — Harness-style docs & team memory (`doc-*`)
 
-**Goal:** Give any Git repository durable shared memory and an honest review loop.
+**Goal:** Keep every agent grounded in verified code reality instead of stale Markdown.
+
+**Why it matters:** Stale docs make coding agents hallucinate dead flags, miss constraints, and repeat solved mistakes. Harness-style docs turn `AGENTS.md`, `docs/active-context.md`, briefs, and execution plans into a checked operating loop.
 
 **Try it now (optional, in a test or working repo):**
 - Run `/doc-create` (`$doc-create` in Codex) to bootstrap `AGENTS.md`, `docs/README.md`, `docs/active-context.md`, `docs/briefs/`, and `docs/execution-plans/`.
@@ -126,24 +128,27 @@ Your agent uses `recall` to search your local history across enabled clients (pr
 
 ---
 
-## Lesson 6 — Multi-session collaboration (`board`, dashboard & supervision)
+## Lesson 6 — Cross-runtime supervision, shared board & local dashboard
 
-**Goal:** Coordinate parallel sessions across clients and inspect everything from one local control room.
+**Goal:** Coordinate parallel specialist agents across your preferred harnesses under **one project-manager supervisor**, and monitor everything from one local control room.
+
+**The big picture:** Imagine working in **Antigravity (`agy`)** or **Codex** and bringing in an **Anthropic Claude** session for an independent review — or scaling multiple specialist agents across different harnesses, all supervised by one PM lead.
 
 **Three building blocks:**
 1. **Shared local `board`** (opt-in feature `board`):
-   Every client (`claude`, `codex`, `agy`, `opencode`, `muse`) can post attributed notes, claim tasks without double-claiming, link handoffs, and raise or clear `HOLD` / `VETO` markers in an owner-only local store.
-2. **Local operator dashboard (`127.0.0.1`)** (opt-in feature `board`, dormant by default):
-   Start it from your terminal when you want a browser view of `recall` handoffs, live `board` traffic, supervision spend, non-spawning supervision activation over already-running sessions, and one-click replies to parked questions.
-3. **Autonomous leads vs. external watchers:**
-   - **`/orchestrator`** (OpenCode only): an in-session lead driving `execute`, `verify`, `debugger`, and `reviewer` inside one OpenCode workspace.
-   - **`supervisor`** (experimental, Linux-only, feature `supervision`): an external watcher binding already-running **Claude Code** and/or **Codex** sessions (same-runtime or cross-runtime), tracking spend and waking a supervisor model on stalls. *(Autonomous supervisory judgment remains experimental; use the board and dashboard for concrete visibility.)*
+   Every client (`claude`, `codex`, `agy`, `opencode`, `muse`) can post attributed notes, claim scopes without double-claiming, link handoffs, and raise or lift `HOLD` / `VETO` gates in an owner-only local SQLite store.
+2. **Local operator dashboard (`127.0.0.1`)** (opt-in feature `dashboard`, dormant by default):
+   Start it from your terminal for an ephemeral-token browser control room showing `recall` handoffs, live `board` feed, `supervision` spend, non-spawning supervision previews/activation over already-running sessions, and one-click replies to parked questions.
+3. **PM supervisor vs. in-session orchestrator:**
+   - **`supervisor`** (experimental, Linux-only, feature `supervision`): an external watcher binding specialist sessions with spend limits, acceptance checks, and hard board `VETO` gates. **Live today:** cross-runtime **Claude Code ↔ Codex** bindings over already-running sessions; **active roadmap:** native `agy` supervision adapters and automated multi-runtime session spawning *(autonomous supervisory judgment remains experimental)*.
+   - **`/orchestrator`** (OpenCode only): an in-session lead driving `build`, `plan`, `execute`, `verify`, `debugger`, and `reviewer` inside one OpenCode workspace.
 
-**If `board` is not installed yet:**
+**If `board` or `dashboard` is not installed yet:**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | \
-  sh -s -- --features doc-harness,memory,board --yes
+  sh -s -- --features doc-harness,memory,board,dashboard --yes
 ```
+*(Add `,supervision` to `--features` to include the cross-runtime `supervisor`.)*
 
 ---
 

@@ -34,7 +34,7 @@ The installer:
 Pass flags after `sh -s --`:
 
 - `--clients claude,codex,agy` — install only selected clients (`claude`, `codex`, `agy`, `opencode`, `both`, or `all`).
-- `--features LIST` — comma-separated features or `all` (default: `doc-harness,memory`; add `board` for the shared local board and `127.0.0.1` dashboard).
+- `--features LIST` — comma-separated features or `all` (default: `doc-harness,memory`; add `board`, `dashboard`, and `supervision` for multi-client coordination and cross-runtime supervision).
 - `--activate-memory` / `--no-activate-memory` — enable or keep automatic hooks dormant without prompting.
 - `--yes` — non-interactive install (keeps hooks dormant unless `--activate-memory` is also set).
 - `--dry-run` — preview actions without modifying your home directory.
@@ -134,7 +134,9 @@ handoffs for that project.
 
 ---
 
-## 5. Team project workflow (`doc-*`)
+## 5. Harness-style team workflow (`doc-*`)
+
+Coding agents lose reliability when `docs/` goes stale or edits start without alignment. PA²S turns `AGENTS.md`, `docs/active-context.md`, briefs, plans, and `doc-critic` into a live, checked loop so every new session — and every teammate on `git pull` — starts from verified reality rather than outdated prose.
 
 To give a repository durable project memory and review gates, run `/doc-create`
 (Claude Code / `agy` / OpenCode) or `$doc-create` (Codex) inside the repo. Once
@@ -183,26 +185,27 @@ budget variable (`~/.config/mrcall-ai-kit/budget`: `low`, `medium` default,
 
 ---
 
-## 7. Multi-session collaboration (`board`, dashboard & supervision)
+## 7. Multi-session collaboration & cross-runtime supervision
+
+Working in **Antigravity (`agy`)** or **Codex** and want an **Anthropic Claude** session to perform an independent review — or want to run parallel specialist agents across your preferred harnesses under **one project-manager supervisor**? PA²S pairs three local layers to make multi-harness workflows practical without vendor lock-in ([contract & security details](board-and-dashboard.md)):
 
 ### Shared local `board` (`--features board`) & local `127.0.0.1` dashboard (`--features dashboard`)
 
-Install with `--features doc-harness,memory,board,dashboard` to add
-([contract & security details](board-and-dashboard.md)):
+Install with `--features doc-harness,memory,board,dashboard` to add:
 
 - **Shared local message board (`board` skill & CLI):** an owner-only SQLite
   blackboard under `~/.local/state/mrcall-ai-kit/board/` (`0700`/`0600`). Any
   client (`claude`, `codex`, `agy`, `opencode`, `muse`) can post attributed
   notes, claim work without silent double-claims, link handoffs, and raise or
-  clear `HOLD` / `VETO` coordination markers.
+  lift `HOLD` / `VETO` coordination markers.
 - **Local operator dashboard (`127.0.0.1`, dormant by default):** a stdlib
-  Python web server with an ephemeral startup auth token (`SameSite=Strict`
-  cookie + CSRF checks). It gives you one browser view of per-project `recall`
+  Python web server with an ephemeral RAM auth token (`SameSite=Strict` cookie +
+  CSRF checks). It gives you one browser control room over per-project `recall`
   handoffs, live `board` feed, `supervision` spend counters, non-spawning
   supervision activation over already-running sessions, and browser replies to
   parked questions.
 
-### `/orchestrator` vs. `supervisor`
+### `/orchestrator` vs. cross-runtime `supervisor`
 
 These two features solve different problems on different clients:
 
@@ -210,12 +213,15 @@ These two features solve different problems on different clients:
   autonomous engineering lead inside OpenCode driving `build`, `plan`,
   `execute`, `verify`, `debugger`, and `reviewer` through review gates inside
   one OpenCode workspace.
-- **`supervisor` (experimental, Claude Code & Codex on Linux only, feature `supervision`):**
-  an external minute-level cron watcher over **already-running** Claude Code
-  and/or Codex sessions (schema 3 same-runtime or cross-runtime Claude ↔ Codex).
-  It tracks token/currency spend, respects active board `veto` markers when
-  linked to a project, and wakes a supervisor model on stalls; autonomous
-  supervisory judgment remains experimental. See [`supervision.md`](supervision.md).
+- **`supervisor` (experimental, Linux-only, feature `supervision`):**
+  an external minute-level cron watcher acting as one PM over specialist
+  sessions — enforcing token/currency spend ceilings, checking acceptance
+  progress, respecting active board `veto` markers when linked to a project, and
+  waking a supervisor model on stalls. **Live today:** same-runtime and
+  cross-runtime **Claude Code ↔ Codex** bindings over already-running sessions;
+  **active roadmap:** native `agy` supervision adapters and automated
+  multi-runtime session spawning *(autonomous supervisory judgment remains
+  experimental)*. See [`supervision.md`](supervision.md).
 
 ---
 
