@@ -1,80 +1,178 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-labelledby="pa2s-hero-title pa2s-hero-desc">
   <title id="pa2s-hero-title">pa2s — Persistent Agents Across Sessions</title>
-  <desc id="pa2s-hero-desc">Pop-editorial banner: Your agent forgot. We didn't. Handoffs, local session recall, shared board, and pinned role models across Claude Code, Codex, Antigravity (agy), OpenCode, and Muse Code.</desc>
+  <desc id="pa2s-hero-desc">Animated neo-pop banner: Your agent forgot. We didn't. Handoffs, local session recall, harness-style docs, and cross-runtime supervision across Claude Code, Codex, Antigravity (agy), OpenCode, and Muse Code.</desc>
   <defs>
-    <pattern id="halftone" width="10" height="10" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.3" fill="#131313" fill-opacity="0.14" />
+    <pattern id="halftone" width="12" height="12" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1.4" fill="#131313" fill-opacity="0.14" />
     </pattern>
     <pattern id="halftone-light" width="10" height="10" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.2" fill="#fffdf7" fill-opacity="0.18" />
+      <circle cx="2" cy="2" r="1.25" fill="#fffdf7" fill-opacity="0.2" />
     </pattern>
   </defs>
+  <style>
+    .hero-wire { stroke-dasharray: 10 8; stroke-dashoffset: 0; }
+    .hero-cursor { opacity: 1; }
+    .hero-meter { transform: scaleX(0.94); }
+    @media (prefers-reduced-motion: no-preference) {
+      .hero-beacon-ring { animation: hero-ping 2s ease-out infinite; }
+      .hero-beacon-dot { animation: hero-pulse 2s ease-in-out infinite; }
+      .hero-card-float { animation: hero-float 4.8s ease-in-out infinite; }
+      .hero-stamp-pop { animation: hero-stamp 3.2s ease-in-out infinite; }
+      .hero-wire { animation: hero-dash 2.2s linear infinite; }
+      .hero-bead { animation: hero-travel 2.6s cubic-bezier(0.35, 0, 0.25, 1) infinite; }
+      .hero-cursor { animation: hero-blink 1s steps(1, end) infinite; }
+      .hero-meter { animation: hero-meter-cycle 5.2s ease-in-out infinite; }
+      .hero-badge-wiggle { animation: hero-wiggle 4.4s ease-in-out infinite; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .hero-beacon-ring, .hero-bead { display: none; }
+    }
+    @keyframes hero-ping {
+      0% { transform: scale(1); opacity: 0.75; }
+      100% { transform: scale(2.35); opacity: 0; }
+    }
+    @keyframes hero-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    @keyframes hero-float {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-6px); }
+    }
+    @keyframes hero-stamp {
+      0%, 74%, 100% { transform: translateY(0) scale(1); }
+      82% { transform: translateY(-3px) scale(1.06); }
+      90% { transform: translateY(0) scale(0.98); }
+    }
+    @keyframes hero-dash {
+      to { stroke-dashoffset: -36; }
+    }
+    @keyframes hero-travel {
+      0% { transform: translateX(0); opacity: 0; }
+      15% { opacity: 1; }
+      85% { opacity: 1; }
+      100% { transform: translateX(92px); opacity: 0; }
+    }
+    @keyframes hero-blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0.1; }
+    }
+    @keyframes hero-meter-cycle {
+      0%, 35% { transform: scaleX(0.94); }
+      55%, 100% { transform: scaleX(0.14); }
+    }
+    @keyframes hero-wiggle {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-3px); }
+    }
+  </style>
 
-  <!-- Paper canvas & outer ink frame -->
+  <!-- Paper canvas & halftone corner texture -->
   <rect x="0" y="0" width="1200" height="430" fill="#fffdf7" />
+  <rect x="615" y="54" width="577" height="368" fill="url(#halftone)" />
   <rect x="8" y="8" width="1184" height="414" fill="none" stroke="#131313" stroke-width="3" />
+
+  <!-- Registration corner crosshairs (+) -->
+  <g stroke="#131313" stroke-width="2">
+    <line x1="18" y1="68" x2="30" y2="68" /><line x1="24" y1="62" x2="24" y2="74" />
+    <line x1="1170" y1="68" x2="1182" y2="68" /><line x1="1176" y1="62" x2="1176" y2="74" />
+    <line x1="18" y1="406" x2="30" y2="406" /><line x1="24" y1="400" x2="24" y2="412" />
+  </g>
 
   <!-- Editorial top bar -->
   <line x1="8" y1="54" x2="1192" y2="54" stroke="#131313" stroke-width="2.5" />
-  <circle cx="34" cy="31" r="7" fill="#ed3426" stroke="#131313" stroke-width="2" />
-  <text x="52" y="36" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="2.2" fill="#131313">pa2s · PERSISTENT AGENTS ACROSS SESSIONS</text>
-  <text x="1166" y="36" text-anchor="end" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.8" fill="#575757">CLAUDE CODE · CODEX · AGY · OPENCODE</text>
+  <g transform="translate(34 31)">
+    <circle class="hero-beacon-ring" cx="0" cy="0" r="8" fill="none" stroke="#ed3426" stroke-width="2.2" />
+    <circle class="hero-beacon-dot" cx="0" cy="0" r="7" fill="#ed3426" stroke="#131313" stroke-width="2" />
+  </g>
+  <text x="54" y="36" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="2.1" fill="#131313">pa2s · PERSISTENT AGENTS ACROSS SESSIONS</text>
+  <text x="1170" y="36" text-anchor="end" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#575757">CLAUDE CODE · CODEX · AGY · OPENCODE · MUSE</text>
 
-  <!-- Left editorial headline & subtitle -->
-  <text x="44" y="140" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="78" letter-spacing="1" fill="#131313">YOUR AGENT</text>
-  <text x="44" y="218" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="78" letter-spacing="1" fill="#131313">FORGOT<tspan fill="#ed3426">.</tspan></text>
-  <text x="44" y="296" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="78" letter-spacing="1" fill="#153dee">WE DIDN’T<tspan fill="#ed3426">.</tspan></text>
-
-  <text x="46" y="338" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="500" fill="#131313">Cross-session handoffs, harness-style docs, and multi-agent supervision</text>
-  <text x="46" y="364" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="500" fill="#575757">that survive compact, /clear, /new, and switching coding tools.</text>
-
-  <!-- Bottom pills -->
-  <rect x="46" y="382" width="118" height="26" fill="#ed3426" stroke="#131313" stroke-width="2" />
-  <text x="105" y="400" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#fffdf7">curl | sh</text>
-
-  <rect x="176" y="382" width="154" height="26" fill="#ffe142" stroke="#131313" stroke-width="2" />
-  <text x="253" y="400" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#131313">SWITCH CLIENTS</text>
-
-  <rect x="342" y="382" width="214" height="26" fill="#fffdf7" stroke="#131313" stroke-width="2" />
-  <text x="449" y="400" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#131313">YOUR MACHINE + YOUR GIT</text>
-
-  <!-- Right tilted handoff print card -->
-  <g transform="translate(650 84) rotate(2.2)">
-    <!-- Hard offset shadow -->
-    <rect x="12" y="12" width="490" height="288" fill="#131313" />
-    <!-- Cobalt poster card -->
-    <rect x="0" y="0" width="490" height="288" fill="#153dee" stroke="#131313" stroke-width="3" />
-    <!-- Halftone accent corner -->
-    <rect x="330" y="0" width="160" height="288" fill="url(#halftone-light)" />
-
-    <!-- Card header strip -->
-    <rect x="0" y="0" width="490" height="44" fill="#131313" />
-    <circle cx="24" cy="22" r="6" fill="#ed3426" />
-    <circle cx="44" cy="22" r="6" fill="#ffe142" />
-    <text x="66" y="27" font-family="'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#fffdf7">## HAND-OFF  ·  CODEX → AGY</text>
-
-    <!-- Card content -->
-    <text x="26" y="82" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Goal:</text>
-    <text x="90" y="82" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Stop duplicate checkout receipts</text>
-
-    <text x="26" y="118" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Rejected:</text>
-    <text x="114" y="118" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Gateway patch (charges once)</text>
-
-    <text x="26" y="154" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">State:</text>
-    <text x="96" y="154" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Retry test reproduced 2 emails</text>
-
-    <line x1="26" y1="176" x2="464" y2="176" stroke="#fffdf7" stroke-opacity="0.35" stroke-width="1.5" />
-
-    <text x="26" y="206" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Next:</text>
-    <text x="86" y="206" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#fffdf7">Check retry idempotency in queue</text>
-
-    <text x="26" y="236" font-family="'DejaVu Sans Mono', monospace" font-size="13" fill="#e7ecff">/ai-resume  or  $ai-resume  (no ID)</text>
+  <!-- Neo-pop top-left starburst / pill badge -->
+  <g transform="translate(46 72) rotate(-2)">
+    <g class="hero-badge-wiggle">
+      <rect x="3" y="3" width="224" height="26" fill="#131313" />
+      <rect x="0" y="0" width="224" height="26" fill="#ffe142" stroke="#131313" stroke-width="2" />
+      <text x="112" y="17" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2" fill="#131313">★ BEAT COMPACT · ZERO IDS</text>
+    </g>
   </g>
 
-  <!-- Tilted yellow RESUMED stamp -->
-  <g transform="translate(970 330) rotate(-7)">
-    <rect x="4" y="4" width="184" height="52" fill="#131313" />
-    <rect x="0" y="0" width="184" height="52" fill="#ffe142" stroke="#131313" stroke-width="3" />
-    <text x="92" y="37" text-anchor="middle" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="30" letter-spacing="2" fill="#131313">RESUMED</text>
+  <!-- Left editorial headline & subtitle -->
+  <text x="44" y="162" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="72" letter-spacing="1" fill="#131313">YOUR AGENT</text>
+  <text x="44" y="232" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="72" letter-spacing="1" fill="#131313">FORGOT<tspan fill="#ed3426">.</tspan></text>
+  <text x="44" y="302" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="72" letter-spacing="1" fill="#153dee">WE DIDN’T<tspan fill="#ed3426">.</tspan></text>
+
+  <text x="46" y="338" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17.5" font-weight="600" fill="#131313">Cross-session handoffs, harness-style docs, and multi-agent supervision</text>
+  <text x="46" y="363" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="500" fill="#575757">that survive compact, /clear, /new, and switching coding tools.</text>
+
+  <!-- Bottom pills -->
+  <rect x="46" y="382" width="118" height="27" fill="#ed3426" stroke="#131313" stroke-width="2" />
+  <text x="105" y="400" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#fffdf7">curl | sh</text>
+
+  <rect x="176" y="382" width="154" height="27" fill="#ffe142" stroke="#131313" stroke-width="2" />
+  <text x="253" y="400" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#131313">SWITCH CLIENTS</text>
+
+  <rect x="342" y="382" width="214" height="27" fill="#fffdf7" stroke="#131313" stroke-width="2" />
+  <text x="449" y="400" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8" fill="#131313">YOUR MACHINE + YOUR GIT</text>
+
+  <!-- Animated signal wire feeding the handoff card -->
+  <g transform="translate(546 218)">
+    <line class="hero-wire" x1="0" y1="0" x2="96" y2="0" stroke="#131313" stroke-width="3.5" />
+    <polygon points="88,-8 102,0 88,8" fill="#ed3426" stroke="#131313" stroke-width="1.5" />
+    <g class="hero-bead">
+      <circle cx="0" cy="0" r="6" fill="#ffe142" stroke="#131313" stroke-width="2" />
+    </g>
+  </g>
+
+  <!-- Right tilted floating handoff print card -->
+  <g transform="translate(648 78) rotate(2.1)">
+    <g class="hero-card-float">
+      <!-- Hard offset shadow -->
+      <rect x="12" y="12" width="496" height="296" fill="#131313" />
+      <!-- Cobalt poster card -->
+      <rect x="0" y="0" width="496" height="296" fill="#153dee" stroke="#131313" stroke-width="3" />
+      <!-- Halftone accent corner -->
+      <rect x="336" y="0" width="160" height="296" fill="url(#halftone-light)" />
+
+      <!-- Card header strip -->
+      <rect x="0" y="0" width="496" height="44" fill="#131313" />
+      <circle cx="24" cy="22" r="6" fill="#ed3426" />
+      <circle cx="44" cy="22" r="6" fill="#ffe142" />
+      <text x="64" y="27" font-family="'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#fffdf7">## HAND-OFF · CODEX → CLAUDE / AGY</text>
+
+      <!-- Context window saved meter -->
+      <text x="26" y="68" font-family="'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#ffe142">CONTEXT 94% → SAVED &amp; RESET</text>
+      <rect x="260" y="57" width="210" height="12" fill="#131313" stroke="#fffdf7" stroke-width="1.2" />
+      <g transform="translate(262 59)">
+        <rect class="hero-meter" x="0" y="0" width="206" height="8" fill="#1e9b6c" />
+      </g>
+
+      <!-- Card content -->
+      <text x="26" y="102" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Goal:</text>
+      <text x="90" y="102" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Stop duplicate checkout receipts</text>
+
+      <text x="26" y="136" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Rejected:</text>
+      <text x="114" y="136" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Gateway patch (charges once)</text>
+
+      <text x="26" y="170" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">State:</text>
+      <text x="96" y="170" font-family="'DejaVu Sans Mono', monospace" font-size="14" fill="#fffdf7">Retry test reproduced 2 emails</text>
+
+      <line x1="26" y1="192" x2="470" y2="192" stroke="#fffdf7" stroke-opacity="0.35" stroke-width="1.5" />
+
+      <text x="26" y="222" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#ffe142">Next:</text>
+      <text x="86" y="222" font-family="'DejaVu Sans Mono', monospace" font-size="14" font-weight="700" fill="#fffdf7">Check retry idempotency in queue</text>
+
+      <text x="26" y="256" font-family="'DejaVu Sans Mono', monospace" font-size="13" fill="#e7ecff">/ai-resume or $ai-resume (no ID)</text>
+      <rect class="hero-cursor" x="308" y="242" width="10" height="17" fill="#ffe142" />
+    </g>
+  </g>
+
+  <!-- Tilted yellow RESUMED stamp with stamp pop -->
+  <g transform="translate(970 336) rotate(-7)">
+    <g class="hero-stamp-pop">
+      <rect x="5" y="5" width="186" height="52" fill="#131313" />
+      <rect x="0" y="0" width="186" height="52" fill="#ffe142" stroke="#131313" stroke-width="3" />
+      <text x="93" y="37" text-anchor="middle" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="30" letter-spacing="2" fill="#131313">RESUMED ✓</text>
+    </g>
   </g>
 </svg>

@@ -22,10 +22,11 @@
       --border: 2.5px solid var(--ink);
       --shadow: 6px 6px 0 var(--ink);
       --shadow-sm: 4px 4px 0 var(--ink);
+      --shadow-lg: 9px 9px 0 var(--ink);
       --font-sans: 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
       --font-display: 'Anton', Impact, 'Arial Narrow', sans-serif;
       --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-      scroll-padding-top: 92px;
+      scroll-padding-top: 96px;
     }
 
     * { box-sizing: border-box; }
@@ -37,6 +38,7 @@
       font-family: var(--font-sans);
       line-height: 1.6;
       -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
     }
     ::selection { background: var(--yellow); color: var(--ink); }
     a { color: inherit; text-decoration: none; }
@@ -53,12 +55,31 @@
       max-width: 1220px;
       margin: 0 auto;
       padding: 0 28px;
+      position: relative;
+    }
+
+    /* Scroll Progress Ribbon */
+    .scroll-ribbon {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 5px;
+      background: var(--ink);
+      z-index: 60;
+      pointer-events: none;
+    }
+    .scroll-ribbon-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--red) 0%, var(--yellow) 50%, var(--blue) 100%);
+      transition: width 0.08s linear;
     }
 
     /* Header */
     .site-header {
       position: sticky;
-      top: 0;
+      top: 5px;
       z-index: 40;
       background: var(--paper);
       border-bottom: 2.5px solid var(--ink);
@@ -68,67 +89,135 @@
       align-items: center;
       justify-content: space-between;
       gap: 20px;
-      min-height: 76px;
+      min-height: 74px;
     }
     .wordmark {
       font-family: var(--font-display);
-      font-size: 2rem;
+      font-size: 2.05rem;
       letter-spacing: 0.02em;
       line-height: 1;
       white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
     }
-    .wordmark .sup { font-size: 1.15rem; vertical-align: super; }
     .wordmark .dot { color: var(--red); }
+    .wordmark-tag {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      background: var(--yellow);
+      color: var(--ink);
+      border: 2px solid var(--ink);
+      padding: 2px 6px;
+      transform: rotate(-3deg);
+    }
 
     .nav {
       display: flex;
       align-items: center;
-      gap: 22px;
+      gap: 20px;
       font-size: 0.92rem;
       font-weight: 600;
       flex-wrap: wrap;
     }
-    .nav a:not(.btn-gh):hover {
-      text-decoration: underline;
-      text-underline-thickness: 2px;
-      text-underline-offset: 6px;
-      color: var(--blue);
+    .nav a:not(.btn-gh) {
+      position: relative;
+      padding-bottom: 2px;
     }
+    .nav a:not(.btn-gh):hover { color: var(--blue); }
+    .nav a:not(.btn-gh)::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -2px;
+      height: 2.5px;
+      background: var(--red);
+      transform: scaleX(0);
+      transform-origin: left;
+      transition: transform 0.16s ease;
+    }
+    .nav a:not(.btn-gh):hover::after { transform: scaleX(1); }
+
     .btn-gh {
       background: var(--ink);
       color: var(--paper);
       padding: 10px 18px;
       border: 2px solid var(--ink);
       font-weight: 700;
-      box-shadow: 3px 3px 0 var(--red);
-      transition: transform 0.12s ease, background 0.12s ease;
+      box-shadow: 4px 4px 0 var(--red);
+      transition: transform 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
     }
     .btn-gh:hover {
       background: var(--blue);
-      transform: translate(-1px, -1px);
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 var(--red);
+    }
+    .btn-gh:active {
+      transform: translate(2px, 2px);
+      box-shadow: 2px 2px 0 var(--red);
+    }
+
+    /* Halftone & Neo-Pop Surface Helpers */
+    .halftone-bg {
+      background-color: var(--paper);
+      background-image: radial-gradient(rgba(19, 19, 19, 0.12) 1.25px, transparent 1.25px);
+      background-size: 16px 16px;
+    }
+    .section-alt {
+      background-color: #faf6eb;
+      background-image: radial-gradient(rgba(21, 61, 238, 0.1) 1.15px, transparent 1.15px);
+      background-size: 18px 18px;
     }
 
     /* Hero */
     .hero {
-      padding: 52px 0 42px;
+      padding: 52px 0 48px;
       border-bottom: 2.5px solid var(--ink);
+      position: relative;
+    }
+    .hero::before {
+      content: "+";
+      position: absolute;
+      top: 14px;
+      left: 18px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 1.1rem;
+      color: var(--ink);
+    }
+    .hero::after {
+      content: "+";
+      position: absolute;
+      top: 14px;
+      right: 18px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 1.1rem;
+      color: var(--ink);
     }
     .hero-grid {
       display: grid;
-      grid-template-columns: 1.25fr 0.95fr;
+      grid-template-columns: 1.22fr 0.98fr;
       gap: 44px;
       align-items: center;
     }
     .eyebrow {
       font-size: 0.78rem;
       font-weight: 700;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.11em;
       text-transform: uppercase;
-      color: var(--muted);
+      color: var(--ink);
       margin-bottom: 14px;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 10px;
+      background: var(--white);
+      border: 2px solid var(--ink);
+      padding: 6px 12px;
+      box-shadow: 3px 3px 0 var(--yellow);
     }
     .eyebrow-dot {
       width: 11px;
@@ -137,33 +226,45 @@
       border: 2px solid var(--ink);
       display: inline-block;
       flex-shrink: 0;
+      animation: dot-pulse 1.8s ease-in-out infinite;
     }
+    @keyframes dot-pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.25); opacity: 0.7; }
+    }
+
     h1, h2, h3 {
       font-family: var(--font-display);
       font-weight: 400;
       margin: 0;
-      line-height: 0.96;
+      line-height: 0.95;
       letter-spacing: 0.01em;
     }
     .hero-title {
-      font-size: clamp(3.3rem, 6.8vw, 5.8rem);
+      font-size: clamp(3.3rem, 6.8vw, 5.75rem);
       text-transform: uppercase;
-      margin-bottom: 22px;
+      margin-bottom: 20px;
     }
     .hero-title .accent-blue { color: var(--blue); }
     .hero-title .accent-red { color: var(--red); }
     .hero-lead {
-      font-size: 1.12rem;
+      font-size: 1.1rem;
       max-width: 610px;
-      margin: 0 0 28px;
+      margin: 0 0 26px;
+      background: rgba(255, 253, 247, 0.9);
     }
 
     /* Interactive Install Box */
     .install-box {
       background: var(--white);
-      border: var(--border);
+      border: 3px solid var(--ink);
       box-shadow: var(--shadow);
       padding: 18px;
+      transition: transform 0.14s ease, box-shadow 0.14s ease;
+    }
+    .install-box:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: var(--shadow-lg);
     }
     .install-tabs {
       display: flex;
@@ -179,11 +280,20 @@
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.04em;
+      transition: transform 0.1s ease, background 0.1s ease, box-shadow 0.1s ease;
+    }
+    .tab-btn:hover {
+      background: var(--ice);
+      transform: translate(-1px, -1px);
+      box-shadow: 2px 2px 0 var(--ink);
     }
     .tab-btn.active {
       background: var(--yellow);
-      box-shadow: 2px 2px 0 var(--ink);
+      box-shadow: 3px 3px 0 var(--ink);
+      transform: translate(-1px, -1px);
     }
+    .tab-btn:active { transform: translate(1px, 1px); box-shadow: none; }
+
     .cmd-row {
       display: flex;
       align-items: stretch;
@@ -192,6 +302,15 @@
       color: var(--paper);
       border: 2px solid var(--ink);
       padding: 12px 14px;
+      transition: transform 0.14s ease;
+    }
+    .cmd-row.flash {
+      animation: cmd-pop 0.24s ease;
+    }
+    @keyframes cmd-pop {
+      0% { transform: scale(0.985); }
+      50% { transform: scale(1.012); }
+      100% { transform: scale(1); }
     }
     .cmd-code {
       flex: 1;
@@ -214,20 +333,42 @@
       letter-spacing: 0.06em;
       white-space: nowrap;
       align-self: center;
-      transition: background 0.12s ease;
+      transition: background 0.12s ease, transform 0.1s ease;
     }
-    .copy-btn:hover { background: var(--blue); }
-    .copy-btn.copied { background: var(--green); }
+    .copy-btn:hover { background: var(--blue); transform: translate(-1px, -1px); }
+    .copy-btn:active { transform: translate(1px, 1px); }
+    .copy-btn.copied { background: var(--green); border-color: var(--yellow); }
     .install-note {
       margin: 10px 0 0;
       font-size: 0.84rem;
       color: var(--muted);
     }
 
-    /* Hero Tilted Card */
+    /* Hero Tilted Card + Neo-Pop Stickers */
     .hero-card-wrap {
       position: relative;
-      padding: 18px 14px 28px;
+      padding: 26px 14px 32px;
+    }
+    .hero-sticker-top {
+      position: absolute;
+      top: 2px;
+      left: 14px;
+      z-index: 3;
+      background: var(--yellow);
+      color: var(--ink);
+      border: 2.5px solid var(--ink);
+      box-shadow: 4px 4px 0 var(--ink);
+      padding: 4px 12px;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      transform: rotate(-3.5deg);
+      animation: sticker-bob 3.6s ease-in-out infinite;
+    }
+    @keyframes sticker-bob {
+      0%, 100% { transform: rotate(-3.5deg) translateY(0); }
+      50% { transform: rotate(-2deg) translateY(-4px); }
     }
     .handoff-card {
       background: var(--blue);
@@ -236,6 +377,13 @@
       box-shadow: 10px 10px 0 var(--ink);
       transform: rotate(2deg);
       overflow: hidden;
+      transition: transform 0.22s ease, box-shadow 0.22s ease;
+      background-image: radial-gradient(rgba(255, 253, 247, 0.18) 1.2px, transparent 1.2px);
+      background-size: 14px 14px;
+    }
+    .hero-card-wrap:hover .handoff-card {
+      transform: rotate(0deg) translate(-2px, -4px);
+      box-shadow: 14px 14px 0 var(--ink);
     }
     .handoff-bar {
       background: var(--ink);
@@ -250,6 +398,7 @@
     }
     .dot-r { width: 10px; height: 10px; border-radius: 50%; background: var(--red); display: inline-block; }
     .dot-y { width: 10px; height: 10px; border-radius: 50%; background: var(--yellow); display: inline-block; }
+    .dot-g { width: 10px; height: 10px; border-radius: 50%; background: var(--green); display: inline-block; }
     .handoff-body {
       padding: 22px 22px 32px;
       font-family: var(--font-mono);
@@ -259,8 +408,21 @@
     .handoff-body .k { color: var(--yellow); font-weight: 700; }
     .handoff-divider {
       border: 0;
-      border-top: 1px solid rgba(255, 253, 247, 0.35);
+      border-top: 1px solid rgba(255, 253, 247, 0.38);
       margin: 14px 0;
+    }
+    .term-cursor {
+      display: inline-block;
+      width: 9px;
+      height: 1.05em;
+      background: var(--yellow);
+      vertical-align: text-bottom;
+      margin-left: 4px;
+      animation: cursor-blink 1s steps(1, end) infinite;
+    }
+    @keyframes cursor-blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
     }
     .resumed-stamp {
       position: absolute;
@@ -275,12 +437,61 @@
       font-size: 1.9rem;
       letter-spacing: 0.06em;
       transform: rotate(-7deg);
+      animation: stamp-bounce 3.4s ease-in-out infinite;
+    }
+    @keyframes stamp-bounce {
+      0%, 76%, 100% { transform: rotate(-7deg) scale(1); }
+      84% { transform: rotate(-5deg) scale(1.06); }
+      92% { transform: rotate(-8deg) scale(0.98); }
+    }
+
+    /* Infinite Neo-Pop Marquee Strip */
+    .marquee-band {
+      background: var(--ink);
+      color: var(--paper);
+      border-bottom: 2.5px solid var(--ink);
+      overflow: hidden;
+      padding: 12px 0;
+    }
+    .marquee-track {
+      display: flex;
+      width: max-content;
+      animation: marquee-scroll 30s linear infinite;
+    }
+    .marquee-band:hover .marquee-track { animation-play-state: paused; }
+    .marquee-group {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      padding-right: 22px;
+      font-family: var(--font-display);
+      font-size: 1.25rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .mq-star { color: var(--red); }
+    .mq-pill {
+      background: var(--yellow);
+      color: var(--ink);
+      padding: 2px 10px;
+      border: 2px solid var(--paper);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+    .mq-pill.blue { background: var(--blue); color: var(--paper); }
+    .mq-pill.red { background: var(--red); color: var(--paper); }
+    @keyframes marquee-scroll {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-50%); }
     }
 
     /* Pillar Strip */
     .pillars-strip {
-      padding: 46px 0;
+      padding: 48px 0;
       border-bottom: 2.5px solid var(--ink);
+      background: var(--paper);
     }
     .pillars-grid {
       display: grid;
@@ -293,9 +504,13 @@
       padding: 24px;
       display: flex;
       flex-direction: column;
-      transition: transform 0.14s ease;
+      position: relative;
+      transition: transform 0.16s ease, box-shadow 0.16s ease;
     }
-    .pillar-card:hover { transform: translate(-2px, -2px); }
+    .pillar-card:hover {
+      transform: translate(-4px, -4px);
+      box-shadow: 10px 10px 0 var(--ink);
+    }
     .pillar-yellow { background: var(--yellow); color: var(--ink); }
     .pillar-blue { background: var(--blue); color: var(--paper); }
     .pillar-red { background: var(--red); color: var(--paper); }
@@ -309,7 +524,7 @@
     .pillar-blue .pillar-eyebrow,
     .pillar-red .pillar-eyebrow { color: var(--yellow); }
     .pillar-card h2 {
-      font-size: 2.3rem;
+      font-size: 2.35rem;
       margin-bottom: 12px;
       text-transform: uppercase;
     }
@@ -364,6 +579,130 @@
       font-size: 0.98rem;
     }
 
+    /* Interactive Animated Terminal Demo */
+    .demo-shell {
+      background: var(--ink);
+      color: var(--paper);
+      border: 3px solid var(--ink);
+      box-shadow: var(--shadow-lg);
+      margin-bottom: 30px;
+      overflow: hidden;
+    }
+    .demo-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 12px 18px;
+      background: #1f1f1f;
+      border-bottom: 2px solid #353535;
+    }
+    .demo-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--yellow);
+    }
+    .demo-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .demo-step-btn, .demo-ctl-btn {
+      background: #2b2b2b;
+      color: var(--paper);
+      border: 2px solid #555;
+      padding: 5px 11px;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      transition: transform 0.1s ease, background 0.12s ease;
+    }
+    .demo-step-btn:hover, .demo-ctl-btn:hover {
+      background: var(--blue);
+      border-color: var(--paper);
+      transform: translate(-1px, -1px);
+    }
+    .demo-step-btn.active {
+      background: var(--yellow);
+      color: var(--ink);
+      border-color: var(--yellow);
+    }
+    .demo-ctl-btn.accent {
+      background: var(--red);
+      border-color: var(--paper);
+    }
+
+    .demo-meter-bar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 18px;
+      background: #161616;
+      border-bottom: 2px solid #2e2e2e;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      flex-wrap: wrap;
+    }
+    .meter-track {
+      flex: 1;
+      min-width: 180px;
+      height: 14px;
+      background: #2a2a2a;
+      border: 2px solid var(--paper);
+      overflow: hidden;
+    }
+    .meter-fill {
+      height: 100%;
+      width: 94%;
+      background: var(--red);
+      transition: width 0.45s cubic-bezier(0.22, 0.8, 0.3, 1), background 0.3s ease;
+    }
+    .meter-fill.danger { animation: meter-flash 1s ease-in-out infinite; }
+    .meter-fill.saved { background: var(--yellow); }
+    .meter-fill.fresh { background: var(--green); }
+    @keyframes meter-flash {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.6; }
+    }
+    .meter-label { font-weight: 700; color: var(--yellow); min-width: 245px; }
+
+    .demo-body {
+      padding: 20px 22px;
+      font-family: var(--font-mono);
+      font-size: 0.86rem;
+      line-height: 1.65;
+      min-height: 224px;
+      display: grid;
+      gap: 8px;
+      align-content: start;
+    }
+    .demo-line { opacity: 1; transform: translateY(0); }
+    .demo-line.anim-in { animation: line-pop 0.25s ease both; }
+    @keyframes line-pop {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .demo-line .tag {
+      display: inline-block;
+      padding: 1px 7px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      margin-right: 8px;
+      background: var(--blue);
+      color: var(--paper);
+    }
+    .demo-line .tag.warn { background: var(--red); }
+    .demo-line .tag.ok { background: var(--green); }
+    .demo-line .tag.y { background: var(--yellow); color: var(--ink); }
+    .demo-line .k { color: var(--yellow); font-weight: 700; }
+    .demo-line .dim { color: #b7b5ad; }
+
     /* Continuity + Client Switcher */
     .scenario-card {
       background: var(--white);
@@ -385,6 +724,12 @@
       padding: 8px 14px;
       font-weight: 700;
       font-size: 0.86rem;
+      transition: transform 0.1s ease, background 0.1s ease, box-shadow 0.1s ease;
+    }
+    .client-btn:hover {
+      background: var(--ice);
+      transform: translate(-1px, -1px);
+      box-shadow: 2px 2px 0 var(--ink);
     }
     .client-btn.active {
       background: var(--blue);
@@ -396,10 +741,21 @@
       grid-template-columns: repeat(3, 1fr);
       gap: 18px;
     }
+    .steps-3.flash .step-card { animation: card-bump 0.25s ease; }
+    @keyframes card-bump {
+      0% { transform: translateY(3px); }
+      100% { transform: translateY(0); }
+    }
     .step-card {
-      border: 2px solid var(--ink);
+      border: 2.5px solid var(--ink);
       padding: 18px;
       background: var(--paper);
+      box-shadow: 3px 3px 0 var(--ink);
+      transition: transform 0.14s ease, box-shadow 0.14s ease;
+    }
+    .step-card:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 var(--ink);
     }
     .step-card .step-num {
       font-size: 0.75rem;
@@ -435,6 +791,11 @@
       justify-content: space-between;
       gap: 24px;
       flex-wrap: wrap;
+      transition: transform 0.14s ease, box-shadow 0.14s ease;
+    }
+    .tutorial-banner:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: var(--shadow-lg);
     }
     .tutorial-banner h3 { font-size: 1.9rem; margin-bottom: 6px; }
     .tutorial-banner p { margin: 0; max-width: 600px; font-size: 0.96rem; }
@@ -452,10 +813,15 @@
 
     /* Harness Docs */
     .poster-frame {
-      border: var(--border);
+      border: 3px solid var(--ink);
       box-shadow: var(--shadow);
       background: var(--paper);
       margin-bottom: 28px;
+      transition: transform 0.16s ease, box-shadow 0.16s ease;
+    }
+    .poster-frame:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: var(--shadow-lg);
     }
     .cards-4 {
       display: grid;
@@ -464,9 +830,14 @@
     }
     .info-card {
       background: var(--white);
-      border: 2px solid var(--ink);
+      border: 2.5px solid var(--ink);
       box-shadow: var(--shadow-sm);
       padding: 20px;
+      transition: transform 0.14s ease, box-shadow 0.14s ease;
+    }
+    .info-card:hover {
+      transform: translate(-3px, -3px);
+      box-shadow: 7px 7px 0 var(--ink);
     }
     .info-card h3 {
       font-size: 1.55rem;
@@ -490,6 +861,7 @@
     }
     .status-pill {
       border: 2px solid var(--ink);
+      box-shadow: 2px 2px 0 var(--ink);
       padding: 6px 12px;
       font-size: 0.8rem;
       font-weight: 700;
@@ -504,9 +876,14 @@
     }
     .layer-item {
       background: var(--white);
-      border: 2px solid var(--ink);
+      border: 2.5px solid var(--ink);
       box-shadow: var(--shadow-sm);
       padding: 16px 18px;
+      transition: transform 0.14s ease, box-shadow 0.14s ease;
+    }
+    .layer-item:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: 6px 6px 0 var(--ink);
     }
     .layer-item strong { display: block; margin-bottom: 4px; font-size: 1rem; }
     .layer-item p { margin: 0; font-size: 0.92rem; color: var(--muted); }
@@ -521,6 +898,11 @@
       border: 3px solid var(--ink);
       box-shadow: var(--shadow);
       padding: 28px;
+      transition: transform 0.16s ease, box-shadow 0.16s ease;
+    }
+    .poster-box:hover {
+      transform: translate(-3px, -3px);
+      box-shadow: var(--shadow-lg);
     }
     .poster-box.bg-yellow { background: var(--yellow); }
     .poster-box.bg-blue { background: var(--blue); color: var(--paper); }
@@ -551,11 +933,18 @@
     .poster-box.bg-blue .badge-inline { background: var(--paper); color: var(--ink); }
 
     /* Filterable Command Table */
+    .filter-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
     .filter-bar {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 18px;
     }
     .filter-btn {
       background: var(--white);
@@ -563,11 +952,26 @@
       padding: 7px 14px;
       font-size: 0.84rem;
       font-weight: 700;
+      transition: transform 0.1s ease, background 0.1s ease, box-shadow 0.1s ease;
+    }
+    .filter-btn:hover {
+      background: var(--yellow);
+      transform: translate(-1px, -1px);
+      box-shadow: 2px 2px 0 var(--ink);
     }
     .filter-btn.active {
       background: var(--red);
       color: var(--paper);
       box-shadow: 3px 3px 0 var(--ink);
+    }
+    .filter-count {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      font-weight: 700;
+      background: var(--ink);
+      color: var(--yellow);
+      padding: 6px 12px;
+      border: 2px solid var(--ink);
     }
     .table-wrap {
       border: var(--border);
@@ -593,6 +997,8 @@
       text-transform: uppercase;
       letter-spacing: 0.08em;
     }
+    tbody tr { transition: background 0.12s ease; }
+    tbody tr:hover { background: #fff9db; }
     tbody tr:last-child td { border-bottom: 0; }
     tbody tr.hidden { display: none; }
     td code {
@@ -601,6 +1007,18 @@
       border: 1px solid var(--ink);
       font-size: 0.82rem;
       white-space: nowrap;
+    }
+
+    /* Scroll-triggered staggered reveals (only active when JS enables .js-anim) */
+    .js-anim .reveal {
+      opacity: 0;
+      transform: translateY(18px);
+      transition: opacity 0.42s cubic-bezier(0.22, 0.8, 0.3, 1), transform 0.42s cubic-bezier(0.22, 0.8, 0.3, 1);
+      transition-delay: var(--delay, 0ms);
+    }
+    .js-anim .reveal.in-view {
+      opacity: 1;
+      transform: translateY(0);
     }
 
     /* Footer */
@@ -640,19 +1058,45 @@
       .pillars-grid, .steps-3 { grid-template-columns: 1fr; }
       .cards-4 { grid-template-columns: 1fr; }
       .handoff-card { transform: none; }
+      .hero-sticker-top { position: static; display: inline-block; margin-bottom: 12px; }
       .resumed-stamp { position: static; display: inline-block; margin-top: 14px; transform: rotate(-3deg); }
     }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
-      .pillar-card, .btn-gh { transition: none; }
+      *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+      }
+      .marquee-track {
+        width: 100%;
+        flex-wrap: wrap;
+        justify-content: center;
+        padding: 0 20px;
+      }
+      .marquee-group.dup { display: none; }
+      .marquee-group {
+        white-space: normal;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+      }
+      .js-anim .reveal {
+        opacity: 1;
+        transform: none;
+      }
     }
   </style>
 </head>
 <body>
 
+  <div class="scroll-ribbon" aria-hidden="true">
+    <div class="scroll-ribbon-fill" id="scroll-fill"></div>
+  </div>
+
   <header class="site-header">
     <div class="container header-inner">
-      <a href="#top" class="wordmark">pa2s<span class="dot">.</span></a>
+      <a href="#top" class="wordmark">pa2s<span class="dot">.</span><span class="wordmark-tag">NEO-POP</span></a>
       <nav class="nav" aria-label="Primary">
         <a href="#install">Install</a>
         <a href="#continuity">Continuity</a>
@@ -667,7 +1111,7 @@
 
   <main id="top">
     <!-- HERO -->
-    <section class="hero" id="install">
+    <section class="hero halftone-bg" id="install">
       <div class="container hero-grid">
         <div>
           <div class="eyebrow">
@@ -692,7 +1136,7 @@
               <button type="button" class="tab-btn" data-cmd="curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | sh -s -- --features doc-harness,memory,board,dashboard --yes" data-note="Adds the owner-only shared local board and dormant 127.0.0.1 operator dashboard.">+ Board &amp; Dashboard</button>
               <button type="button" class="tab-btn" data-cmd="curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | sh -s -- --dry-run" data-note="Previews every file and directory action without writing anything to your home directory.">Dry Run</button>
             </div>
-            <div class="cmd-row">
+            <div class="cmd-row" id="cmd-row">
               <pre class="cmd-code" id="install-cmd">curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | sh</pre>
               <button type="button" class="copy-btn" data-copy-target="install-cmd">Copy</button>
             </div>
@@ -701,10 +1145,12 @@
         </div>
 
         <div class="hero-card-wrap">
+          <div class="hero-sticker-top">ZERO LOST CONTEXT · BEAT COMPACT</div>
           <div class="handoff-card">
             <div class="handoff-bar">
               <span class="dot-r"></span>
               <span class="dot-y"></span>
+              <span class="dot-g"></span>
               <span>## HAND-OFF · CODEX → CLAUDE / AGY</span>
             </div>
             <div class="handoff-body">
@@ -714,18 +1160,56 @@
               <div><span class="k">State:</span> Retry test reproduced 2 emails</div>
               <hr class="handoff-divider" />
               <div><span class="k">Next:</span> Check retry idempotency in queue</div>
-              <div><code>/ai-resume</code> or <code>$ai-resume</code> (zero session IDs)</div>
+              <div><code>/ai-resume</code> or <code>$ai-resume</code> (zero session IDs)<span class="term-cursor" aria-hidden="true"></span></div>
             </div>
           </div>
-          <div class="resumed-stamp">RESUMED</div>
+          <div class="resumed-stamp">RESUMED ✓</div>
         </div>
       </div>
     </section>
 
+    <!-- MARQUEE TICKER -->
+    <div class="marquee-band" aria-label="Highlights">
+      <div class="marquee-track">
+        <div class="marquee-group">
+          <span class="mq-pill">BEAT COMPACT</span>
+          <span class="mq-star">✦</span>
+          <span>ZERO SESSION IDS</span>
+          <span class="mq-star">✦</span>
+          <span class="mq-pill blue">CLAUDE ↔ CODEX ↔ AGY ↔ OPENCODE ↔ MUSE</span>
+          <span class="mq-star">✦</span>
+          <span>HARNESS-STYLE LIVING DOCS</span>
+          <span class="mq-star">✦</span>
+          <span class="mq-pill red">DOC-CRITIC VERIFIED</span>
+          <span class="mq-star">✦</span>
+          <span>ONE PM · ANY HARNESS</span>
+          <span class="mq-star">✦</span>
+          <span>127.0.0.1 CONTROL ROOM</span>
+          <span class="mq-star">✦</span>
+        </div>
+        <div class="marquee-group dup" aria-hidden="true">
+          <span class="mq-pill">BEAT COMPACT</span>
+          <span class="mq-star">✦</span>
+          <span>ZERO SESSION IDS</span>
+          <span class="mq-star">✦</span>
+          <span class="mq-pill blue">CLAUDE ↔ CODEX ↔ AGY ↔ OPENCODE ↔ MUSE</span>
+          <span class="mq-star">✦</span>
+          <span>HARNESS-STYLE LIVING DOCS</span>
+          <span class="mq-star">✦</span>
+          <span class="mq-pill red">DOC-CRITIC VERIFIED</span>
+          <span class="mq-star">✦</span>
+          <span>ONE PM · ANY HARNESS</span>
+          <span class="mq-star">✦</span>
+          <span>127.0.0.1 CONTROL ROOM</span>
+          <span class="mq-star">✦</span>
+        </div>
+      </div>
+    </div>
+
     <!-- THREE PILLARS -->
     <section class="pillars-strip" aria-label="Three pillars">
       <div class="container pillars-grid">
-        <article class="pillar-card pillar-yellow">
+        <article class="pillar-card pillar-yellow reveal" style="--delay:0ms;">
           <div class="pillar-eyebrow">01 · Session Continuity</div>
           <h2>Beat compact.</h2>
           <span class="pillar-pill">/ai-new → /ai-resume</span>
@@ -733,7 +1217,7 @@
           <a href="#continuity" class="pillar-link">See how handoffs work ↓</a>
         </article>
 
-        <article class="pillar-card pillar-blue">
+        <article class="pillar-card pillar-blue reveal" style="--delay:90ms;">
           <div class="pillar-eyebrow">02 · Harness-Style Docs</div>
           <h2>No stale docs.</h2>
           <span class="pillar-pill">/doc-start · /doc-end</span>
@@ -741,7 +1225,7 @@
           <a href="#harness" class="pillar-link">See the doc loop ↓</a>
         </article>
 
-        <article class="pillar-card pillar-red">
+        <article class="pillar-card pillar-red reveal" style="--delay:180ms;">
           <div class="pillar-eyebrow">03 · Cross-Runtime PM</div>
           <h2>Any harness.</h2>
           <span class="pillar-pill">board · dashboard · supervisor</span>
@@ -752,14 +1236,39 @@
     </section>
 
     <!-- PILLAR 1: CONTINUITY -->
-    <section class="section" id="continuity">
+    <section class="section section-alt" id="continuity">
       <div class="container">
         <div class="section-head">
           <h2>01 · Fresh context <em>before compact</em></h2>
           <p class="section-sub">Keep every verbatim prompt and answer indexed privately on your machine, and hand a clean 7-field brief to the next session.</p>
         </div>
 
-        <div class="scenario-card">
+        <!-- Animated Terminal Demo -->
+        <div class="demo-shell reveal" aria-label="Interactive animated terminal demo of pa2s beating auto-compact">
+          <div class="demo-topbar">
+            <div class="demo-title">
+              <span class="dot-r"></span>
+              <span class="dot-y"></span>
+              <span class="dot-g"></span>
+              <span>LIVE SIMULATION · WATCH PA2S BEAT AUTO-COMPACT</span>
+            </div>
+            <div class="demo-controls">
+              <button type="button" class="demo-step-btn active" data-stage="0">01 · 94% Full</button>
+              <button type="button" class="demo-step-btn" data-stage="1">02 · $ai-new</button>
+              <button type="button" class="demo-step-btn" data-stage="2">03 · /ai-resume</button>
+              <button type="button" class="demo-ctl-btn accent" id="demo-toggle">Pause</button>
+              <button type="button" class="demo-ctl-btn" id="demo-replay">Replay</button>
+            </div>
+          </div>
+          <div class="demo-meter-bar">
+            <span>CONTEXT WINDOW:</span>
+            <div class="meter-track"><div class="meter-fill danger" id="demo-meter-fill"></div></div>
+            <span class="meter-label" id="demo-meter-label">94% · COMPACT IMMINENT</span>
+          </div>
+          <div class="demo-body" id="demo-body" aria-live="polite"></div>
+        </div>
+
+        <div class="scenario-card reveal">
           <p>
             Picture this: you got carried away discussing a feature with your agent for an hour — refining requirements, ruling out dead ends, locking down constraints — and the context window is nearly full.
             Now the agent finally understands what to build, <strong>but auto-<code>compact</code> is about to flatten an hour of nuance.</strong>
@@ -773,7 +1282,7 @@
             <button type="button" class="client-btn" data-save="/ai-new" data-reset="New session (or close &amp; switch)" data-resume="/ai-resume" data-desc="Slash commands + mrcall-memory.ts plugin reading the shared per-project store.">OpenCode</button>
           </div>
 
-          <div class="steps-3">
+          <div class="steps-3" id="steps-3">
             <div class="step-card">
               <div class="step-num">Step 01 · Distill &amp; Index</div>
               <h3>Save Handoff</h3>
@@ -795,7 +1304,7 @@
           </div>
         </div>
 
-        <div class="tutorial-banner">
+        <div class="tutorial-banner reveal">
           <div>
             <h3>Interactive Step-by-Step Tutorial</h3>
             <p>Open any installed coding agent (Claude Code, Codex, Antigravity <code>agy</code>, OpenCode, or Muse Code) and paste this exact prompt to run <code>pa2s-tutorial</code> one lesson at a time:</p>
@@ -816,24 +1325,24 @@
           <p class="section-sub">Coding agents break down on stale Markdown. PA²S turns <code>docs/</code> into a living, checked operating system.</p>
         </div>
 
-        <div class="poster-frame">
+        <div class="poster-frame reveal">
           <img src="./assets/pa2s-harness.svg" alt="Four-step harness docs loop: doc-create, doc-start, brief/review/plan/build, doc-end + doc-critic" width="1200" height="250" />
         </div>
 
         <div class="cards-4">
-          <div class="info-card">
+          <div class="info-card reveal" style="--delay:0ms;">
             <h3>High-Signal Context Without Bloat</h3>
             <p>A thin root <code>AGENTS.md</code> index and living snapshot (<code>docs/active-context.md</code>) give every fresh session — and every teammate on <code>git pull</code> — current truth without flooding the context window.</p>
           </div>
-          <div class="info-card">
+          <div class="info-card reveal" style="--delay:70ms;">
             <h3>Catch Bad Framing Early</h3>
             <p>Substantial work goes through a written brief and execution plan checked by a fresh <code>reviewer</code>, while small reversible fixes stay on a lightweight fast path.</p>
           </div>
-          <div class="info-card">
+          <div class="info-card reveal" style="--delay:140ms;">
             <h3>Audited Against Real Source</h3>
             <p>At closure, <code>doc-check.py</code> enforces structural invariants and <code>doc-critic</code> checks doc claims against actual files — rejecting dead code documented as live.</p>
           </div>
-          <div class="info-card">
+          <div class="info-card reveal" style="--delay:210ms;">
             <h3>Tool-Agnostic Team Memory</h3>
             <p>Plain Markdown in Git works identically across Claude Code, Codex, Antigravity (<code>agy</code>), and OpenCode, while private <code>recall</code> transcripts never leave your machine.</p>
           </div>
@@ -842,7 +1351,7 @@
     </section>
 
     <!-- PILLAR 3: CROSS-RUNTIME SUPERVISION -->
-    <section class="section" id="supervision">
+    <section class="section section-alt" id="supervision">
       <div class="container">
         <div class="section-head">
           <h2>03 · Cross-Runtime Supervision — <em>One PM, Any Harness</em></h2>
@@ -850,7 +1359,7 @@
         </div>
 
         <div class="sup-layout">
-          <div>
+          <div class="reveal">
             <div class="poster-frame">
               <img src="./assets/pa2s-supervision.svg" alt="Three-layer cross-runtime architecture: One PM Supervisor + 127.0.0.1 Control Room, Shared Local Board, and 5 coding clients" width="1200" height="330" />
             </div>
@@ -862,19 +1371,19 @@
           </div>
 
           <div class="layer-list">
-            <div class="layer-item">
+            <div class="layer-item reveal" style="--delay:0ms;">
               <strong>Layer 1 · Shared Local Board (<code>--features board</code>)</strong>
               <p>Owner-only SQLite blackboard (<code>0700/0600</code>) usable by Claude Code, Codex, <code>agy</code>, OpenCode, and Muse Code for attributed updates, scope claims, handoff links, and <code>HOLD</code> / <code>VETO</code> gates.</p>
             </div>
-            <div class="layer-item">
+            <div class="layer-item reveal" style="--delay:70ms;">
               <strong>Layer 2 · Cross-Runtime Supervisor (<code>--features supervision</code>)</strong>
               <p>External Linux cron PM enforcing token/currency spend limits, checking acceptance progress, and blocking interventions on active board <code>VETO</code> markers. Live today over running <strong>Claude Code ↔ Codex</strong> sessions.</p>
             </div>
-            <div class="layer-item">
+            <div class="layer-item reveal" style="--delay:140ms;">
               <strong>Layer 3 · Local <code>127.0.0.1</code> Control Room (<code>--features dashboard</code>)</strong>
               <p>Dormant by default, ephemeral RAM token, strict <code>SameSite=Strict</code> + CSRF checks. Unifies <code>recall</code> handoffs, live board feed, spend counters, binding previews, and browser replies to parked questions.</p>
             </div>
-            <div class="layer-item">
+            <div class="layer-item reveal" style="--delay:210ms;">
               <strong>OpenCode Alternative · In-Session <code>/orchestrator</code></strong>
               <p>Want multi-agent execution inside a single OpenCode workspace? Use <code>/orchestrator</code> (<code>--features orchestration</code>) to drive <code>build</code>, <code>plan</code>, <code>execute</code>, <code>verify</code>, <code>debugger</code>, and <code>reviewer</code>.</p>
             </div>
@@ -892,7 +1401,7 @@
         </div>
 
         <div class="split-2">
-          <div class="poster-box bg-yellow">
+          <div class="poster-box bg-yellow reveal" style="--delay:0ms;">
             <h3>Five Dedicated Roles</h3>
             <ul class="role-list">
               <li><span class="badge-inline">execute</span> Implements already-decided work cleanly (<code>satisfice</code> policy).</li>
@@ -903,7 +1412,7 @@
             </ul>
           </div>
 
-          <div class="poster-box bg-blue">
+          <div class="poster-box bg-blue reveal" style="--delay:100ms;">
             <h3>One Machine Budget</h3>
             <ul class="role-list">
               <li><span class="badge-inline">/ai-budget</span> Inspect active tier and each installed role’s model on Claude Code &amp; OpenCode.</li>
@@ -917,24 +1426,27 @@
     </section>
 
     <!-- COMMAND REFERENCE -->
-    <section class="section" id="commands">
+    <section class="section section-alt" id="commands">
       <div class="container">
         <div class="section-head">
           <h2>Command Reference <span class="em-red">At a Glance</span></h2>
           <p class="section-sub">Filter by workflow, or read the <a href="https://github.com/malemi/pa2s/blob/main/docs/commands.md" style="text-decoration:underline;color:var(--blue);font-weight:700;">full command &amp; skill reference ↗</a>.</p>
         </div>
 
-        <div class="filter-bar" role="group" aria-label="Filter commands by category">
-          <button type="button" class="filter-btn active" data-filter="all">All</button>
-          <button type="button" class="filter-btn" data-filter="continuity">Continuity &amp; Recall</button>
-          <button type="button" class="filter-btn" data-filter="tutorial">Tutorial &amp; Discovery</button>
-          <button type="button" class="filter-btn" data-filter="harness">Harness Docs</button>
-          <button type="button" class="filter-btn" data-filter="roles">Roles &amp; Budget</button>
-          <button type="button" class="filter-btn" data-filter="collab">Board &amp; Supervision</button>
-          <button type="button" class="filter-btn" data-filter="extras">Extras</button>
+        <div class="filter-toolbar">
+          <div class="filter-bar" role="group" aria-label="Filter commands by category">
+            <button type="button" class="filter-btn active" data-filter="all">All</button>
+            <button type="button" class="filter-btn" data-filter="continuity">Continuity &amp; Recall</button>
+            <button type="button" class="filter-btn" data-filter="tutorial">Tutorial &amp; Discovery</button>
+            <button type="button" class="filter-btn" data-filter="harness">Harness Docs</button>
+            <button type="button" class="filter-btn" data-filter="roles">Roles &amp; Budget</button>
+            <button type="button" class="filter-btn" data-filter="collab">Board &amp; Supervision</button>
+            <button type="button" class="filter-btn" data-filter="extras">Extras</button>
+          </div>
+          <div class="filter-count" id="filter-count">Showing 18 of 18</div>
         </div>
 
-        <div class="table-wrap">
+        <div class="table-wrap reveal">
           <table>
             <thead>
               <tr>
@@ -979,7 +1491,7 @@
           <p class="section-sub">Capabilities follow what each client runtime actually exposes — tracked per platform rather than promised uniform.</p>
         </div>
 
-        <div class="table-wrap">
+        <div class="table-wrap reveal">
           <table>
             <thead>
               <tr>
@@ -1050,8 +1562,39 @@
 
   <script>
     (function () {
+      var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!reduceMotion && 'IntersectionObserver' in window) {
+        document.documentElement.classList.add('js-anim');
+      }
+
+      // Top scroll progress ribbon
+      var scrollFill = document.getElementById('scroll-fill');
+      function updateRibbon() {
+        var docH = document.documentElement.scrollHeight - window.innerHeight;
+        var pct = docH > 0 ? Math.min(100, Math.max(0, (window.scrollY / docH) * 100)) : 0;
+        if (scrollFill) scrollFill.style.width = pct.toFixed(1) + '%';
+      }
+      window.addEventListener('scroll', updateRibbon, { passive: true });
+      updateRibbon();
+
+      // Scroll-triggered pop-in reveals
+      if (!reduceMotion && 'IntersectionObserver' in window) {
+        var observer = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('in-view');
+              observer.unobserve(entry.target);
+            }
+          });
+        }, { threshold: 0.12 });
+        document.querySelectorAll('.reveal').forEach(function (el) { observer.observe(el); });
+      } else {
+        document.querySelectorAll('.reveal').forEach(function (el) { el.classList.add('in-view'); });
+      }
+
       // Install command preset switcher
       var cmdEl = document.getElementById('install-cmd');
+      var cmdRow = document.getElementById('cmd-row');
       var noteEl = document.getElementById('install-note');
       document.querySelectorAll('.tab-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
@@ -1059,6 +1602,11 @@
           btn.classList.add('active');
           cmdEl.textContent = btn.getAttribute('data-cmd');
           noteEl.textContent = btn.getAttribute('data-note');
+          if (cmdRow && !reduceMotion) {
+            cmdRow.classList.remove('flash');
+            void cmdRow.offsetWidth;
+            cmdRow.classList.add('flash');
+          }
         });
       });
 
@@ -1079,11 +1627,120 @@
         });
       });
 
+      // Animated 3-stage Terminal Demo ("Watch pa2s beat compact")
+      var stages = [
+        {
+          meterPct: '94%',
+          meterClass: 'danger',
+          meterLabel: '94% · COMPACT IMMINENT',
+          lines: [
+            '<span class="tag y">CODEX · 58m IN</span> After a long architecture discussion, 14 decisions and rejected paths live in this window.',
+            '<span class="tag warn">⚠ CONTEXT 94%</span> Auto-<code>compact</code> is about to fire and flatten your constraints into a generic summary.',
+            '<span class="dim">→ Instead of gambling on compaction, run $ai-new before resetting or switching tools.</span>'
+          ]
+        },
+        {
+          meterPct: '94%',
+          meterClass: 'saved',
+          meterLabel: 'HANDOFF SAVED · COMPACT DODGED',
+          lines: [
+            '<span class="tag y">$ai-new</span> Analyzing discussion into 7-field checkpoint + indexing verbatim Q&amp;A locally...',
+            '<span class="k">Goal:</span> Stop duplicate checkout receipts &nbsp;·&nbsp; <span class="k">Constraints:</span> Keep gateway idempotency key untouched',
+            '<span class="k">Decided:</span> Dedupe in worker queue &nbsp;·&nbsp; <span class="k">Rejected:</span> Gateway patch (already charges once)',
+            '<span class="tag ok">✓ SAVED</span> Local recall indexed 14 verbatim Q&amp;A turns. Safe to close Codex or /new.'
+          ]
+        },
+        {
+          meterPct: '8%',
+          meterClass: 'fresh',
+          meterLabel: '8% · FRESH WINDOW · RESUMED',
+          lines: [
+            '<span class="tag">CLAUDE CODE</span> Opened fresh session in the same repo and ran <code>/ai-resume</code> (zero session IDs).',
+            '<span class="k">Loaded:</span> Latest other project session (<code>codex</code>) · 7 fields + verbatim Q&amp;A restored.',
+            '<span class="k">Next:</span> Check retry idempotency in queue &amp; run the webhook replay test.',
+            '<span class="tag ok">READY TO BUILD</span> Full nuance preserved on an 8% fresh context window.'
+          ]
+        }
+      ];
+
+      var demoBody = document.getElementById('demo-body');
+      var meterFill = document.getElementById('demo-meter-fill');
+      var meterLabel = document.getElementById('demo-meter-label');
+      var toggleBtn = document.getElementById('demo-toggle');
+      var replayBtn = document.getElementById('demo-replay');
+      var stageBtns = document.querySelectorAll('.demo-step-btn');
+      var currentStage = reduceMotion ? 2 : 0;
+      var demoPlaying = !reduceMotion;
+      var demoTimer = null;
+
+      function renderStage(idx) {
+        currentStage = idx;
+        var st = stages[idx];
+        stageBtns.forEach(function (b) {
+          b.classList.toggle('active', Number(b.getAttribute('data-stage')) === idx);
+        });
+        if (meterFill) {
+          meterFill.style.width = st.meterPct;
+          meterFill.className = 'meter-fill ' + st.meterClass;
+        }
+        if (meterLabel) meterLabel.textContent = st.meterLabel;
+        if (demoBody) {
+          demoBody.innerHTML = st.lines.map(function (html, i) {
+            var cls = reduceMotion ? 'demo-line' : 'demo-line anim-in';
+            var style = reduceMotion ? '' : ' style="animation-delay:' + (i * 90) + 'ms"';
+            return '<div class="' + cls + '"' + style + '>' + html + '</div>';
+          }).join('');
+        }
+      }
+
+      function stopDemoTimer() {
+        if (demoTimer) {
+          clearInterval(demoTimer);
+          demoTimer = null;
+        }
+      }
+
+      function startDemoTimer() {
+        stopDemoTimer();
+        if (!demoPlaying) return;
+        demoTimer = setInterval(function () {
+          renderStage((currentStage + 1) % stages.length);
+        }, 3600);
+      }
+
+      if (toggleBtn) {
+        toggleBtn.textContent = demoPlaying ? 'Pause' : 'Play';
+        toggleBtn.addEventListener('click', function () {
+          demoPlaying = !demoPlaying;
+          toggleBtn.textContent = demoPlaying ? 'Pause' : 'Play';
+          if (demoPlaying) startDemoTimer();
+          else stopDemoTimer();
+        });
+      }
+      if (replayBtn) {
+        replayBtn.addEventListener('click', function () {
+          renderStage(0);
+          if (demoPlaying) startDemoTimer();
+        });
+      }
+      stageBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          demoPlaying = false;
+          if (toggleBtn) toggleBtn.textContent = 'Play';
+          stopDemoTimer();
+          renderStage(Number(btn.getAttribute('data-stage')));
+        });
+      });
+
+      renderStage(currentStage);
+      if (demoPlaying) startDemoTimer();
+
       // Client switcher in Continuity section
       var cSave = document.getElementById('c-save');
       var cReset = document.getElementById('c-reset');
       var cResume = document.getElementById('c-resume');
       var cDesc = document.getElementById('c-desc');
+      var stepsWrap = document.getElementById('steps-3');
       document.querySelectorAll('.client-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
           document.querySelectorAll('.client-btn').forEach(function (b) { b.classList.remove('active'); });
@@ -1092,23 +1749,33 @@
           cReset.textContent = btn.getAttribute('data-reset');
           cResume.textContent = btn.getAttribute('data-resume');
           cDesc.textContent = btn.getAttribute('data-desc');
+          if (stepsWrap && !reduceMotion) {
+            stepsWrap.classList.remove('flash');
+            void stepsWrap.offsetWidth;
+            stepsWrap.classList.add('flash');
+          }
         });
       });
 
-      // Command reference category filter
+      // Command reference category filter + live counter
       var rows = document.querySelectorAll('#cmd-tbody tr');
+      var filterCount = document.getElementById('filter-count');
+      var totalRows = rows.length;
       document.querySelectorAll('.filter-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
           document.querySelectorAll('.filter-btn').forEach(function (b) { b.classList.remove('active'); });
           btn.classList.add('active');
           var filter = btn.getAttribute('data-filter');
+          var shown = 0;
           rows.forEach(function (row) {
             if (filter === 'all' || row.getAttribute('data-cat') === filter) {
               row.classList.remove('hidden');
+              shown += 1;
             } else {
               row.classList.add('hidden');
             }
           });
+          if (filterCount) filterCount.textContent = 'Showing ' + shown + ' of ' + totalRows;
         });
       });
     })();

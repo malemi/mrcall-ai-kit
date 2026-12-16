@@ -1,73 +1,134 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 250" width="1200" height="250" role="img" aria-labelledby="pa2s-harness-title pa2s-harness-desc">
   <title id="pa2s-harness-title">Harness-Style Living Documentation Loop</title>
-  <desc id="pa2s-harness-desc">Four-step loop: 01 doc-create bootstrap, 02 doc-start orient, 03 brief and plan with pinned reviewer, 04 doc-end with doc-critic and baseline advance.</desc>
+  <desc id="pa2s-harness-desc">Animated four-step loop: 01 doc-create bootstrap, 02 doc-start orient, 03 brief and plan with pinned reviewer, 04 doc-end with doc-critic and baseline advance looping back to doc-start.</desc>
+  <defs>
+    <pattern id="har-dots-dark" width="8" height="8" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.15" fill="#131313" fill-opacity="0.14" />
+    </pattern>
+    <pattern id="har-dots-light" width="8" height="8" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.15" fill="#fffdf7" fill-opacity="0.2" />
+    </pattern>
+  </defs>
+  <style>
+    .har-arrow-track { stroke-dasharray: 6 5; stroke-dashoffset: 0; }
+    .har-loop-rail { stroke-dasharray: 10 7; stroke-dashoffset: 0; }
+    @media (prefers-reduced-motion: no-preference) {
+      .har-arrow-track { animation: har-march 1.4s linear infinite; }
+      .har-loop-rail { animation: har-return 2.4s linear infinite; }
+      .har-loop-bead { animation: har-bead 4s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+      .har-verified { animation: har-pop 3s ease-in-out infinite; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .har-loop-bead { display: none; }
+    }
+    @keyframes har-march {
+      to { stroke-dashoffset: -22; }
+    }
+    @keyframes har-return {
+      to { stroke-dashoffset: 34; }
+    }
+    @keyframes har-bead {
+      0% { transform: translateX(0); opacity: 0; }
+      10% { opacity: 1; }
+      90% { opacity: 1; }
+      100% { transform: translateX(-584px); opacity: 0; }
+    }
+    @keyframes har-pop {
+      0%, 72%, 100% { transform: translateY(0) scale(1); }
+      82% { transform: translateY(-2px) scale(1.06); }
+    }
+  </style>
 
   <rect x="0" y="0" width="1200" height="250" fill="#fffdf7" />
   <rect x="8" y="8" width="1184" height="234" fill="none" stroke="#131313" stroke-width="2.5" />
 
   <!-- 01: Bootstrap (Paper) -->
-  <g transform="translate(36 34)">
-    <rect x="6" y="6" width="250" height="176" fill="#131313" />
-    <rect x="0" y="0" width="250" height="176" fill="#fffdf7" stroke="#131313" stroke-width="3" />
-    <text x="18" y="30" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#575757">01 · BOOTSTRAP</text>
-    <text x="18" y="72" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="34" fill="#131313">DOC-CREATE</text>
-    <rect x="18" y="90" width="136" height="28" fill="#131313" />
-    <text x="28" y="109" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#fffdf7">/doc-create</text>
-    <text x="18" y="142" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#131313">Thin AGENTS.md index,</text>
-    <text x="18" y="161" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#575757">docs/ &amp; baseline profile.</text>
+  <g transform="translate(36 24)">
+    <rect x="6" y="6" width="250" height="172" fill="#131313" />
+    <rect x="0" y="0" width="250" height="172" fill="#fffdf7" stroke="#131313" stroke-width="3" />
+    <rect x="190" y="0" width="60" height="172" fill="url(#har-dots-dark)" />
+    <text x="18" y="28" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#575757">01 · BOOTSTRAP</text>
+    <text x="18" y="68" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="34" fill="#131313">DOC-CREATE</text>
+    <rect x="18" y="86" width="136" height="28" fill="#131313" />
+    <text x="28" y="105" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#fffdf7">/doc-create</text>
+    <text x="18" y="138" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#131313">Thin AGENTS.md index,</text>
+    <text x="18" y="157" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#575757">docs/ &amp; baseline profile.</text>
   </g>
 
   <!-- Arrow 1 -> 2 -->
-  <g transform="translate(294 110)">
-    <line x1="0" y1="12" x2="18" y2="12" stroke="#131313" stroke-width="4" />
+  <g transform="translate(294 98)">
+    <line class="har-arrow-track" x1="0" y1="12" x2="18" y2="12" stroke="#131313" stroke-width="4" />
     <polygon points="14,2 30,12 14,22" fill="#131313" />
   </g>
 
   <!-- 02: Orient (Yellow) -->
-  <g transform="translate(328 34)">
-    <rect x="6" y="6" width="250" height="176" fill="#131313" />
-    <rect x="0" y="0" width="250" height="176" fill="#ffe142" stroke="#131313" stroke-width="3" />
-    <text x="18" y="30" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#131313">02 · ORIENT</text>
-    <text x="18" y="72" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="34" fill="#131313">DOC-START</text>
-    <rect x="18" y="90" width="128" height="28" fill="#131313" />
-    <text x="28" y="109" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#ffe142">/doc-start</text>
-    <text x="18" y="142" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#131313">Load live snapshot &amp; spot</text>
-    <text x="18" y="161" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#131313">drift before reading code.</text>
+  <g transform="translate(328 24)">
+    <rect x="6" y="6" width="250" height="172" fill="#131313" />
+    <rect x="0" y="0" width="250" height="172" fill="#ffe142" stroke="#131313" stroke-width="3" />
+    <rect x="190" y="0" width="60" height="172" fill="url(#har-dots-dark)" />
+    <text x="18" y="28" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#131313">02 · ORIENT</text>
+    <text x="18" y="68" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="34" fill="#131313">DOC-START</text>
+    <rect x="18" y="86" width="128" height="28" fill="#131313" />
+    <text x="28" y="105" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#ffe142">/doc-start</text>
+    <text x="18" y="138" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#131313">Load live snapshot &amp; spot</text>
+    <text x="18" y="157" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#131313">drift before reading code.</text>
   </g>
 
   <!-- Arrow 2 -> 3 -->
-  <g transform="translate(586 110)">
-    <line x1="0" y1="12" x2="18" y2="12" stroke="#131313" stroke-width="4" />
-    <polygon points="14,2 30,12 14,22" fill="#131313" />
+  <g transform="translate(586 98)">
+    <line class="har-arrow-track" x1="0" y1="12" x2="18" y2="12" stroke="#131313" stroke-width="4" />
+    <polygon points="14,2 30,12 14,22" fill="#153dee" />
   </g>
 
   <!-- 03: Review & Build (Cobalt) -->
-  <g transform="translate(620 34)">
-    <rect x="6" y="6" width="250" height="176" fill="#131313" />
-    <rect x="0" y="0" width="250" height="176" fill="#153dee" stroke="#131313" stroke-width="3" />
-    <text x="18" y="30" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#ffe142">03 · REVIEW &amp; BUILD</text>
-    <text x="18" y="72" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="34" fill="#fffdf7">BRIEF → PLAN</text>
-    <rect x="18" y="90" width="164" height="28" fill="#fffdf7" stroke="#131313" stroke-width="2" />
-    <text x="28" y="109" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#131313">pinned reviewer</text>
-    <text x="18" y="142" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#fffdf7">Fast path for small fixes;</text>
-    <text x="18" y="161" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#e7ecff">fresh gates for big work.</text>
+  <g transform="translate(620 24)">
+    <rect x="6" y="6" width="250" height="172" fill="#131313" />
+    <rect x="0" y="0" width="250" height="172" fill="#153dee" stroke="#131313" stroke-width="3" />
+    <rect x="190" y="0" width="60" height="172" fill="url(#har-dots-light)" />
+    <text x="18" y="28" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#ffe142">03 · REVIEW &amp; BUILD</text>
+    <text x="18" y="68" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="34" fill="#fffdf7">BRIEF → PLAN</text>
+    <rect x="18" y="86" width="164" height="28" fill="#fffdf7" stroke="#131313" stroke-width="2" />
+    <text x="28" y="105" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#131313">pinned reviewer</text>
+    <text x="18" y="138" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#fffdf7">Fast path for small fixes;</text>
+    <text x="18" y="157" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#e7ecff">fresh gates for big work.</text>
   </g>
 
   <!-- Arrow 3 -> 4 -->
-  <g transform="translate(878 110)">
-    <line x1="0" y1="12" x2="18" y2="12" stroke="#131313" stroke-width="4" />
-    <polygon points="14,2 30,12 14,22" fill="#131313" />
+  <g transform="translate(878 98)">
+    <line class="har-arrow-track" x1="0" y1="12" x2="18" y2="12" stroke="#131313" stroke-width="4" />
+    <polygon points="14,2 30,12 14,22" fill="#ed3426" />
   </g>
 
   <!-- 04: Verify & Ship (Red) -->
-  <g transform="translate(912 34)">
-    <rect x="6" y="6" width="250" height="176" fill="#131313" />
-    <rect x="0" y="0" width="250" height="176" fill="#ed3426" stroke="#131313" stroke-width="3" />
-    <text x="18" y="30" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#ffe142">04 · VERIFY &amp; SHIP</text>
-    <text x="18" y="72" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="34" fill="#fffdf7">DOC-END</text>
-    <rect x="18" y="90" width="178" height="28" fill="#131313" />
-    <text x="28" y="109" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#fffdf7">doc-critic + check</text>
-    <text x="18" y="142" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#fffdf7">Audit claims vs real code,</text>
-    <text x="18" y="161" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#ffe142">advance baseline &amp; ship.</text>
+  <g transform="translate(912 24)">
+    <rect x="6" y="6" width="250" height="172" fill="#131313" />
+    <rect x="0" y="0" width="250" height="172" fill="#ed3426" stroke="#131313" stroke-width="3" />
+    <rect x="190" y="0" width="60" height="172" fill="url(#har-dots-light)" />
+    <text x="18" y="28" font-family="'DejaVu Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#ffe142">04 · VERIFY &amp; SHIP</text>
+    <text x="18" y="68" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="34" fill="#fffdf7">DOC-END</text>
+    <rect x="18" y="86" width="178" height="28" fill="#131313" />
+    <text x="28" y="105" font-family="'DejaVu Sans Mono', monospace" font-size="12" font-weight="700" fill="#fffdf7">doc-critic + check</text>
+    <text x="18" y="138" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#fffdf7">Audit claims vs real code,</text>
+    <text x="18" y="157" font-family="'DejaVu Sans', Arial, sans-serif" font-size="13" fill="#ffe142">advance baseline &amp; ship.</text>
+  </g>
+
+  <!-- Emerald VERIFIED stamp on card 04 -->
+  <g transform="translate(1078 14) rotate(-5)">
+    <g class="har-verified">
+      <rect x="3" y="3" width="96" height="24" fill="#131313" />
+      <rect x="0" y="0" width="96" height="24" fill="#1e9b6c" stroke="#131313" stroke-width="2" />
+      <text x="48" y="16" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="11" font-weight="700" fill="#fffdf7">VERIFIED ✓</text>
+    </g>
+  </g>
+
+  <!-- Bottom return loop rail: 04 DOC-END -> 02 DOC-START -->
+  <g transform="translate(453 196)">
+    <path class="har-loop-rail" d="M 584 4 V 24 H 0 V 10" fill="none" stroke="#131313" stroke-width="2.5" />
+    <polygon points="-6,12 0,1 6,12" fill="#153dee" stroke="#131313" stroke-width="1.2" />
+    <rect x="190" y="13" width="212" height="20" fill="#ffe142" stroke="#131313" stroke-width="1.8" />
+    <text x="296" y="27" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="10.5" font-weight="700" fill="#131313">NEXT SESSION READS NEW BASELINE</text>
+    <g transform="translate(584 24)">
+      <circle class="har-loop-bead" cx="0" cy="0" r="5" fill="#1e9b6c" stroke="#131313" stroke-width="1.8" />
+    </g>
   </g>
 </svg>

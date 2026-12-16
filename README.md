@@ -2,6 +2,12 @@
 
 <img src="docs/assets/pa2s-hero.svg" alt="PA²S — Persistent Agents Across Sessions: Your agent forgot. We didn't." width="100%" />
 
+<p align="center">
+  <a href="https://malemi.github.io/pa2s/"><img src="docs/assets/pa2s-cta-site.svg" alt="Explore pa2s live interactive site" width="300" height="78" /></a>
+  <a href="#install"><img src="docs/assets/pa2s-cta-install.svg" alt="One-line install with curl | sh" width="300" height="78" /></a>
+  <a href="#play-2-just-ask-for-the-guided-tutorial"><img src="docs/assets/pa2s-cta-tutorial.svg" alt="Play guided interactive tutorial" width="300" height="78" /></a>
+</p>
+
 <p>
   <a href="https://malemi.github.io/pa2s/"><img src="https://img.shields.io/badge/LIVE_WEBSITE-pa2s_Site-153dee?style=for-the-badge" alt="Live Website" /></a>
   <a href="#install"><img src="https://img.shields.io/badge/install-curl_%7C_sh-ed3426?style=for-the-badge" alt="Install with curl | sh" /></a>
