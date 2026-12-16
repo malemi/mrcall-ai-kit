@@ -289,6 +289,8 @@ def public_activity(turns):
 
 
 class NativeTransport:
+    supports_interrupt = True
+
     def __init__(self, codex_path='codex', timeout=10, socket_path=None):
         self.codex_path = shutil.which(codex_path) if not os.path.isabs(codex_path) else codex_path
         self.timeout = float(timeout)

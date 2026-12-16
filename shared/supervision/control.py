@@ -1,14 +1,103 @@
+import importlib.util
 import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
 import time
+from urllib.parse import quote
 import uuid
 
 try:
-    from .store import LEGACY, StoreError, identity, number, text
+    from .store import CURRENT_CONTRACTS, LEGACY, StoreError, identity, number, text
     from . import authority, observe
 except ImportError:
-    from store import LEGACY, StoreError, identity, number, text
+    from store import CURRENT_CONTRACTS, LEGACY, StoreError, identity, number, text
     import authority
     import observe
+
+
+def _resolve_transport(transport, runtime):
+    return transport(runtime) if callable(transport) else transport
+
+
+def _canonical_project_fallback(project_path):
+    resolved = Path(project_path).expanduser().resolve()
+    if not resolved.exists():
+        return str(resolved)
+    try:
+        top = subprocess.run(['git', '-C', str(resolved), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=10)
+        if top.returncode != 0:
+            return str(resolved)
+        toplevel = str(Path(top.stdout.strip()).resolve())
+        dirs = subprocess.run(
+            ['git', '-C', str(resolved), 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'],
+            capture_output=True, text=True, timeout=10,
+        )
+        lines = dirs.stdout.splitlines() if dirs.returncode == 0 else []
+        if len(lines) == 2:
+            git_dir, common_dir = Path(lines[0]), Path(lines[1])
+            if git_dir != common_dir and common_dir.name == '.git':
+                return str(common_dir.parent.resolve())
+        return toplevel
+    except (OSError, subprocess.SubprocessError):
+        return str(resolved)
+
+
+def _load_board_store_module():
+    candidates = []
+    kit_home = os.environ.get('MRCALL_KIT_HOME')
+    if kit_home:
+        candidates.append(Path(kit_home) / 'board_app/store.py')
+    here = Path(__file__).resolve()
+    candidates.append(here.parents[1] / 'board/store.py')
+    candidates.append(here.parents[1] / 'board_app/store.py')
+    for candidate in candidates:
+        if candidate.is_file():
+            spec = importlib.util.spec_from_file_location('mrcall_board_store', candidate)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    return None
+
+
+def _board_active_vetoes(project_path):
+    """Read-only gate for supervision interventions: return active board vetoes or fail closed on unreadable board."""
+    base = Path(os.environ.get('MRCALL_KIT_BOARD_HOME') or (Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'mrcall-ai-kit/board'))
+    db_path = base / 'board.sqlite3'
+    module = _load_board_store_module()
+    if module is None:
+        if base.is_symlink() or db_path.is_symlink():
+            raise StoreError('board store symlink refused during veto check, so nothing was sent')
+        if not db_path.exists():
+            return []
+        canonical = _canonical_project_fallback(project_path)
+        conn = None
+        try:
+            conn = sqlite3.connect(f'file:{quote(str(db_path))}?mode=ro', uri=True, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            version = conn.execute('PRAGMA user_version').fetchone()[0]
+            if version != 1:
+                raise StoreError(f'unsupported board schema {version}')
+            rows = conn.execute(
+                "SELECT e.id, e.body FROM entries e WHERE e.kind='veto' AND e.project_root=? "
+                "AND NOT EXISTS (SELECT 1 FROM entries l WHERE l.kind='lift' AND l.ref_id=e.id) ORDER BY e.sequence",
+                (canonical,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        except StoreError:
+            raise
+        except Exception as error:
+            raise StoreError('board store unreadable during veto check, so nothing was sent: ' + str(error)) from None
+        finally:
+            if conn is not None:
+                conn.close()
+    try:
+        canonical = module.canonical_project(project_path)
+        return module.active_vetoes(project_root=canonical)
+    except (module.BoardError, sqlite3.Error, OSError) as error:
+        raise StoreError('board store unreadable during veto check, so nothing was sent: ' + str(error)) from None
 
 
 def current_execution(store, data):
@@ -33,33 +122,56 @@ def session_read(store, transport, data):
     if direction not in ('asc', 'desc'):
         raise StoreError('sort_direction must be asc or desc')
     with store.transaction():
-        _, task, _ = current_execution(store, data)
+        _, task, binding = current_execution(store, data)
         deadline = time.monotonic() + min(30, task['limits']['transport_timeout_seconds'])
-        selected = target
-        seen = set()
-        while selected not in task['target_ids']:
-            if selected in seen:
-                raise StoreError('native parent ancestry contains a cycle')
-            seen.add(selected)
+        by_sid = binding.get('participant_runtimes', {})
+        if target in by_sid:
+            runtimes_to_try = [by_sid[target]]
+        else:
+            runtimes_to_try = list(dict.fromkeys([by_sid.get(tid, binding['runtime']) for tid in task['target_ids']] or [binding['runtime']]))
+        last_error = None
+        for rt in runtimes_to_try:
+            rt_transport = _resolve_transport(transport, rt)
+            selected = target
+            seen = set()
+            matched = True
+            while selected not in task['target_ids']:
+                if selected in seen:
+                    raise StoreError('native parent ancestry contains a cycle')
+                seen.add(selected)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise StoreError('native parent ancestry deadline exceeded; membership unverified')
+                if hasattr(rt_transport, 'timeout'):
+                    rt_transport.timeout = remaining
+                try:
+                    metadata = rt_transport.metadata(selected)
+                except Exception as error:
+                    last_error = error
+                    matched = False
+                    break
+                if metadata.get('id') != selected:
+                    if len(runtimes_to_try) > 1:
+                        matched = False
+                        break
+                    raise StoreError('native ancestry identity mismatch')
+                selected = metadata.get('parentThreadId')
+                if not selected:
+                    matched = False
+                    break
+                selected = identity(selected, 'parentThreadId')
+            if not matched:
+                continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise StoreError('native parent ancestry deadline exceeded; membership unverified')
-            if hasattr(transport, 'timeout'):
-                transport.timeout = remaining
-            metadata = transport.metadata(selected)
-            if metadata.get('id') != selected:
-                raise StoreError('native ancestry identity mismatch')
-            selected = metadata.get('parentThreadId')
-            if not selected:
-                raise StoreError('session is outside the task target ancestry')
-            selected = identity(selected, 'parentThreadId')
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise StoreError('session read deadline exceeded')
-        if hasattr(transport, 'timeout'):
-            transport.timeout = remaining
-        result = transport.read(target, cursor=data.get('cursor'), sort_direction=direction)
-        return {'authorized_root': selected, **result}
+                raise StoreError('session read deadline exceeded')
+            if hasattr(rt_transport, 'timeout'):
+                rt_transport.timeout = remaining
+            result = rt_transport.read(target, cursor=data.get('cursor'), sort_direction=direction)
+            return {'authorized_root': selected, **result}
+        if last_error and len(runtimes_to_try) == 1:
+            raise last_error
+        raise StoreError('session is outside the task target ancestry')
 
 
 def intervention_result(store, event_id):
@@ -85,7 +197,14 @@ def admit(store, transport, row, task, binding, target):
     """Whether a new message may go to this target now, judged from a fresh observation of it."""
     if task['mode'] == 'observation':
         raise StoreError('an observation task reads and reports: intervene is refused')
-    seen = observe.refresh(store, lambda _binding: transport, [target], time.time())
+    board_project = task.get('board_project') or (task.get('harness') or {}).get('repo')
+    if board_project:
+        vetoes = _board_active_vetoes(board_project)
+        if vetoes:
+            ids = ', '.join(v['id'] for v in vetoes)
+            raise StoreError(f'shared board holds active veto ({ids}) on project {board_project}, so nothing was sent until lifted')
+    rt = binding.get('participant_runtimes', {}).get(target, binding['runtime'])
+    seen = observe.refresh(store, lambda b: _resolve_transport(transport, b.get('runtime', rt)), [target], time.time())
     fresh = seen.get(target) or {}
     snapshot = fresh.get('snapshot') or {}
     if fresh.get('failed') or 'queue' in snapshot.get('unknown', []) or snapshot.get('queue') is None:
@@ -116,7 +235,9 @@ def intervene(store, transport, data, reconcile_again=False):
         prior = store.conn.execute("SELECT details FROM audit WHERE action='intervention-intent' AND entity_id=?", (event_id,)).fetchone()
         if prior and json.loads(prior['details']) != intent:
             raise StoreError('event identity already belongs to a different intervention')
-    current = task.get('contract') == 2
+    current = task.get('contract') in CURRENT_CONTRACTS
+    target_rt = binding.get('participant_runtimes', {}).get(target, binding['runtime'])
+    target_transport = _resolve_transport(transport, target_rt)
     message = instruction
     if not current and not prior:
         # A root of the earlier schema has no ledger and no queue rule: nothing new is sent from it.
@@ -137,16 +258,16 @@ def intervene(store, transport, data, reconcile_again=False):
         result = intervention_result(store, event_id)
         if result and (result['status'] != 'uncertain' or (result.get('reconciled') and not reconcile_again)):
             return result | {'replayed': True}
-        if hasattr(transport, 'timeout'):
-            transport.timeout = min(30, task['limits']['transport_timeout_seconds'])
+        if hasattr(target_transport, 'timeout'):
+            target_transport.timeout = min(30, task['limits']['transport_timeout_seconds'])
         reconcile = bool(prior or result)
         try:
             if reconcile:
-                delivery = transport.reconcile(target, event_id)
+                delivery = target_transport.reconcile(target, event_id)
                 status = 'delivered' if delivery.get('status') == 'delivered' else 'uncertain'
             else:
                 store.audit('intervention-message', event_id, {'text': message}, 'supervisor')
-                delivery = transport.send(target, event_id, message, allow_busy=True)
+                delivery = target_transport.send(target, event_id, message, allow_busy=True)
                 status = delivery.get('status', 'uncertain')
                 if status not in ('delivered', 'not-delivered'):
                     status = 'uncertain'
@@ -177,12 +298,22 @@ def notice(store, transport, data):
     """One rendered notice to a session of the binding. It replaces every contact outside the CLI, the end notice included."""
     store.current()
     task = store.task(text(data.get('task_id'), 'task_id'))
-    if task.get('contract') != 2:
+    if task.get('contract') not in CURRENT_CONTRACTS:
         raise StoreError('notice needs a task of this state root')
     binding = store.binding(task['supervisor_id'])
+    if data.get('session_id') == 'dashboard':
+        raise StoreError('a dashboard operator channel does not receive native notices')
     target = identity(data.get('session_id'), 'session_id')
-    if binding['status'] != 'active' or target not in [binding['session_id'], *binding['target_ids'], task['operator_session_id']]:
+    if (task.get('operator_channel') or {}).get('kind') == 'dashboard' and target not in [binding['session_id'], *binding['target_ids']]:
+        raise StoreError('a dashboard operator channel does not receive native notices')
+    allowed = [binding['session_id'], *binding['target_ids']]
+    if (task.get('operator_channel') or {}).get('kind') != 'dashboard':
+        allowed.append(task['operator_session_id'])
+    if binding['status'] != 'active' or target not in allowed:
         raise StoreError('a notice goes to a session of the active binding or to the operator session of its task')
+    op_ch = task.get('operator_channel') or {}
+    target_rt = binding.get('participant_runtimes', {}).get(target, op_ch.get('runtime') if target == task.get('operator_session_id') and op_ch.get('runtime') else binding['runtime'])
+    target_transport = _resolve_transport(transport, target_rt)
     body = text(data.get('text'), 'text')
     event_id = identity(data.get('event_id', str(uuid.uuid4())), 'event_id')
     existing = store.delivery(event_id)
@@ -198,10 +329,10 @@ def notice(store, transport, data):
         store.ledger().record(event_id, target, 'notice', str(store.root), task['id'])
     except Exception as error:
         raise StoreError('the account ledger could not record the notice, so it was not sent: ' + str(error)) from None
-    if hasattr(transport, 'timeout'):
-        transport.timeout = min(30, task['limits']['transport_timeout_seconds'])
+    if hasattr(target_transport, 'timeout'):
+        target_transport.timeout = min(30, task['limits']['transport_timeout_seconds'])
     try:
-        delivery = transport.send(target, event_id, message, allow_busy=True)
+        delivery = target_transport.send(target, event_id, message, allow_busy=True)
         state = {'delivered': 'queued', 'not-delivered': 'not-delivered'}.get(delivery.get('status'), 'uncertain')
     except Exception as error:
         delivery = {'error': str(error)}

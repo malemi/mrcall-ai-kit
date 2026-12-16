@@ -282,7 +282,10 @@ def deliver(store, transport, task, now=None):
     pending = store.counters(task['id'])['state'].get('review_message')
     if not pending or task['status'] != 'active':
         return None
-    snapshot = store.session(pending['target']) or {}
+    binding = store.binding(task['supervisor_id'])
+    target_runtime = binding.get('participant_runtimes', {}).get(pending['target'], binding['runtime'])
+    target_transport = transport(target_runtime) if callable(transport) else transport
+    snapshot = store.session(pending['target'], runtime=target_runtime) or {}
     if snapshot.get('state') not in ('idle', 'working') or snapshot.get('queue') != [] or 'queue' in snapshot.get('unknown', []):
         return None
     event = str(uuid.uuid4())
@@ -297,14 +300,13 @@ def deliver(store, transport, task, now=None):
             store.audit('review-message-refused', pending['review_id'], {'task_id': task['id'], 'error': str(error)}, 'scheduler')
         return 'not-delivered'
     try:
-        detail = transport.send(pending['target'], event, message, allow_busy=True)
+        detail = target_transport.send(pending['target'], event, message, allow_busy=True)
         state = {'delivered': 'queued', 'not-delivered': 'not-delivered'}.get(detail.get('status'), 'uncertain')
     except Exception as error:
         detail = {'error': str(error)}
         state = 'uncertain' if getattr(error, 'uncertain', True) else 'not-delivered'
     with store.transaction():
         store.delivery_add(event, pending['target'], 'review', task['id'], None, message, state, task['limits']['delivery_latest_seconds'], detail, now)
-        binding = store.binding(task['supervisor_id'])
         store.conn.execute('INSERT INTO memory VALUES(?,?,?,?,?,?,?,?,?)', (str(uuid.uuid4()), binding['id'], task['id'], 'intervention', pending['text'],
                            'convergence review ' + pending['review_id'], json.dumps([event]), now, None))
         store.audit('review-message', event, {'task_id': task['id'], 'session_id': pending['target'], 'state': state, 'text': message}, 'scheduler')

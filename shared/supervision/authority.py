@@ -74,7 +74,7 @@ def prices(value, name):
     return {key: positive(value[key], f'{name}.{key}') for key in PRICE_KEYS}
 
 
-def spend_limit(value, registered, required):
+def spend_limit(value, registered, required, runtimes=None):
     """A spend limit is data the operator supplied: unit, target, ceiling, citations."""
     cited = None
     if value is None:
@@ -92,6 +92,8 @@ def spend_limit(value, registered, required):
     unit = value.get('unit')
     if unit not in UNITS:
         raise StoreError('limits.spend.unit must be tokens, allowance_percent or currency')
+    if runtimes and len(set(runtimes)) > 1 and unit in ('allowance_percent', 'currency'):
+        raise StoreError(f'mixed-runtime tasks support tokens spend limits only; {unit} is refused across distinct runtimes')
     target = positive(value.get('target'), 'limits.spend.target')
     ceiling = positive(value.get('ceiling'), 'limits.spend.ceiling')
     if ceiling < target:
@@ -215,10 +217,14 @@ def question_text(park):
 
 
 def question(task, park, registry, spend=None):
+    channel = task.get('operator_channel') or {}
+    resume_note = ('Reply in the local PA²S dashboard to resume this task.'
+                   if channel.get('kind') == 'dashboard'
+                   else 'The task resumes when the operator writes in an observed session.')
     body = (f"Supervision of task {task['id']} stopped and waits for the operator (reason: {park['reason']}).\n"
             + question_text(park) +
             '\nPresent this to the operator exactly, then wait. Do not answer it yourself and do not act on it. '
-            'The task resumes when the operator writes in an observed session.')
+            + resume_note)
     envelope = 'AI_KIT_OPERATOR_QUESTION ' + json.dumps({'task_id': task['id'], 'park_id': park['id']})
     # The question is for the operator to read, not an instruction to a working session: it carries no reminder.
     return render(task, 'THE SUPERVISION CONTROLLER', body, registry, spend, envelope, reminder=False)

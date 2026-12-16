@@ -8,14 +8,14 @@ import time
 sys.dont_write_bytecode = True
 
 if __package__:
-    from .store import Store, StoreError, default_state_dir, identity, number, text
+    from .store import CURRENT_CONTRACTS, Store, StoreError, default_state_dir, identity, number, text
     from .scheduler import Scheduler, native_transport, execution_read, transport_read, reconcile_execution
     from .cron import activate, deactivate, deactivate_owned
     from .harness import inspect as harness_inspect
     from .control import intervene, intervention_status, session_read, reconcile_intervention, current_execution, notice
     from . import authority, ledger as ledger_module, observe
 else:
-    from store import Store, StoreError, default_state_dir, identity, number, text
+    from store import CURRENT_CONTRACTS, Store, StoreError, default_state_dir, identity, number, text
     from scheduler import Scheduler, native_transport, execution_read, transport_read, reconcile_execution
     from cron import activate, deactivate, deactivate_owned
     from harness import inspect as harness_inspect
@@ -39,18 +39,23 @@ def create_task(store, transport_for, data, dry_run=False):
     """Create a task after one observation of its sessions: the spend baseline and the registry come from it."""
     store.current()
     binding = store.binding(text(data.get('supervisor_id'), 'supervisor_id'))
-    transport = transport_for(binding)
-    operator = data.get('operator_session_id')
-    if isinstance(operator, str) and operator not in [binding['session_id'], *binding['target_ids']]:
+    if binding['status'] != 'active':
+        raise StoreError('binding is detached')
+    op_sid, op_ch = store._operator_channel(data, binding)
+    if data.get('board_project') is not None and store.schema_version < 3:
+        raise StoreError('this state root uses schema 2 and does not support board_project: use a new state root (--state-dir)')
+    if op_ch.get('kind') != 'dashboard' and op_sid not in [binding['session_id'], *binding['target_ids']]:
+        op_rt = op_ch.get('runtime') or data.get('operator_runtime') or binding['runtime']
+        op_transport = transport_for({'runtime': op_rt})
         try:
-            metadata = transport.metadata(identity(operator, 'operator_session_id'))
+            metadata = op_transport.metadata(identity(op_sid, 'operator_session_id'))
         except StoreError:
             raise
         except Exception as error:
             raise StoreError('operator_session_id could not be verified through the runtime: ' + str(error)) from None
-        if metadata.get('id') != operator or metadata.get('parentThreadId'):
-            raise StoreError('operator_session_id must be a root session of the same runtime')
-    baseline = observe.baseline(store, transport, binding, data, time.time())
+        if metadata.get('id') != op_sid or metadata.get('parentThreadId'):
+            raise StoreError('operator_session_id must be a root session of the specified runtime')
+    baseline = observe.baseline(store, transport_for, binding, data, time.time())
     if dry_run:
         task = store.preview_task(data)
         store._measurable(task, binding)
@@ -67,18 +72,23 @@ def registry_scan(store, transport_for, data):
     binding = store.binding(text(data.get('supervisor_id'), 'supervisor_id'))
     if binding['status'] != 'active':
         raise StoreError('binding is detached; native reads refused')
-    transport = transport_for(binding)
     sessions = [binding['session_id'], *binding['target_ids']]
     operator = data.get('operator_session_id')
     if operator is not None and identity(operator, 'operator_session_id') not in sessions:
         sessions.append(operator)
+    op_rt = data.get('operator_runtime') or binding['runtime']
+    by_sid = binding.get('participant_runtimes', {})
+    extra_map = {}
+    for s in sessions:
+        rt = by_sid.get(s, op_rt if s == operator else binding['runtime'])
+        extra_map[s] = (rt, transport_for({'runtime': rt}), None)
     now = time.time()
-    seen = observe.refresh(store, lambda _binding: transport, sessions, now, extra_runtime=(binding['runtime'], transport, None))
+    seen = observe.refresh(store, transport_for, sessions, now, extra_runtime=extra_map)
     added = {}
     if data.get('history_turns') is not None:
         turns = number(data['history_turns'], 'history_turns')
         for session_id in sessions:
-            added[session_id] = len(observe.scan_history(store, transport, session_id, turns, now))
+            added[session_id] = len(observe.scan_history(store, extra_map[session_id][1], session_id, turns, now))
     return {'sessions': {session_id: {'state': result['state'], 'failed': result.get('failed'), 'unknown': result['snapshot'].get('unknown', [])}
                          for session_id, result in seen.items()},
             'older_messages_added': added, 'registry': store.registry(), 'ledger': store.ledger_path}
@@ -86,7 +96,7 @@ def registry_scan(store, transport_for, data):
 
 def refresh_task(store, transport_for, task_id):
     task = store.task(text(task_id, 'id'))
-    if task.get('contract') != 2:
+    if task.get('contract') not in CURRENT_CONTRACTS:
         return store.status(task_id)
     binding, sessions = observe.task_sessions(store, task)
     if binding['status'] == 'active' and task['status'] in ('active', 'blocked'):
@@ -124,7 +134,8 @@ def main(argv=None):
             return 0
         store = Store(args.state_dir)
         def transport_for(binding):
-            return native_transport(args.codex_path or 'codex', runtime=binding.get('runtime', 'codex'), claude_path=args.claude_path or 'claude')
+            runtime = binding if isinstance(binding, str) else binding.get('runtime', 'codex')
+            return native_transport(args.codex_path or 'codex', runtime=runtime, claude_path=args.claude_path or 'claude')
         if args.command in ('init', 'list', 'status'):
             result = store.status(args.id)
         elif args.command == 'tick':
@@ -136,9 +147,7 @@ def main(argv=None):
             execution = execution_read(store, args.id)
             result = reconcile_execution(store, args.id, transport_for(execution['binding']))
         elif args.command == 'intervention-reconcile':
-            receipt = intervention_status(store, args.id)
-            _, _, binding = current_execution(store, receipt['intent'])
-            result = reconcile_intervention(store, transport_for(binding), args.id)
+            result = reconcile_intervention(store, transport_for, args.id)
         elif args.command == 'harness-inspect':
             result = harness_inspect(store, args.id)
         elif args.command == 'intervention-status':
@@ -157,20 +166,18 @@ def main(argv=None):
             if args.command == 'memory-supersede' and not data.get('supersedes'):
                 raise StoreError('memory-supersede requires supersedes')
             if args.command == 'activate':
-                result = activate(store, transport_for(data), data, dry_run=args.dry_run, codex_path=args.codex_path, claude_path=args.claude_path)
+                result = activate(store, transport_for, data, dry_run=args.dry_run, codex_path=args.codex_path, claude_path=args.claude_path)
             elif args.command == 'transport-read':
-                result = transport_read(store, transport_for(store.binding(data['supervisor_id'])), data)
+                result = transport_read(store, transport_for, data)
             elif args.command in ('intervene', 'session-read'):
                 method = intervene if args.command == 'intervene' else session_read
-                _, _, binding = current_execution(store, data)
-                result = method(store, transport_for(binding), data)
+                result = method(store, transport_for, data)
             elif args.command == 'task-create':
                 result = create_task(store, transport_for, data, dry_run=args.dry_run)
             elif args.command == 'registry-scan':
                 result = registry_scan(store, transport_for, data)
             elif args.command == 'notice':
-                task = store.task(text(data.get('task_id'), 'task_id'))
-                result = notice(store, transport_for(store.binding(task['supervisor_id'])), data)
+                result = notice(store, transport_for, data)
             else:
                 method = {'bind': 'bind', 'task-update': 'update_task', 'task-state': 'task_state', 'memory-add': 'add_memory', 'memory-supersede': 'add_memory', 'memory-query': 'memory', 'detach': 'detach', 'execution-result': 'execution_result'}[args.command]
                 result = getattr(store, method)(data)

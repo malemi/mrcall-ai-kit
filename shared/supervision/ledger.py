@@ -7,7 +7,7 @@ import stat
 import time
 
 
-KINDS = ('wake', 'intervention', 'question', 'notice', 'review', 'interrupt', 'goal', 'backfill')
+KINDS = ('wake', 'intervention', 'question', 'notice', 'review', 'interrupt', 'goal', 'backfill', 'board')
 
 
 class LedgerError(ValueError):

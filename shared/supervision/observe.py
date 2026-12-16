@@ -5,10 +5,10 @@ import os
 import time
 
 try:
-    from .store import OPEN_EXECUTIONS, StoreError, session_state
+    from .store import CURRENT_CONTRACTS, OPEN_EXECUTIONS, StoreError, session_state
     from . import authority
 except ImportError:
-    from store import OPEN_EXECUTIONS, StoreError, session_state
+    from store import CURRENT_CONTRACTS, OPEN_EXECUTIONS, StoreError, session_state
     import authority
 
 
@@ -63,7 +63,7 @@ def observe_session(store, transport, session_id, runtime, now, workers_since=No
     baseline: everything is stored and nothing is reported as a change.
     """
     db = store.conn
-    row = db.execute('SELECT * FROM sessions WHERE session_id=?', (session_id,)).fetchone()
+    row = db.execute('SELECT * FROM sessions WHERE session_id=? AND runtime=?', (session_id, runtime)).fetchone()
     previous = json.loads(row['snapshot']) if row else {}
     before = session_state(previous | {'stale_since': row['stale_since']}) if row else 'unknown'
     cursor = json.loads(row['cursor']) if row and row['cursor'] else None
@@ -74,7 +74,7 @@ def observe_session(store, transport, session_id, runtime, now, workers_since=No
             if row is None:
                 db.execute('INSERT INTO sessions VALUES(?,?,?,?,?,?)', (session_id, runtime, json.dumps({'unknown': ['status']}), None, now, now))
             elif row['stale_since'] is None:
-                db.execute('UPDATE sessions SET stale_since=? WHERE session_id=?', (now, session_id))
+                db.execute('UPDATE sessions SET stale_since=? WHERE session_id=? AND runtime=?', (now, session_id, runtime))
             if row is None or row['stale_since'] is None:
                 log(store, session_id, 'read-failed', {'error': str(error)}, now)
         return {'session_id': session_id, 'failed': str(error), 'state': 'unknown', 'previous_state': before,
@@ -140,9 +140,23 @@ def observe_session(store, transport, session_id, runtime, now, workers_since=No
             'ended': [] if first else ended, 'messages': [] if first else fresh, 'deliveries': changed, 'snapshot': snapshot}
 
 
+def session_runtime(binding, task, session_id):
+    by_sid = binding.get('participant_runtimes', {})
+    if session_id in by_sid:
+        return by_sid[session_id]
+    op_ch = (task or {}).get('operator_channel') or {}
+    if session_id == (task or {}).get('operator_session_id') and op_ch.get('runtime'):
+        return op_ch['runtime']
+    return binding['runtime']
+
+
 def task_sessions(store, task):
     binding = store.binding(task['supervisor_id'])
-    return binding, list(dict.fromkeys([binding['session_id'], *task['target_ids'], task['operator_session_id']]))
+    op_ch = task.get('operator_channel') or {}
+    items = [binding['session_id'], *task['target_ids']]
+    if op_ch.get('kind') != 'dashboard' and task.get('operator_session_id') != 'dashboard':
+        items.append(task['operator_session_id'])
+    return binding, list(dict.fromkeys(items))
 
 
 def alive(pid):
@@ -157,7 +171,9 @@ def alive(pid):
 
 def track_allowance(store, task, now):
     """Carry the allowance spend across a window reset: spend is the change in used percent."""
-    readings = [snapshot['allowance'] for snapshot in (store.session(s) for s in task_sessions(store, task)[1]) if snapshot and snapshot.get('allowance')]
+    binding, sessions = task_sessions(store, task)
+    readings = [snapshot['allowance'] for snapshot in (store.session(s, runtime=session_runtime(binding, task, s)) for s in sessions)
+                if snapshot and snapshot.get('allowance')]
     if not readings:
         return
     newest = max(readings, key=lambda reading: reading.get('at') or 0)
@@ -289,34 +305,53 @@ def raise_triggers(store, task, seen, now):
 def refresh(store, transport_for, session_ids, now, extra_runtime=None):
     """Observe sessions and raise the triggers of every active or parked task they belong to."""
     db = store.conn
+    seen_rt = {}
     seen = {}
     wanted = set(session_ids)
     tasks = [store.task(row[0]) for row in db.execute(
         "SELECT t.id FROM tasks t JOIN bindings b ON b.id=t.supervisor_id WHERE t.status IN ('active','blocked') AND b.status='active' ORDER BY t.id")]
     involved = []
     for task in tasks:
-        if task.get('contract') != 2:
+        if task.get('contract') not in CURRENT_CONTRACTS:
             continue
         binding, sessions = task_sessions(store, task)
         if not wanted.intersection(sessions):
             continue
         involved.append(task)
-        try:
-            transport = transport_for(binding)
-        except Exception:
-            continue
-        if hasattr(transport, 'timeout'):
-            transport.timeout = min(30, task['limits']['transport_timeout_seconds'])
         for session_id in sessions:
-            if session_id in wanted and session_id not in seen:
+            if session_id in wanted:
+                rt = session_runtime(binding, task, session_id)
+                if (rt, session_id) in seen_rt:
+                    continue
+                try:
+                    transport = transport_for(dict(binding, runtime=rt))
+                except Exception:
+                    continue
+                if hasattr(transport, 'timeout'):
+                    transport.timeout = min(30, task['limits']['transport_timeout_seconds'])
                 spends = session_id == binding['session_id'] or session_id in task['target_ids']
-                seen[session_id] = observe_session(store, transport, session_id, binding['runtime'], now, workers_since=task['created_at'] if spends else None)
+                obs = observe_session(store, transport, session_id, rt, now, workers_since=task['created_at'] if spends else None)
+                seen_rt[(rt, session_id)] = obs
+                seen[session_id] = obs
     for session_id in wanted - set(seen):
         if extra_runtime is not None:
-            runtime, transport, since = extra_runtime
-            seen[session_id] = observe_session(store, transport, session_id, runtime, now, workers_since=since)
+            if isinstance(extra_runtime, dict):
+                entry = extra_runtime.get(session_id)
+                if entry is None:
+                    continue
+                runtime, transport, since = entry
+            else:
+                runtime, transport, since = extra_runtime
+            if hasattr(transport, 'timeout'):
+                transport.timeout = min(transport.timeout, 30)
+            obs = observe_session(store, transport, session_id, runtime, now, workers_since=since)
+            seen_rt[(runtime, session_id)] = obs
+            seen[session_id] = obs
     for task in involved:
-        raise_triggers(store, task, seen, now)
+        binding, sessions = task_sessions(store, task)
+        task_seen = {sid: seen_rt[(session_runtime(binding, task, sid), sid)]
+                     for sid in sessions if (session_runtime(binding, task, sid), sid) in seen_rt}
+        raise_triggers(store, task, task_seen, now)
     return seen
 
 
@@ -324,8 +359,18 @@ def baseline(store, transport, binding, data, now):
     """Observe a new task's sessions once: its spend baseline, and its registry of operator messages."""
     targets = [target for target in data.get('target_ids', []) if isinstance(target, str)]
     spenders = list(dict.fromkeys([binding['session_id'], *targets]))
-    sessions = spenders + [s for s in [data.get('operator_session_id')] if isinstance(s, str) and s not in spenders]
-    seen = refresh(store, lambda _binding: transport, sessions, now, extra_runtime=(binding['runtime'], transport, now))
+    op_ch = data.get('operator_channel') or {}
+    op_sid = None if op_ch.get('kind') == 'dashboard' or data.get('operator_session_id') == 'dashboard' else op_ch.get('session_id', data.get('operator_session_id'))
+    sessions = spenders + [s for s in [op_sid] if isinstance(s, str) and s not in spenders]
+    transport_fn = transport if callable(transport) else (lambda _binding: transport)
+    by_sid = binding.get('participant_runtimes', {})
+    op_rt = op_ch.get('runtime') or data.get('operator_runtime')
+    extra_map = {}
+    for s in sessions:
+        rt = by_sid.get(s, op_rt if s == op_sid and op_rt else binding['runtime'])
+        tr = transport_fn(dict(binding, runtime=rt))
+        extra_map[s] = (rt, tr, now)
+    seen = refresh(store, transport_fn, sessions, now, extra_runtime=extra_map)
     usage = {}
     for session_id in spenders:
         snapshot = (seen.get(session_id) or {}).get('snapshot') or {}

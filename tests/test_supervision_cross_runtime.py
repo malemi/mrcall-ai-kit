@@ -1,0 +1,740 @@
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+SUPERVISION_DIR = ROOT / 'shared/supervision'
+if str(SUPERVISION_DIR) not in sys.path:
+    sys.path.insert(0, str(SUPERVISION_DIR))
+
+import cli as supervision_cli  # noqa: E402
+import control as control_module  # noqa: E402
+from control import intervene, reconcile_intervention, session_read  # noqa: E402
+from control import notice as send_notice  # noqa: E402
+from cron import Cron, activate, deactivate_owned  # noqa: E402
+from scheduler import Scheduler, reconcile_execution, transport_read  # noqa: E402
+from store import LEGACY, SCHEMA_VERSION, Store, StoreError  # noqa: E402
+import ledger as ledger_module  # noqa: E402
+import review  # noqa: E402
+
+_board_spec = importlib.util.spec_from_file_location('test_board_store', ROOT / 'shared/board/store.py')
+_board_mod = importlib.util.module_from_spec(_board_spec)
+_board_spec.loader.exec_module(_board_mod)
+SharedBoardStore = _board_mod.BoardStore
+
+SUP_SID = '11111111-1111-4111-8111-111111111111'
+TGT_SID = '22222222-2222-4222-8222-222222222222'
+OP_SID = '33333333-3333-4333-8333-333333333333'
+OTHER_SUP = '44444444-4444-4444-8444-444444444444'
+OTHER_TGT = '55555555-5555-4555-8555-555555555555'
+EVT_UUID_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+EVT_UUID_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+EVT_UUID_3 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3'
+EVT_UUID_4 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4'
+ZERO_USAGE = {'total': 0, 'input': 0, 'cached_input': 0, 'output': 0}
+
+
+class FakeTransport:
+    supports_interrupt = True
+    interrupt_is_message = False
+
+    def __init__(self, runtime, root_ids, *, supports_interrupt=True, interrupt_is_message=False):
+        self.runtime = runtime
+        self.root_ids = set(root_ids)
+        self.supports_interrupt = supports_interrupt
+        self.interrupt_is_message = interrupt_is_message
+        self.timeout = 10
+        self.calls = []
+        self.states = {
+            sid: {
+                'status': 'idle',
+                'flags': [],
+                'can_accept_input': True,
+                'queue': [],
+                'turns': [{'id': 'turn-1', 'status': 'completed', 'completed_at': 100}],
+                'messages': [],
+                'usage': {'total': 1000, 'input': 700, 'cached_input': 100, 'output': 200},
+                'allowance': {'used_percent': 10, 'resets_at': 9999999999, 'at': 100},
+                'workers': [],
+                'cursor': {'n': 1},
+                'unknown': [],
+            }
+            for sid in root_ids
+        }
+
+    def metadata(self, session_id):
+        self.calls.append(('metadata', self.runtime, session_id))
+        if session_id not in self.root_ids:
+            raise RuntimeError(f'{self.runtime}: unknown session {session_id}')
+        snap = self.states[session_id]
+        return {
+            'id': session_id,
+            'status': snap['status'],
+            'canAcceptDirectInput': snap['can_accept_input'],
+            'parentThreadId': None,
+        }
+
+    def read(self, session_id, cursor=None, sort_direction='desc'):
+        self.calls.append(('read', self.runtime, session_id))
+        return {'session_id': session_id, 'messages': self.states[session_id]['messages'], 'cursor': cursor}
+
+    def observe(self, session_id, cursor=None, workers_since=None):
+        self.calls.append(('observe', self.runtime, session_id))
+        if session_id not in self.root_ids:
+            raise RuntimeError(f'{self.runtime}: cannot observe {session_id}')
+        return dict(self.states[session_id])
+
+    def send(self, session_id, event_id, message, allow_busy=True):
+        self.calls.append(('send', self.runtime, session_id, event_id, message))
+        return {'status': 'delivered', 'native_submission_id': 'sub-' + event_id[:6]}
+
+    def reconcile(self, session_id, event_id):
+        self.calls.append(('reconcile', self.runtime, session_id, event_id))
+        return {'status': 'delivered'}
+
+    def interrupt(self, session_id, turn_id, event_id=None, body=None):
+        self.calls.append(('interrupt', self.runtime, session_id, turn_id, event_id))
+        return {'status': 'delivered'}
+
+
+def _make_schema1_root(root):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.chmod(0o700)
+    db_path = root / 'state.sqlite3'
+    db = sqlite3.connect(db_path)
+    db.executescript(
+        f"""
+        CREATE TABLE bindings (id TEXT PRIMARY KEY, runtime TEXT NOT NULL, session_id TEXT NOT NULL, target_ids TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE tasks (id TEXT PRIMARY KEY, supervisor_id TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL, generation INTEGER NOT NULL, next_run_at REAL NOT NULL, interval_seconds INTEGER, payload TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE executions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, supervisor_id TEXT NOT NULL, generation INTEGER NOT NULL, binding_generation INTEGER NOT NULL, status TEXT NOT NULL, scheduled_at REAL NOT NULL, started_at REAL, finished_at REAL, lease_until REAL, result TEXT);
+        CREATE TABLE outbox (id TEXT PRIMARY KEY, execution_id TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL, client_message_id TEXT NOT NULL UNIQUE, native_submission_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE audit (sequence INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, entity_id TEXT NOT NULL, details TEXT NOT NULL);
+        CREATE TABLE memory (id TEXT PRIMARY KEY, supervisor_id TEXT NOT NULL, task_id TEXT, kind TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL, evidence TEXT NOT NULL, created_at REAL NOT NULL, supersedes TEXT UNIQUE);
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta VALUES('schema_version', '1');
+        PRAGMA user_version = 1;
+        INSERT INTO bindings VALUES('lead', 'codex', '{SUP_SID}', '["{TGT_SID}"]', 'active', 1, 1.0, 1.0);
+        INSERT INTO tasks VALUES('old-task', 'lead', 'active', 1, 1, 1.0, 60, '{{"instruction":"old","scope":"old"}}', 1.0, 1.0);
+        """
+    )
+    db.commit()
+    db.close()
+    db_path.chmod(0o600)
+
+
+def _make_schema2_root(root):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.chmod(0o700)
+    ledger_path = ledger_module.default_path()
+    ledger = ledger_module.Ledger(ledger_path)
+    ledger.close()
+    db_path = root / 'state.sqlite3'
+    db = sqlite3.connect(db_path)
+    db.executescript(
+        f"""
+        CREATE TABLE bindings (id TEXT PRIMARY KEY, runtime TEXT NOT NULL, session_id TEXT NOT NULL UNIQUE, target_ids TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE tasks (id TEXT PRIMARY KEY, supervisor_id TEXT NOT NULL REFERENCES bindings(id), status TEXT NOT NULL, revision INTEGER NOT NULL, generation INTEGER NOT NULL, next_run_at REAL NOT NULL, interval_seconds INTEGER, payload TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE executions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), supervisor_id TEXT NOT NULL REFERENCES bindings(id), generation INTEGER NOT NULL, binding_generation INTEGER NOT NULL, status TEXT NOT NULL, scheduled_at REAL NOT NULL, started_at REAL, finished_at REAL, lease_until REAL, result TEXT, triggers TEXT, closing_set TEXT, working INTEGER, UNIQUE(task_id, scheduled_at, generation));
+        CREATE TABLE outbox (id TEXT PRIMARY KEY, execution_id TEXT NOT NULL REFERENCES executions(id), status TEXT NOT NULL, payload TEXT NOT NULL, client_message_id TEXT NOT NULL UNIQUE, native_submission_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE audit (sequence INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, entity_id TEXT NOT NULL, details TEXT NOT NULL);
+        CREATE TABLE memory (id TEXT PRIMARY KEY, supervisor_id TEXT NOT NULL REFERENCES bindings(id), task_id TEXT REFERENCES tasks(id), kind TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL, evidence TEXT NOT NULL, created_at REAL NOT NULL, supersedes TEXT UNIQUE REFERENCES memory(id));
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE sessions (session_id TEXT PRIMARY KEY, runtime TEXT NOT NULL, snapshot TEXT NOT NULL, cursor TEXT, observed_at REAL NOT NULL, stale_since REAL);
+        CREATE TABLE observations (sequence INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, session_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE messages (session_id TEXT NOT NULL, id TEXT NOT NULL, turn_id TEXT, client_id TEXT, at REAL, origin TEXT NOT NULL, ref TEXT UNIQUE, text TEXT NOT NULL, observed_at REAL NOT NULL, PRIMARY KEY(session_id, id));
+        CREATE TABLE deliveries (client_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, kind TEXT NOT NULL, task_id TEXT, execution_id TEXT, state TEXT NOT NULL, text TEXT NOT NULL, sent_at REAL NOT NULL, latest_at REAL NOT NULL, consumed_at REAL, turn_id TEXT, detail TEXT);
+        CREATE TABLE items (task_id TEXT NOT NULL REFERENCES tasks(id), id TEXT NOT NULL, owner TEXT, text TEXT NOT NULL, status TEXT NOT NULL, evidence TEXT NOT NULL, closed_at REAL, PRIMARY KEY(task_id, id));
+        CREATE TABLE steps (task_id TEXT NOT NULL REFERENCES tasks(id), id TEXT NOT NULL, session_id TEXT NOT NULL, description TEXT NOT NULL, artifact TEXT NOT NULL, estimate_seconds INTEGER NOT NULL, declared_at REAL NOT NULL, declared_execution TEXT NOT NULL, status TEXT NOT NULL, closed_at REAL, flags TEXT NOT NULL, PRIMARY KEY(task_id, id));
+        CREATE TABLE closures (task_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, execution_id TEXT, at REAL NOT NULL, PRIMARY KEY(task_id, kind, ref));
+        CREATE TABLE waits (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, session_id TEXT NOT NULL, execution_id TEXT NOT NULL, condition TEXT NOT NULL, latest_at REAL NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL, resolved_at REAL);
+        CREATE TABLE parks (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, execution_id TEXT, reason TEXT NOT NULL, request TEXT NOT NULL, status TEXT NOT NULL, positions TEXT NOT NULL, question_id TEXT, created_at REAL NOT NULL, effective_at REAL);
+        CREATE TABLE triggers (sequence INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at REAL NOT NULL, execution_id TEXT);
+        CREATE TABLE reviews (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL, park_id TEXT, reason TEXT NOT NULL, status TEXT NOT NULL, pid INTEGER, started_at REAL NOT NULL, finished_at REAL, verdict TEXT, tokens INTEGER);
+        CREATE TABLE counters (task_id TEXT PRIMARY KEY, no_closure INTEGER NOT NULL, step_closures INTEGER NOT NULL, step_reviews INTEGER NOT NULL, rejections INTEGER NOT NULL, abandoned INTEGER NOT NULL, state TEXT NOT NULL);
+        CREATE TABLE baselines (task_id TEXT NOT NULL, session_id TEXT NOT NULL, usage TEXT NOT NULL, PRIMARY KEY(task_id, session_id));
+        INSERT INTO meta VALUES('schema_version', '2');
+        INSERT INTO meta VALUES('ledger_path', '{ledger_path}');
+        PRAGMA user_version = 2;
+        """
+    )
+    db.commit()
+    db.close()
+    db_path.chmod(0o600)
+
+
+class SupervisionCrossRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / 'home'
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.board_home = Path(self.tmp.name) / 'board-state'
+        self._old_env = os.environ.copy()
+        os.environ['HOME'] = str(self.home)
+        os.environ['XDG_STATE_HOME'] = str(self.home / '.local/state')
+        os.environ['MRCALL_KIT_BOARD_HOME'] = str(self.board_home)
+        self.addCleanup(self._restore_env)
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self._old_env)
+
+    def _register_message(self, store, session_id=OP_SID, text='Complete item A with tokens limit 500 target 1000 ceiling.'):
+        now = 100.0
+        msg_id = 'm-' + session_id
+        ref = 'op-' + hashlib.sha256((session_id + ':' + msg_id).encode()).hexdigest()[:10]
+        with store.transaction():
+            store.conn.execute(
+                'INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?,?,?,?)',
+                (session_id, msg_id, 'turn-0', None, now, 'operator', ref, text, now),
+            )
+        return ref
+
+    def _task_spec(self, ref, *, task_id='task-1', supervisor_id='lead', target_ids=None, op_sid=OP_SID, op_channel=None, unit='tokens', board_project=None):
+        target_ids = [TGT_SID] if target_ids is None else target_ids
+        spend = {'unit': unit, 'target': 3000, 'ceiling': 5000, 'cites': [ref]}
+        if unit == 'currency':
+            spend['prices'] = {'input': 1.0, 'output': 2.0}
+        spec = {
+            'id': task_id,
+            'supervisor_id': supervisor_id,
+            'target_ids': target_ids,
+            'mode': 'completion',
+            'instruction': 'Finish item A cleanly.',
+            'scope': 'Only item A.',
+            'operator_session_id': op_sid,
+            'next_run_at': 0,
+            'limits': {'spend': spend},
+            'acceptance': [{'text': 'Close item A', 'owner': target_ids[0]}],
+            'statements': [ref],
+        }
+        if op_channel is not None:
+            spec['operator_channel'] = op_channel
+        if board_project is not None:
+            spec['board_project'] = board_project
+        return spec
+
+    def test_schema1_legacy_and_schema2_compat_and_refusals(self):
+        s1_root = Path(self.tmp.name) / 's1'
+        _make_schema1_root(s1_root)
+        s1 = Store(s1_root)
+        try:
+            self.assertTrue(s1.legacy)
+            self.assertEqual(s1.schema_version, 1)
+            self.assertEqual(s1.status()['schema_version'], 1)
+            paused = s1.task_state({'id': 'old-task', 'revision': 1, 'action': 'pause', 'reason': 'stop'})
+            self.assertEqual(paused['status'], 'paused')
+            with self.assertRaisesRegex(StoreError, 'earlier schema'):
+                s1.bind({'id': 'lead2', 'runtime': 'codex', 'session_id': OTHER_SUP, 'target_ids': [OTHER_TGT]})
+        finally:
+            s1.close()
+
+        s2_root = Path(self.tmp.name) / 's2'
+        _make_schema2_root(s2_root)
+        s2 = Store(s2_root)
+        try:
+            self.assertFalse(s2.legacy)
+            self.assertEqual(s2.schema_version, 2)
+            self.assertEqual(s2.status()['schema_version'], 2)
+            b = s2.bind({'id': 'lead', 'runtime': 'codex', 'session_id': SUP_SID, 'target_ids': [TGT_SID]})
+            self.assertEqual(b['runtimes'], ['codex'])
+            ref = self._register_message(s2, SUP_SID)
+            t = s2.create_task(self._task_spec(ref, op_sid=SUP_SID), baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE})
+            self.assertEqual(t['contract'], 2)
+            t_codex = FakeTransport('codex', {SUP_SID, TGT_SID})
+            with s2.transaction():
+                s2.trigger(t['id'], 'heartbeat', {})
+            Scheduler(s2, transport=t_codex, now=500.0).tick()
+            row = s2.conn.execute("SELECT id, generation FROM executions WHERE task_id=?", (t['id'],)).fetchone()
+            self.assertIsNotNone(row)
+            r_s2 = intervene(s2, t_codex, {
+                'execution_id': row['id'], 'generation': row['generation'],
+                'event_id': EVT_UUID_1, 'session_id': TGT_SID,
+                'instruction': 'Schema-2 continue', 'reason': 'active schema-2 compat',
+            })
+            self.assertEqual(r_s2['status'], 'delivered')
+            n_s2 = send_notice(s2, t_codex, {'task_id': t['id'], 'session_id': TGT_SID, 'text': 'Notice compat'})
+            self.assertEqual(n_s2['receipt'], 'queued')
+            with self.assertRaisesRegex(StoreError, '--state-dir'):
+                s2.bind({'id': 'xr', 'supervisor': {'runtime': 'claude', 'session_id': OTHER_SUP}, 'targets': [{'runtime': 'codex', 'session_id': OTHER_TGT}]})
+            with self.assertRaisesRegex(StoreError, '--state-dir'):
+                s2.create_task(self._task_spec(ref, task_id='t-dash', op_sid='dashboard', op_channel={'kind': 'dashboard'}))
+            with self.assertRaisesRegex(StoreError, '--state-dir'):
+                s2.create_task(self._task_spec(ref, task_id='t-board', op_sid=SUP_SID, board_project='/tmp/repo'))
+            with self.assertRaisesRegex(StoreError, '--state-dir'):
+                s2.create_task(self._task_spec(ref, task_id='t-xr-ch', op_sid=OTHER_SUP, op_channel={'kind': 'session', 'runtime': 'claude', 'session_id': OTHER_SUP}))
+            with self.assertRaisesRegex(StoreError, '--state-dir'):
+                s2.record_dashboard_mandate_message('blocked on s2')
+            with self.assertRaisesRegex(StoreError, '--state-dir'):
+                s2.record_dashboard_operator_reply(t['id'], 'p1', 'blocked on s2')
+        finally:
+            s2.close()
+
+    def test_cross_runtime_both_directions_and_spend_unit_validation(self):
+        self.assertEqual(SCHEMA_VERSION, 3)
+        pairs = (('claude', 'codex', SUP_SID, TGT_SID), ('codex', 'claude', OTHER_SUP, OTHER_TGT))
+        for sup_rt, tgt_rt, sup_id, tgt_id in pairs:
+            root = Path(self.tmp.name) / f'xr-{sup_rt}-{tgt_rt}'
+            store = Store(root)
+            try:
+                binding = store.bind({
+                    'id': 'lead',
+                    'supervisor': {'runtime': sup_rt, 'session_id': sup_id},
+                    'targets': [{'runtime': tgt_rt, 'session_id': tgt_id}],
+                })
+                self.assertEqual(binding['runtime'], sup_rt)
+                self.assertEqual(binding['runtimes'], sorted([sup_rt, tgt_rt]))
+                self.assertEqual(binding['participant_runtimes'], {sup_id: sup_rt, tgt_id: tgt_rt})
+
+                ref = self._register_message(store, OP_SID)
+                for bad_unit in ('allowance_percent', 'currency'):
+                    with self.assertRaisesRegex(StoreError, 'mixed-runtime'):
+                        store.create_task(self._task_spec(ref, task_id='bad-' + bad_unit, target_ids=[tgt_id], op_sid=OP_SID, unit=bad_unit))
+
+                t_sup = FakeTransport(sup_rt, {sup_id, OP_SID})
+                t_tgt = FakeTransport(tgt_rt, {tgt_id})
+                transports = {sup_rt: t_sup, tgt_rt: t_tgt}
+                task = store.create_task(self._task_spec(ref, target_ids=[tgt_id], op_sid=OP_SID, unit='tokens'), baseline={sup_id: ZERO_USAGE, tgt_id: ZERO_USAGE})
+                self.assertEqual(task['contract'], 3)
+                with store.transaction():
+                    store.trigger(task['id'], 'heartbeat', {})
+                sched = Scheduler(store, transport=transports, now=1000.0)
+                sched.tick()
+                self.assertTrue(any(c[:3] == ('observe', sup_rt, sup_id) for c in t_sup.calls))
+                self.assertTrue(any(c[:3] == ('observe', tgt_rt, tgt_id) for c in t_tgt.calls))
+                self.assertTrue(any(c[:3] == ('send', sup_rt, sup_id) for c in t_sup.calls))
+
+                row = store.conn.execute("SELECT id, generation FROM executions WHERE task_id=?", (task['id'],)).fetchone()
+                res = intervene(store, lambda rt: transports[rt], {
+                    'execution_id': row['id'],
+                    'generation': row['generation'],
+                    'event_id': EVT_UUID_1 if sup_rt == 'claude' else EVT_UUID_4,
+                    'session_id': tgt_id,
+                    'instruction': 'Run check now',
+                    'reason': 'target idle',
+                })
+                self.assertEqual(res['status'], 'delivered')
+                self.assertTrue(any(c[:3] == ('send', tgt_rt, tgt_id) for c in t_tgt.calls))
+            finally:
+                store.close()
+
+    def test_board_veto_blocks_intervene_until_lift_without_creating_missing_db(self):
+        proj = Path(self.tmp.name) / 'proj'
+        proj.mkdir()
+        store = Store(Path(self.tmp.name) / 's3-veto')
+        try:
+            store.bind({'id': 'lead', 'supervisor': {'runtime': 'claude', 'session_id': SUP_SID}, 'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]})
+            ref = self._register_message(store, SUP_SID)
+            task = store.create_task(self._task_spec(ref, op_sid=SUP_SID, board_project=str(proj)), baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE})
+            t_claude = FakeTransport('claude', {SUP_SID})
+            t_codex = FakeTransport('codex', {TGT_SID})
+            transports = {'claude': t_claude, 'codex': t_codex}
+            with store.transaction():
+                store.trigger(task['id'], 'heartbeat', {})
+            Scheduler(store, transport=transports, now=2000.0).tick()
+            row = store.conn.execute("SELECT id, generation FROM executions WHERE task_id=?", (task['id'],)).fetchone()
+
+            r1 = intervene(store, lambda rt: transports[rt], {
+                'execution_id': row['id'], 'generation': row['generation'],
+                'event_id': EVT_UUID_1, 'session_id': TGT_SID,
+                'instruction': 'First instruction', 'reason': 'testing',
+            })
+            self.assertEqual(r1['status'], 'delivered')
+            self.assertFalse(self.board_home.exists())
+
+            with SharedBoardStore(self.board_home) as bstore:
+                veto = bstore.veto(str(proj), 'opencode', 'oc-1', 'Pause edits until migration done', scope_key='migrations')
+            with self.assertRaisesRegex(StoreError, veto['id']):
+                intervene(store, lambda rt: transports[rt], {
+                    'execution_id': row['id'], 'generation': row['generation'],
+                    'event_id': EVT_UUID_2, 'session_id': TGT_SID,
+                    'instruction': 'Blocked instruction', 'reason': 'testing',
+                })
+            self.assertFalse(any(c[0] == 'send' and c[3] == EVT_UUID_2 for c in t_codex.calls))
+
+            with SharedBoardStore(self.board_home) as bstore:
+                bstore.lift('operator', 'op-shell', veto['id'], 'Migration complete')
+            r2 = intervene(store, lambda rt: transports[rt], {
+                'execution_id': row['id'], 'generation': row['generation'],
+                'event_id': EVT_UUID_3, 'session_id': TGT_SID,
+                'instruction': 'Resumed instruction', 'reason': 'testing',
+            })
+            self.assertEqual(r2['status'], 'delivered')
+        finally:
+            store.close()
+
+    def test_dashboard_operator_channel_park_reactivation_and_no_board_mirroring(self):
+        store = Store(Path(self.tmp.name) / 's3-dash')
+        try:
+            store.bind({'id': 'lead', 'supervisor': {'runtime': 'codex', 'session_id': SUP_SID}, 'targets': [{'runtime': 'claude', 'session_id': TGT_SID}]})
+            entry = store.record_dashboard_mandate_message('Complete item A cleanly with tokens limit.')
+            task = store.create_task(
+                self._task_spec(entry['ref'], op_sid='dashboard', op_channel={'kind': 'dashboard'}),
+                baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE},
+            )
+            self.assertEqual(task['operator_channel'], {'kind': 'dashboard'})
+            with store.transaction():
+                park_id = store._park_insert(task, {
+                    'reason': 'operator-input',
+                    'request': {'questions': [{'matter': 'Choose path', 'options': ['A', 'B'], 'recommendation': 'A'}],
+                                'completed': 'Waiting on choice', 'cites': []},
+                }, None, 'supervisor')
+                store.conn.execute("UPDATE parks SET status='parked',effective_at=? WHERE id=?", (3000.0, park_id))
+            t_codex = FakeTransport('codex', {SUP_SID})
+            t_claude = FakeTransport('claude', {TGT_SID})
+            Scheduler(store, transport={'codex': t_codex, 'claude': t_claude}, now=3005.0).tick()
+
+            park = dict(store.conn.execute('SELECT * FROM parks WHERE id=?', (park_id,)).fetchone())
+            self.assertEqual(park['question_id'], 'dashboard:' + park_id)
+            self.assertFalse(any(c[0] == 'send' for c in t_codex.calls + t_claude.calls))
+            self.assertFalse(self.board_home.exists())
+
+            with self.assertRaisesRegex(StoreError, 'dashboard'):
+                send_notice(store, lambda rt: {'codex': t_codex, 'claude': t_claude}[rt], {
+                    'task_id': task['id'], 'session_id': 'dashboard', 'text': 'nope',
+                })
+
+            reply = store.record_dashboard_operator_reply(task['id'], park_id, 'Choose option A and continue.')
+            self.assertEqual(reply['status'], 'active')
+            self.assertTrue(reply['ref'].startswith('op-'))
+            self.assertEqual(store.task(task['id'])['status'], 'active')
+            triggers = store.pending_triggers(task['id'])
+            self.assertTrue(any(tr['kind'] == 'operator-message' and tr.get('source') == 'dashboard' for tr in triggers))
+        finally:
+            store.close()
+
+    def test_supports_interrupt_false_and_shipped_transports_declare_flag(self):
+        for runtime in ('claude', 'codex'):
+            mod_path = ROOT / runtime / 'supervision/transport.py'
+            spec = importlib.util.spec_from_file_location('check_' + runtime + '_tr', mod_path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self.assertIs(getattr(mod.NativeTransport, 'supports_interrupt', None), True)
+
+        store = Store(Path(self.tmp.name) / 's3-no-int')
+        try:
+            store.bind({'id': 'lead', 'supervisor': {'runtime': 'codex', 'session_id': SUP_SID}, 'targets': [{'runtime': 'claude', 'session_id': TGT_SID}]})
+            ref = self._register_message(store, SUP_SID)
+            task = store.create_task(self._task_spec(ref, op_sid=SUP_SID, unit='tokens'), baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE})
+            t_sup = FakeTransport('codex', {SUP_SID})
+            t_tgt = FakeTransport('claude', {TGT_SID}, supports_interrupt=False)
+            t_tgt.states[TGT_SID]['status'] = 'active'
+            t_tgt.states[TGT_SID]['turns'] = [{'id': 'run-1', 'status': 'inProgress', 'started_at': 100}]
+            t_tgt.states[TGT_SID]['usage'] = {'total': 6000, 'input': 4500, 'cached_input': 0, 'output': 1500}
+            sched = Scheduler(store, transport={'codex': t_sup, 'claude': t_tgt}, now=4000.0)
+            sched.tick()
+            audits = [dict(r) for r in store.conn.execute("SELECT details FROM audit WHERE action='turn-interrupt'").fetchall()]
+            self.assertEqual(len(audits), 1)
+            detail = json.loads(audits[0]['details'])
+            self.assertEqual(detail['status'], 'continues')
+            self.assertIn('does not support turn interruption', detail['reason'])
+            self.assertFalse(any(c[0] == 'interrupt' for c in t_tgt.calls))
+        finally:
+            store.close()
+
+    def test_dual_runtime_cron_and_review_launch_vs_deliver(self):
+        store = Store(Path(self.tmp.name) / 's3-cron')
+        try:
+            codex_bin = Path(self.tmp.name) / 'codex'
+            claude_bin = Path(self.tmp.name) / 'claude'
+            for exe in (codex_bin, claude_bin):
+                exe.write_text('#!/bin/sh\necho ok\n')
+                exe.chmod(0o755)
+            transports = {
+                'claude': FakeTransport('claude', {SUP_SID}),
+                'codex': FakeTransport('codex', {TGT_SID}),
+            }
+            crontabs = {'text': ''}
+
+            def runner(cmd, input=None, **_kwargs):
+                class Res:
+                    returncode = 0
+                    stdout = crontabs['text'] if cmd == ['crontab', '-l'] else ''
+                    stderr = ''
+                if cmd == ['crontab', '-']:
+                    crontabs['text'] = input
+                return Res()
+
+            cron = Cron(store.root, cli_path=str(SUPERVISION_DIR / 'cli.py'), runner=runner)
+            res = activate(
+                store,
+                lambda rt: transports[rt],
+                {'id': 'lead', 'supervisor': {'runtime': 'claude', 'session_id': SUP_SID}, 'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]},
+                cron=cron,
+                codex_path=str(codex_bin),
+                claude_path=str(claude_bin),
+            )
+            self.assertIn('--codex-path', res['cron']['crontab'])
+            self.assertIn('--claude-path', res['cron']['crontab'])
+            out = deactivate_owned(cli_path=str(SUPERVISION_DIR / 'cli.py'), runner=runner)
+            self.assertIn(str(store.root), out['state_dirs'])
+            self.assertEqual(crontabs['text'], '')
+
+            store.bind({'id': 'lead2', 'supervisor': {'runtime': 'claude', 'session_id': OTHER_SUP}, 'targets': [{'runtime': 'codex', 'session_id': OTHER_TGT}]})
+            t_other_sup = FakeTransport('claude', {OTHER_SUP})
+            t_other_tgt = FakeTransport('codex', {OTHER_TGT})
+            transports_other = {'claude': t_other_sup, 'codex': t_other_tgt}
+            ref = self._register_message(store, OTHER_SUP)
+            spec = self._task_spec(ref, task_id='rev-task', supervisor_id='lead2', target_ids=[OTHER_TGT], op_sid=OTHER_SUP)
+            task = store.create_task(spec, baseline={OTHER_SUP: ZERO_USAGE, OTHER_TGT: ZERO_USAGE})
+            rev_script = Path(self.tmp.name) / 'fake_review.py'
+            rev_script.write_text(
+                "import json, sys\nfrom pathlib import Path\n"
+                "d = Path(sys.argv[1])\n"
+                f"(d / 'verdict.json').write_text(json.dumps({{'on_shortest_path': False, 'shortest_path': 'run check', 'cut': [], 'touches_operator': False, 'target': '{OTHER_TGT}', 'intervention': 'Focus now', 'question': None}}))\n"
+            )
+            os.environ['MRCALL_SUPERVISION_REVIEW_COMMAND'] = json.dumps([sys.executable, str(rev_script)])
+            with store.transaction():
+                rev_id = store.review_request(task['id'], 'convergence', 'step-bound')
+            entry = dict(store.conn.execute('SELECT * FROM reviews WHERE id=?', (rev_id,)).fetchone())
+            binding = store.binding('lead2')
+            pid = review.launch(store, entry, task, binding, str(codex_bin), str(claude_bin), 5000.0)
+            self.assertIsNotNone(pid)
+            saved_override = os.environ.pop('MRCALL_SUPERVISION_REVIEW_COMMAND')
+            try:
+                cmd_built = review.command(binding['runtime'], store.root / 'reviews' / rev_id, 'prompt', str(codex_bin), str(claude_bin))
+                self.assertEqual(cmd_built[0], str(claude_bin))
+            finally:
+                os.environ['MRCALL_SUPERVISION_REVIEW_COMMAND'] = saved_override
+            updated = dict(store.conn.execute('SELECT * FROM reviews WHERE id=?', (rev_id,)).fetchone())
+            verdict = review.collect(store, updated, task, 5001.0)
+            review.apply_convergence(store, updated, task, verdict, 5001.0)
+            # Populate target observation so review.deliver sees an idle empty-queue target on its runtime
+            Scheduler(store, transport=transports_other, now=5001.5)._observe()
+            deliv_state = review.deliver(store, lambda rt: transports_other[rt], task, 5002.0)
+            self.assertEqual(deliv_state, 'queued')
+            self.assertTrue(any(c[:3] == ('send', 'codex', OTHER_TGT) for c in t_other_tgt.calls))
+        finally:
+            store.close()
+
+    def test_worktree_board_veto_fallback_and_fail_closed_cases(self):
+        main_repo = Path(self.tmp.name) / 'repo-main'
+        wt_repo = Path(self.tmp.name) / 'repo-wt'
+        main_repo.mkdir()
+        subprocess.run(['git', '-C', str(main_repo), 'init'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(main_repo), 'config', 'user.email', 'test@example.com'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(main_repo), 'config', 'user.name', 'Test'], check=True, capture_output=True)
+        (main_repo / 'README.md').write_text('hi\n')
+        subprocess.run(['git', '-C', str(main_repo), 'add', 'README.md'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(main_repo), 'commit', '-m', 'init'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(main_repo), 'worktree', 'add', '-b', 'wt-branch', str(wt_repo)], check=True, capture_output=True)
+
+        store = Store(Path(self.tmp.name) / 's3-wt-veto')
+        try:
+            store.bind({'id': 'lead', 'supervisor': {'runtime': 'claude', 'session_id': SUP_SID}, 'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]})
+            ref = self._register_message(store, SUP_SID)
+            task = store.create_task(self._task_spec(ref, op_sid=SUP_SID, board_project=str(wt_repo)), baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE})
+            t_claude = FakeTransport('claude', {SUP_SID})
+            t_codex = FakeTransport('codex', {TGT_SID})
+            transports = {'claude': t_claude, 'codex': t_codex}
+            with store.transaction():
+                store.trigger(task['id'], 'heartbeat', {})
+            Scheduler(store, transport=transports, now=6000.0).tick()
+            row = store.conn.execute("SELECT id, generation FROM executions WHERE task_id=?", (task['id'],)).fetchone()
+
+            # Veto recorded against main repo blocks intervention for task referencing linked worktree
+            with SharedBoardStore(self.board_home) as bstore:
+                veto = bstore.veto(str(main_repo), 'codex', 'cx-1', 'Worktree shares main veto', scope_key='all')
+
+            # Both normal board-module path and module-is-None supervision-only fallback catch worktree veto
+            with self.assertRaisesRegex(StoreError, veto['id']):
+                intervene(store, lambda rt: transports[rt], {
+                    'execution_id': row['id'], 'generation': row['generation'],
+                    'event_id': EVT_UUID_1, 'session_id': TGT_SID, 'instruction': 'Blocked', 'reason': 'wt veto',
+                })
+            with mock.patch.object(control_module, '_load_board_store_module', return_value=None):
+                with self.assertRaisesRegex(StoreError, veto['id']):
+                    intervene(store, lambda rt: transports[rt], {
+                        'execution_id': row['id'], 'generation': row['generation'],
+                        'event_id': EVT_UUID_2, 'session_id': TGT_SID, 'instruction': 'Blocked fallback', 'reason': 'wt veto',
+                    })
+
+            # Lift veto -> both fallback SQL (with clean entries schema!) and normal path succeed
+            with SharedBoardStore(self.board_home) as bstore:
+                bstore.lift('operator', 'op-shell', veto['id'], 'Lifted')
+            with mock.patch.object(control_module, '_load_board_store_module', return_value=None):
+                r_ok = intervene(store, lambda rt: transports[rt], {
+                    'execution_id': row['id'], 'generation': row['generation'],
+                    'event_id': EVT_UUID_2, 'session_id': TGT_SID, 'instruction': 'Clean fallback', 'reason': 'lifted',
+                })
+                self.assertEqual(r_ok['status'], 'delivered')
+
+            # Corrupt board DB fails closed in both paths
+            db_file = self.board_home / 'board.sqlite3'
+            db_file.write_text('not a sqlite database')
+            with self.assertRaisesRegex(StoreError, 'unreadable'):
+                intervene(store, lambda rt: transports[rt], {
+                    'execution_id': row['id'], 'generation': row['generation'],
+                    'event_id': EVT_UUID_3, 'session_id': TGT_SID, 'instruction': 'Corrupt', 'reason': 'corrupt',
+                })
+            with mock.patch.object(control_module, '_load_board_store_module', return_value=None):
+                with self.assertRaisesRegex(StoreError, 'unreadable'):
+                    intervene(store, lambda rt: transports[rt], {
+                        'execution_id': row['id'], 'generation': row['generation'],
+                        'event_id': EVT_UUID_3, 'session_id': TGT_SID, 'instruction': 'Corrupt fallback', 'reason': 'corrupt',
+                    })
+
+            # Dangling symlink fails closed in fallback path
+            db_file.unlink()
+            db_file.symlink_to(Path(self.tmp.name) / 'nonexistent-target')
+            with mock.patch.object(control_module, '_load_board_store_module', return_value=None):
+                with self.assertRaisesRegex(StoreError, 'symlink'):
+                    intervene(store, lambda rt: transports[rt], {
+                        'execution_id': row['id'], 'generation': row['generation'],
+                        'event_id': EVT_UUID_4, 'session_id': TGT_SID, 'instruction': 'Symlink', 'reason': 'symlink',
+                    })
+        finally:
+            store.close()
+
+    def test_cli_cross_runtime_edge_cases_and_allowance_all_spenders(self):
+        store = Store(Path(self.tmp.name) / 's3-cli-edges')
+        try:
+            # Invalid target_runtimes keys refused
+            with self.assertRaisesRegex(StoreError, 'unknown target session IDs'):
+                store.bind({'id': 'bad', 'runtime': 'claude', 'session_id': SUP_SID, 'target_ids': [TGT_SID], 'target_runtimes': {OTHER_TGT: 'codex'}})
+
+            # Target_runtimes dict format works cleanly
+            binding = store.bind({
+                'id': 'lead',
+                'runtime': 'claude',
+                'session_id': SUP_SID,
+                'target_ids': [TGT_SID],
+                'target_runtimes': {TGT_SID: 'codex'},
+            })
+            self.assertEqual(binding['participant_runtimes'], {SUP_SID: 'claude', TGT_SID: 'codex'})
+
+            # Contradicting participant runtime in operator_channel or operator_runtime refused
+            ref = self._register_message(store, SUP_SID)
+            with self.assertRaisesRegex(StoreError, 'contradicts'):
+                store.create_task(self._task_spec(ref, op_sid=SUP_SID, op_channel={'kind': 'session', 'runtime': 'codex', 'session_id': SUP_SID}),
+                                  baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE})
+
+            # operator_runtime routes external operator session to codex while supervisor is claude
+            t_claude = FakeTransport('claude', {SUP_SID})
+            t_codex = FakeTransport('codex', {TGT_SID, OP_SID})
+            now = time.time() + 10.0
+            t_codex.states[OP_SID]['messages'] = [{'id': 'op-m1', 'turn_id': 't0', 'at': now + 1, 'text': 'Finish item A cleanly.'}]
+            transports = {'claude': t_claude, 'codex': t_codex}
+            t_for = lambda b: transports[b['runtime']]
+
+            scan = supervision_cli.registry_scan(store, t_for, {'supervisor_id': 'lead', 'operator_session_id': OP_SID, 'operator_runtime': 'codex'})
+            self.assertIn(OP_SID, scan['sessions'])
+            self.assertTrue(any(c[:3] == ('observe', 'codex', OP_SID) for c in t_codex.calls))
+            op_ref = scan['registry'][0]['ref']
+
+            # Null operator_runtime falls back safely; conflicted dashboard operator_session_id rejects BEFORE baseline transport calls
+            before_calls = len(t_claude.calls) + len(t_codex.calls)
+            with self.assertRaisesRegex(StoreError, 'operator_session_id cannot name a session'):
+                supervision_cli.create_task(store, t_for, self._task_spec(op_ref, op_sid=OP_SID, op_channel={'kind': 'dashboard'}))
+            self.assertEqual(len(t_claude.calls) + len(t_codex.calls), before_calls)
+
+            proj = Path(self.tmp.name) / 'proj-clr'
+            proj.mkdir()
+            spec = self._task_spec(op_ref, op_sid=OP_SID, board_project=str(proj))
+            spec['operator_runtime'] = 'codex'
+            created = supervision_cli.create_task(store, t_for, spec)
+            self.assertEqual(created['operator_channel'], {'kind': 'session', 'runtime': 'codex', 'session_id': OP_SID})
+            self.assertIn('board_project', created)
+
+            # update_task with board_project=None clears board_project cleanly
+            updated = store.update_task({'id': created['id'], 'revision': created['revision'], 'changes': {'board_project': None}})
+            self.assertNotIn('board_project', updated)
+
+            # Cross-runtime transport_read, session_read, refresh_task, notice, reconcile_intervention, reconcile_execution
+            supervision_cli.refresh_task(store, t_for, created['id'])
+            tr_tgt = transport_read(store, lambda rt: transports[rt], {'supervisor_id': 'lead', 'session_id': TGT_SID})
+            self.assertEqual(tr_tgt['session_id'], TGT_SID)
+            self.assertTrue(any(c[:3] == ('read', 'codex', TGT_SID) for c in t_codex.calls))
+
+            with store.transaction():
+                store.trigger(created['id'], 'heartbeat', {})
+            Scheduler(store, transport=transports, now=now + 100.0).tick()
+            row = store.conn.execute("SELECT id, generation FROM executions WHERE task_id=?", (created['id'],)).fetchone()
+            sr = session_read(store, lambda rt: transports[rt], {'execution_id': row['id'], 'generation': row['generation'], 'session_id': TGT_SID})
+            self.assertEqual(sr['authorized_root'], TGT_SID)
+            send_notice(store, lambda rt: transports[rt], {'task_id': created['id'], 'session_id': OP_SID, 'text': 'Notice to codex operator'})
+            self.assertTrue(any(c[:3] == ('send', 'codex', OP_SID) for c in t_codex.calls))
+
+            # Intervention reconcile routes to target runtime (codex)
+            rec_int_res = intervene(store, lambda rt: transports[rt], {
+                'execution_id': row['id'], 'generation': row['generation'], 'event_id': EVT_UUID_2,
+                'session_id': TGT_SID, 'instruction': 'Reconcile target', 'reason': 'testing',
+            })
+            self.assertEqual(rec_int_res['status'], 'delivered')
+            rec_int2 = reconcile_intervention(store, lambda rt: transports[rt], EVT_UUID_2)
+            self.assertTrue(rec_int2['replayed'])
+
+            with store.transaction():
+                store.conn.execute("UPDATE executions SET status='uncertain' WHERE id=?", (row['id'],))
+                store.conn.execute("UPDATE outbox SET status='uncertain' WHERE execution_id=?", (row['id'],))
+            rec_exec = reconcile_execution(store, row['id'], transports)
+            self.assertEqual(rec_exec['status'], 'delivered')
+
+            # Exercise cli.main() routing with mocked native_transport across all cross-runtime commands
+            def _native(_codex_path='codex', runtime='codex', _claude_path='claude', **_kw):
+                return transports[runtime]
+
+            cli_dir = str(Path(self.tmp.name) / 's3-cli-main')
+            with mock.patch.object(supervision_cli, 'native_transport', side_effect=lambda *a, runtime='codex', **kw: transports[runtime]):
+                t_claude.states[SUP_SID]['messages'] = [{'id': 'sup-m1', 'turn_id': 't0', 'at': now + 1, 'text': 'Finish item A cleanly.'}]
+                import io
+                from contextlib import redirect_stdout
+
+                def run_cli_cmd(argv, payload=None):
+                    buf = io.StringIO()
+                    with mock.patch.object(sys, 'stdin', io.StringIO('' if payload is None else json.dumps(payload))), redirect_stdout(buf):
+                        rc = supervision_cli.main(['--state-dir', cli_dir, *argv])
+                    self.assertEqual(rc, 0, buf.getvalue())
+                    return json.loads(buf.getvalue())['result']
+
+                run_cli_cmd(['bind'], {'id': 'cli-lead', 'supervisor': {'runtime': 'claude', 'session_id': SUP_SID},
+                                       'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]})
+                # Close previous task claim or use fresh target for task-create via cli.main
+                cli_scan = run_cli_cmd(['registry-scan'], {'supervisor_id': 'cli-lead', 'operator_session_id': OP_SID, 'operator_runtime': 'codex'})
+                cli_op_ref = cli_scan['registry'][0]['ref']
+                store.task_state({'id': created['id'], 'revision': updated['revision'], 'action': 'cancel', 'reason': 'free target'})
+                spec_cli = self._task_spec(cli_op_ref, task_id='cli-t1', supervisor_id='cli-lead', op_sid=OP_SID,
+                                          op_channel={'kind': 'session', 'runtime': 'codex', 'session_id': OP_SID})
+                dry = run_cli_cmd(['task-create', '--dry-run'], spec_cli)
+                self.assertTrue(dry['dry_run'])
+                created_cli = run_cli_cmd(['task-create'], spec_cli)
+                run_cli_cmd(['observe', '--id', created_cli['id']])
+                run_cli_cmd(['transport-read'], {'supervisor_id': 'cli-lead', 'session_id': TGT_SID})
+                run_cli_cmd(['notice'], {'task_id': created_cli['id'], 'session_id': OP_SID, 'text': 'CLI notice'})
+
+            # _measurable requires ALL spenders to report allowance on single-runtime codex task
+            codex_store = Store(Path(self.tmp.name) / 's3-all-allow')
+            try:
+                codex_store.bind({'id': 'cx', 'runtime': 'codex', 'session_id': OTHER_SUP, 'target_ids': [OTHER_TGT]})
+                cx_t = FakeTransport('codex', {OTHER_SUP, OTHER_TGT})
+                cx_t.states[OTHER_TGT]['allowance'] = None
+                observe_map = {'codex': cx_t}
+                cx_t.states[OTHER_SUP]['messages'] = [{'id': 'm1', 'turn_id': 't0', 'at': time.time() + 10, 'text': 'Allow 10 percent.'}]
+                cx_scan = supervision_cli.registry_scan(codex_store, lambda b: observe_map[b['runtime']], {'supervisor_id': 'cx'})
+                cx_ref = cx_scan['registry'][0]['ref']
+                with self.assertRaisesRegex(StoreError, 'every spending session'):
+                    codex_store.create_task({
+                        'id': 'allow-1', 'supervisor_id': 'cx', 'target_ids': [OTHER_TGT], 'mode': 'completion',
+                        'operator_session_id': OTHER_SUP, 'instruction': 'Finish', 'scope': 'Repo',
+                        'acceptance': [{'text': 'Done', 'owner': OTHER_TGT}], 'statements': [cx_ref],
+                        'limits': {'spend': {'unit': 'allowance_percent', 'target': 5, 'ceiling': 10, 'cites': [cx_ref]}},
+                    }, baseline={OTHER_SUP: ZERO_USAGE, OTHER_TGT: ZERO_USAGE})
+            finally:
+                codex_store.close()
+        finally:
+            store.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

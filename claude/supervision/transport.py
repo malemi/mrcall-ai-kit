@@ -68,6 +68,7 @@ class DeliveryError(RuntimeError):
 
 class NativeTransport:
     # Claude Code has no call that stops a turn: the stop travels as a message, rendered and recorded like every other.
+    supports_interrupt = True
     interrupt_is_message = True
 
     def __init__(self, claude_path='claude', timeout=10):

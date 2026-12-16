@@ -7,9 +7,9 @@ import subprocess
 import sys
 
 try:
-    from .store import StoreError
+    from .store import StoreError, normalize_binding_input
 except ImportError:
-    from store import StoreError
+    from store import StoreError, normalize_binding_input
 
 
 class Cron:
@@ -106,14 +106,17 @@ class Cron:
 
 
 def activate(store, transport, data, cron=None, dry_run=False, codex_path=None, claude_path=None):
-    session_ids = [data['session_id'], *data.get('target_ids', [])]
-    for session in session_ids:
-        metadata = transport.metadata(session)
+    norm = normalize_binding_input(data)
+    for participant in norm['participants']:
+        runtime = participant['runtime']
+        session = participant['session_id']
+        tr = transport(runtime) if callable(transport) else transport
+        metadata = tr.metadata(session)
         if metadata.get('id') != session or metadata.get('canAcceptDirectInput') is not True or metadata.get('parentThreadId'):
             raise StoreError('activation requires exact root sessions accepting direct input: ' + session)
     cron = cron or Cron(store.root)
     paths = {'codex_path': codex_path}
-    if data.get('runtime', 'codex') == 'claude' or claude_path is not None:
+    if 'claude' in norm['runtimes'] or claude_path is not None:
         executable = claude_path or shutil.which('claude')
         if executable is None:
             raise StoreError('Claude executable unavailable for cron')

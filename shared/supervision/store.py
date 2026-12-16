@@ -10,7 +10,9 @@ import stat
 import time
 import uuid
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+SUPPORTED_RUNTIMES = ('codex', 'claude')
+CURRENT_CONTRACTS = (2, 3)
 TERMINAL = {'completed', 'failed', 'cancelled'}
 LEGACY = ('this state root uses the earlier schema and is kept as it is: use a new state root (--state-dir) '
           'and create the task there with the required fields')
@@ -74,6 +76,71 @@ def object_value(value, name):
     return value
 
 
+def normalize_binding_input(data):
+    """Accept legacy single-runtime or explicit cross-runtime binding definitions."""
+    if not isinstance(data, dict):
+        raise StoreError('binding input must be a JSON object')
+    binding_id = text(data.get('id'), 'id')
+    if 'supervisor' in data or 'targets' in data:
+        supervisor = object_value(data.get('supervisor'), 'supervisor')
+        sup_runtime = supervisor.get('runtime', 'codex')
+        if sup_runtime not in SUPPORTED_RUNTIMES:
+            raise StoreError('supervisor runtime must be codex or claude')
+        sup_session = identity(supervisor.get('session_id'), 'supervisor.session_id')
+        raw_targets = data.get('targets', [])
+        if not isinstance(raw_targets, list):
+            raise StoreError('targets must be a list of {runtime, session_id} objects')
+        targets = []
+        for entry in raw_targets:
+            item = object_value(entry, 'targets entry')
+            t_rt = item.get('runtime', sup_runtime)
+            if t_rt not in SUPPORTED_RUNTIMES:
+                raise StoreError('target runtime must be codex or claude')
+            t_sid = identity(item.get('session_id'), 'targets.session_id')
+            targets.append({'runtime': t_rt, 'session_id': t_sid})
+    else:
+        sup_runtime = data.get('runtime', 'codex')
+        if sup_runtime not in SUPPORTED_RUNTIMES:
+            raise StoreError('runtime must be codex or claude')
+        sup_session = identity(data.get('session_id'), 'session_id')
+        target_runtimes_raw = data.get('target_runtimes') or {}
+        if not isinstance(target_runtimes_raw, dict):
+            raise StoreError('target_runtimes must be an object mapping session_id to runtime')
+        target_runtimes = {}
+        for k, v in target_runtimes_raw.items():
+            nk = identity(k, 'target_runtimes key')
+            if nk in target_runtimes:
+                raise StoreError('duplicate target_runtimes key: ' + nk)
+            if v not in SUPPORTED_RUNTIMES:
+                raise StoreError('target_runtimes value must be codex or claude')
+            target_runtimes[nk] = v
+        targets = []
+        for sid in strings(data.get('target_ids', []), 'target_ids'):
+            t_sid = identity(sid, 'target_id')
+            t_rt = target_runtimes.get(t_sid, sup_runtime)
+            if t_rt not in SUPPORTED_RUNTIMES:
+                raise StoreError('target runtime must be codex or claude')
+            targets.append({'runtime': t_rt, 'session_id': t_sid})
+        if set(target_runtimes) - {item['session_id'] for item in targets}:
+            raise StoreError('target_runtimes contains unknown target session IDs')
+    target_ids = [item['session_id'] for item in targets]
+    if len(set(target_ids)) != len(target_ids) or sup_session in target_ids:
+        raise StoreError('target IDs must be distinct from one another and supervisor')
+    participants = [{'session_id': sup_session, 'runtime': sup_runtime, 'role': 'supervisor'}] + [
+        {'session_id': item['session_id'], 'runtime': item['runtime'], 'role': 'target'} for item in targets
+    ]
+    runtimes = sorted({item['runtime'] for item in participants})
+    return {
+        'id': binding_id,
+        'runtime': sup_runtime,
+        'session_id': sup_session,
+        'target_ids': target_ids,
+        'participants': participants,
+        'runtimes': runtimes,
+        'cross_runtime': len(runtimes) > 1,
+    }
+
+
 def default_state_dir():
     base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
     return base / 'mrcall-ai-kit/supervision'
@@ -123,6 +190,7 @@ class Store:
         self.conn.execute('PRAGMA foreign_keys=ON')
         self.conn.execute('PRAGMA busy_timeout=10000')
         self.legacy = False
+        self.schema_version = SCHEMA_VERSION
         self._ledger = None
         try:
             with self.transaction():
@@ -144,9 +212,13 @@ class Store:
                                 output.flush()
                                 os.fsync(output.fileno())
                     self._schema()
-                elif version < SCHEMA_VERSION:
-                    # An earlier root is never migrated: it stays readable and stoppable.
+                    self.schema_version = SCHEMA_VERSION
+                elif version < 2:
+                    # Schema 1 roots stay read/stop-only; schema 2 roots stay active for single-runtime tasks without migration.
                     self.legacy = True
+                    self.schema_version = version
+                else:
+                    self.schema_version = version
             self.ledger_path = None if self.legacy else self.meta('ledger_path')
         except BaseException:
             self.conn.close()
@@ -165,13 +237,14 @@ class Store:
         _, ledger = modules()
         statements = [
             'CREATE TABLE bindings (id TEXT PRIMARY KEY, runtime TEXT NOT NULL, session_id TEXT NOT NULL UNIQUE, target_ids TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL)',
+            'CREATE TABLE binding_participants (binding_id TEXT NOT NULL REFERENCES bindings(id), session_id TEXT NOT NULL, runtime TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(binding_id, session_id))',
             'CREATE TABLE tasks (id TEXT PRIMARY KEY, supervisor_id TEXT NOT NULL REFERENCES bindings(id), status TEXT NOT NULL, revision INTEGER NOT NULL, generation INTEGER NOT NULL, next_run_at REAL NOT NULL, interval_seconds INTEGER, payload TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL)',
             'CREATE TABLE executions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), supervisor_id TEXT NOT NULL REFERENCES bindings(id), generation INTEGER NOT NULL, binding_generation INTEGER NOT NULL, status TEXT NOT NULL, scheduled_at REAL NOT NULL, started_at REAL, finished_at REAL, lease_until REAL, result TEXT, triggers TEXT, closing_set TEXT, working INTEGER, UNIQUE(task_id, scheduled_at, generation))',
             'CREATE TABLE outbox (id TEXT PRIMARY KEY, execution_id TEXT NOT NULL REFERENCES executions(id), status TEXT NOT NULL, payload TEXT NOT NULL, client_message_id TEXT NOT NULL UNIQUE, native_submission_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL)',
             'CREATE TABLE audit (sequence INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, entity_id TEXT NOT NULL, details TEXT NOT NULL)',
             'CREATE TABLE memory (id TEXT PRIMARY KEY, supervisor_id TEXT NOT NULL REFERENCES bindings(id), task_id TEXT REFERENCES tasks(id), kind TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL, evidence TEXT NOT NULL, created_at REAL NOT NULL, supersedes TEXT UNIQUE REFERENCES memory(id))',
             'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-            'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, runtime TEXT NOT NULL, snapshot TEXT NOT NULL, cursor TEXT, observed_at REAL NOT NULL, stale_since REAL)',
+            'CREATE TABLE sessions (session_id TEXT NOT NULL, runtime TEXT NOT NULL, snapshot TEXT NOT NULL, cursor TEXT, observed_at REAL NOT NULL, stale_since REAL, PRIMARY KEY(runtime, session_id))',
             'CREATE TABLE observations (sequence INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, session_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL)',
             'CREATE TABLE messages (session_id TEXT NOT NULL, id TEXT NOT NULL, turn_id TEXT, client_id TEXT, at REAL, origin TEXT NOT NULL, ref TEXT UNIQUE, text TEXT NOT NULL, observed_at REAL NOT NULL, PRIMARY KEY(session_id, id))',
             'CREATE TABLE deliveries (client_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, kind TEXT NOT NULL, task_id TEXT, execution_id TEXT, state TEXT NOT NULL, text TEXT NOT NULL, sent_at REAL NOT NULL, latest_at REAL NOT NULL, consumed_at REAL, turn_id TEXT, detail TEXT)',
@@ -189,6 +262,7 @@ class Store:
             'CREATE INDEX memory_scope ON memory(supervisor_id, task_id)',
             'CREATE INDEX trigger_pending ON triggers(task_id, execution_id)',
             'CREATE INDEX message_client ON messages(session_id, client_id)',
+            'CREATE INDEX session_id_lookup ON sessions(session_id)',
         ]
         for statement in statements:
             self.conn.execute(statement)
@@ -241,24 +315,43 @@ class Store:
             raise StoreError(f'unknown binding: {binding_id}')
         result = dict(row)
         result['target_ids'] = json.loads(result['target_ids'])
+        if self.schema_version >= 3:
+            prows = self.conn.execute(
+                "SELECT session_id, runtime, role FROM binding_participants WHERE binding_id=? ORDER BY CASE WHEN role='supervisor' THEN 0 ELSE 1 END, rowid",
+                (binding_id,),
+            ).fetchall()
+            participants = [dict(r) for r in prows] if prows else (
+                [{'session_id': result['session_id'], 'runtime': result['runtime'], 'role': 'supervisor'}]
+                + [{'session_id': tid, 'runtime': result['runtime'], 'role': 'target'} for tid in result['target_ids']]
+            )
+        else:
+            participants = (
+                [{'session_id': result['session_id'], 'runtime': result['runtime'], 'role': 'supervisor'}]
+                + [{'session_id': tid, 'runtime': result['runtime'], 'role': 'target'} for tid in result['target_ids']]
+            )
+        result['participants'] = participants
+        result['participant_runtimes'] = {item['session_id']: item['runtime'] for item in participants}
+        result['target_runtimes'] = {item['session_id']: item['runtime'] for item in participants if item['role'] == 'target'}
+        result['runtimes'] = sorted({item['runtime'] for item in participants})
         return result
 
     def bind(self, data):
         self.current()
-        binding_id = text(data.get('id'), 'id')
-        runtime = data.get('runtime', 'codex')
-        if runtime not in ('codex', 'claude'):
-            raise StoreError('runtime must be codex or claude')
-        session = identity(data.get('session_id'), 'session_id')
-        targets = [identity(x, 'target_id') for x in strings(data.get('target_ids', []), 'target_ids')]
-        if len(set(targets)) != len(targets) or session in targets:
-            raise StoreError('target IDs must be distinct from one another and supervisor')
+        norm = normalize_binding_input(data)
+        binding_id = norm['id']
+        runtime = norm['runtime']
+        session = norm['session_id']
+        targets = norm['target_ids']
+        if self.schema_version < 3 and norm['cross_runtime']:
+            raise StoreError('this state root uses schema 2 and supports single-runtime bindings only: use a new state root (--state-dir) for cross-runtime bindings')
         now = time.time()
         with self.transaction():
             old = self.conn.execute('SELECT * FROM bindings WHERE id=?', (binding_id,)).fetchone()
             if old:
                 current = self.binding(binding_id)
-                if current['runtime'] == runtime and current['session_id'] == session and current['target_ids'] == targets:
+                same = (current['runtime'] == runtime and current['session_id'] == session
+                        and current['target_ids'] == targets and current['participants'] == norm['participants'])
+                if same:
                     if current['status'] == 'active':
                         return current
                     self.conn.execute("UPDATE bindings SET status='active',generation=generation+1,updated_at=? WHERE id=?", (now, binding_id))
@@ -266,7 +359,11 @@ class Store:
                     return self.binding(binding_id)
                 raise StoreError('binding identity cannot change; register a distinct session separately')
             self.conn.execute('INSERT INTO bindings VALUES(?,?,?,?,?,?,?,?)', (binding_id, runtime, session, json.dumps(targets), 'active', 1, now, now))
-            self.audit('bind', binding_id, {'session_id': session, 'target_ids': targets}, data.get('actor', 'operator'))
+            if self.schema_version >= 3:
+                for participant in norm['participants']:
+                    self.conn.execute('INSERT INTO binding_participants VALUES(?,?,?,?)',
+                                      (binding_id, participant['session_id'], participant['runtime'], participant['role']))
+            self.audit('bind', binding_id, {'session_id': session, 'target_ids': targets, 'participants': norm['participants']}, data.get('actor', 'operator'))
         return self.binding(binding_id)
 
     # ---- registry ----
@@ -296,7 +393,7 @@ class Store:
         result.update(json.loads(result.pop('payload')))
         return result
 
-    def _limits(self, value, mode):
+    def _limits(self, value, mode, runtimes=None):
         authority, _ = modules()
         limits = dict(object_value({} if value is None else value, 'limits'))
         extra = set(limits) - set(TECHNICAL) - {'provenance', 'parameter_provenance', 'spend', 'deadline_at', 'max_checks'}
@@ -316,7 +413,7 @@ class Store:
             text(sources[key], 'limits.parameter_provenance.' + key)
             number(limits[key], 'limits.' + key, minimum=0 if key == 'recovery_attempts' else 1)
         limits['parameter_provenance'] = {key: sources[key] for key in TECHNICAL}
-        limits['spend'] = authority.spend_limit(limits.get('spend'), self.registered, required=mode == 'completion')
+        limits['spend'] = authority.spend_limit(limits.get('spend'), self.registered, required=mode == 'completion', runtimes=runtimes)
         for key in ('deadline_at', 'max_checks'):
             entry = limits.get(key)
             if entry is None:
@@ -356,6 +453,57 @@ class Store:
                 entry['id'] = f'A{highest}'
         return entries
 
+    def _participating_runtimes(self, binding, targets):
+        by_sid = binding.get('participant_runtimes', {})
+        return sorted({by_sid.get(sid, binding['runtime']) for sid in [binding['session_id'], *targets]})
+
+    def _operator_channel(self, data, binding):
+        raw_channel = data.get('operator_channel')
+        raw_sid = data.get('operator_session_id')
+        if raw_channel is not None:
+            channel = object_value(raw_channel, 'operator_channel')
+            kind = channel.get('kind')
+            if kind == 'dashboard':
+                if self.schema_version < 3:
+                    raise StoreError('this state root uses schema 2 and does not support dashboard operator channels: use a new state root (--state-dir)')
+                if set(channel) - {'kind'}:
+                    raise StoreError('dashboard operator_channel takes only {"kind": "dashboard"}')
+                if raw_sid not in (None, 'dashboard'):
+                    raise StoreError('operator_session_id cannot name a session when operator_channel is dashboard')
+                return 'dashboard', {'kind': 'dashboard'}
+            if kind == 'session':
+                if set(channel) - {'kind', 'runtime', 'session_id'}:
+                    raise StoreError('session operator_channel accepts only kind, runtime and session_id')
+                op_sid = identity(channel.get('session_id'), 'operator_channel.session_id')
+                if raw_sid is not None and identity(raw_sid, 'operator_session_id') != op_sid:
+                    raise StoreError('operator_session_id conflicts with operator_channel.session_id')
+                by_sid = binding.get('participant_runtimes', {})
+                op_rt = channel.get('runtime') or by_sid.get(op_sid, binding['runtime'])
+                if op_rt not in SUPPORTED_RUNTIMES:
+                    raise StoreError('operator_channel.runtime must be codex or claude')
+                if op_sid in by_sid and op_rt != by_sid[op_sid]:
+                    raise StoreError('operator_channel.runtime contradicts bound session runtime')
+                if self.schema_version < 3 and op_rt != binding['runtime']:
+                    raise StoreError('this state root uses schema 2 and supports single-runtime bindings only: use a new state root (--state-dir)')
+                return op_sid, {'kind': 'session', 'runtime': op_rt, 'session_id': op_sid}
+            raise StoreError('operator_channel.kind must be session or dashboard')
+        if raw_sid is None:
+            raise StoreError('operator_session_id is required: the session where the operator gave the mandate, unless the operator names another')
+        if raw_sid == 'dashboard':
+            if self.schema_version < 3:
+                raise StoreError('this state root uses schema 2 and does not support dashboard operator channels: use a new state root (--state-dir)')
+            return 'dashboard', {'kind': 'dashboard'}
+        op_sid = identity(raw_sid, 'operator_session_id')
+        by_sid = binding.get('participant_runtimes', {})
+        op_rt = data.get('operator_runtime') or by_sid.get(op_sid, binding['runtime'])
+        if op_rt not in SUPPORTED_RUNTIMES:
+            raise StoreError('operator_runtime must be codex or claude')
+        if op_sid in by_sid and op_rt != by_sid[op_sid]:
+            raise StoreError('operator_runtime contradicts bound session runtime')
+        if self.schema_version < 3 and op_rt != binding['runtime']:
+            raise StoreError('this state root uses schema 2 and supports single-runtime bindings only: use a new state root (--state-dir)')
+        return op_sid, {'kind': 'session', 'runtime': op_rt, 'session_id': op_sid}
+
     def _task_payload(self, data, binding, task_id=None):
         authority, _ = modules()
         instruction = text(data.get('instruction'), 'instruction')
@@ -365,12 +513,11 @@ class Store:
         targets = [identity(x, 'target_id') for x in strings(data.get('target_ids', []), 'target_ids', nonempty=mode == 'completion')]
         if not set(targets).issubset(binding['target_ids']):
             raise StoreError('task target is outside the exact binding')
-        if data.get('operator_session_id') is None:
-            raise StoreError('operator_session_id is required: the session where the operator gave the mandate, unless the operator names another')
-        operator = identity(data.get('operator_session_id'), 'operator_session_id')
+        operator, operator_channel = self._operator_channel(data, binding)
         acceptance = self._acceptance(data.get('acceptance'), targets, mode, task_id)
         scope = text(data.get('scope'), 'scope')
-        limits = self._limits(data.get('limits'), mode)
+        runtimes = self._participating_runtimes(binding, targets)
+        limits = self._limits(data.get('limits'), mode, runtimes=runtimes)
         changes = data.get('ask_first')
         asks, record = authority.ask_first(changes, self.registered)
         statements = authority.cites(data.get('statements'), 'statements', self.registered, required=False)
@@ -381,11 +528,21 @@ class Store:
                 text(harness.get(key), f'harness.{key}')
             if not Path(harness['repo']).is_absolute() or not Path(harness['git_dir']).is_absolute():
                 raise StoreError('harness repo and git_dir must be absolute')
-        return {'contract': 2, 'mode': mode, 'operator_session_id': operator, 'instruction': instruction,
-                'target_ids': targets, 'acceptance': acceptance, 'scope': scope, 'limits': limits,
-                'ask_first': asks, 'ask_first_changes': record, 'statements': statements, 'harness': harness,
-                'evidence': strings(data.get('evidence', []), 'evidence'),
-                'remaining': strings(data.get('remaining', []), 'remaining')}
+        board_project = data.get('board_project')
+        if board_project is not None:
+            if self.schema_version < 3:
+                raise StoreError('this state root uses schema 2 and does not support board_project: use a new state root (--state-dir)')
+            board_project = str(Path(text(board_project, 'board_project')).expanduser().resolve())
+        payload = {'contract': 3 if self.schema_version >= 3 else 2, 'mode': mode, 'operator_session_id': operator,
+                   'instruction': instruction, 'target_ids': targets, 'acceptance': acceptance, 'scope': scope,
+                   'limits': limits, 'ask_first': asks, 'ask_first_changes': record, 'statements': statements,
+                   'harness': harness, 'evidence': strings(data.get('evidence', []), 'evidence'),
+                   'remaining': strings(data.get('remaining', []), 'remaining')}
+        if self.schema_version >= 3:
+            payload['operator_channel'] = operator_channel
+            if board_project is not None:
+                payload['board_project'] = board_project
+        return payload
 
     def _claim_alive(self, state_root, task_id):
         """Whether another root's claim on a target still holds: its task is active or parked under an active binding."""
@@ -435,13 +592,17 @@ class Store:
                 self.conn.execute("UPDATE items SET status='dropped' WHERE task_id=? AND id=?", (task_id, row[0]))
 
     def _measurable(self, payload, binding):
-        """A spend limit as a share of the allowance window needs a session that reports its window."""
+        """A spend limit as a share of the allowance window needs every participating runtime to report its window."""
         limit = payload['limits'].get('spend')
         if payload['mode'] != 'completion' or not limit or limit['unit'] != 'allowance_percent':
             return
-        if not any((self.session(session) or {}).get('allowance') for session in [binding['session_id'], *payload['target_ids']]):
-            raise StoreError('no session of this task reports an allowance window, so a spend limit in allowance_percent could not '
-                             'be measured: refused; give the spend limit in tokens')
+        by_sid = binding.get('participant_runtimes', {})
+        spenders = [binding['session_id'], *payload['target_ids']]
+        runtimes = {by_sid.get(s, binding['runtime']) for s in spenders}
+        if len(runtimes) > 1 or 'claude' in runtimes:
+            raise StoreError('no allowance window is shared across mixed or Claude runtimes, so allowance_percent is refused: give the spend limit in tokens')
+        if not all((self.session(session, runtime=by_sid.get(session, binding['runtime'])) or {}).get('allowance') for session in spenders):
+            raise StoreError('every spending session of this task must report an allowance window for allowance_percent; give the spend limit in tokens')
 
     def preview_task(self, data):
         """Validate a task without creating it: what Python would record, for the display before activation."""
@@ -499,7 +660,7 @@ class Store:
         revision = number(data.get('revision'), 'revision')
         changes = object_value(data.get('changes'), 'changes')
         allowed = {'instruction', 'target_ids', 'acceptance', 'scope', 'limits', 'harness', 'interval_seconds', 'next_run_at',
-                   'operator_session_id', 'ask_first', 'statements'}
+                   'operator_session_id', 'operator_channel', 'board_project', 'ask_first', 'statements'}
         if not changes or set(changes) - allowed:
             raise StoreError('unknown or empty task changes')
         with self.transaction():
@@ -508,14 +669,21 @@ class Store:
                 raise StoreError('revision conflict')
             if old['status'] in TERMINAL:
                 raise StoreError('terminal task cannot be updated')
-            if old.get('contract') != 2:
+            if old.get('contract') not in CURRENT_CONTRACTS:
                 raise StoreError(LEGACY)
             merged = old | {'ask_first': old['ask_first_changes']} | changes
+            if 'operator_session_id' in changes and 'operator_channel' not in changes:
+                merged.pop('operator_channel', None)
+            elif 'operator_channel' in changes and 'operator_session_id' not in changes:
+                merged.pop('operator_session_id', None)
             binding = self.binding(old['supervisor_id'])
             if binding['status'] != 'active':
                 raise StoreError('binding is detached')
             payload = json.loads(self.conn.execute('SELECT payload FROM tasks WHERE id=?', (task_id,)).fetchone()[0])
-            payload.update(self._task_payload(merged, binding, task_id))
+            new_payload = self._task_payload(merged, binding, task_id)
+            payload.update(new_payload)
+            if 'board_project' not in new_payload:
+                payload.pop('board_project', None)
             self._measurable(payload, binding)
             interval = merged['interval_seconds']
             if interval is not None:
@@ -551,7 +719,7 @@ class Store:
                 raise StoreError('revision conflict')
             if old['status'] in TERMINAL:
                 raise StoreError('terminal task cannot transition')
-            current = old.get('contract') == 2
+            current = old.get('contract') in CURRENT_CONTRACTS
             if not current and action in ('resume', 'block'):
                 raise StoreError(LEGACY)
             if action == 'resume' and old['status'] not in ('paused', 'blocked'):
@@ -662,8 +830,11 @@ class Store:
 
     # ---- observation records ----
 
-    def session(self, session_id):
-        row = self.conn.execute('SELECT * FROM sessions WHERE session_id=?', (session_id,)).fetchone()
+    def session(self, session_id, runtime=None):
+        if runtime is not None:
+            row = self.conn.execute('SELECT * FROM sessions WHERE runtime=? AND session_id=?', (runtime, session_id)).fetchone()
+        else:
+            row = self.conn.execute('SELECT * FROM sessions WHERE session_id=? ORDER BY observed_at DESC LIMIT 1', (session_id,)).fetchone()
         if row is None:
             return None
         snapshot = json.loads(row['snapshot']) | {'session_id': session_id, 'runtime': row['runtime'],
@@ -733,8 +904,9 @@ class Store:
             for key in USAGE:
                 total[key] += delta[key]
 
+        by_sid = binding.get('participant_runtimes', {})
         for session_id in dict.fromkeys([binding['session_id'], *task['target_ids']]):
-            snapshot = self.session(session_id) or {}
+            snapshot = self.session(session_id, runtime=by_sid.get(session_id, binding['runtime'])) or {}
             unreadable = bool(snapshot.get('stale_since')) or 'usage' in snapshot.get('unknown', [])
             add(session_id, snapshot.get('usage'), unreadable)
             for worker, record in (snapshot.get('workers') or {}).items():
@@ -867,6 +1039,62 @@ class Store:
 
     def operator_spoke(self, task_id):
         self.conn.execute('UPDATE counters SET no_closure=0,step_closures=0,step_reviews=0,rejections=0 WHERE task_id=?', (task_id,))
+
+    def _insert_dashboard_message(self, body, now):
+        msg_id = str(uuid.uuid4())
+        ref = 'op-' + hashlib.sha256(('dashboard:' + msg_id).encode()).hexdigest()[:10]
+        self.conn.execute(
+            'INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?)',
+            ('dashboard', msg_id, None, None, now, 'operator', ref, body, now),
+        )
+        self.conn.execute(
+            'INSERT INTO observations(at,session_id,kind,data) VALUES(?,?,?,?)',
+            (now, 'dashboard', 'message', json.dumps({'id': msg_id, 'origin': 'operator', 'rule': 'dashboard', 'ref': ref}, allow_nan=False)),
+        )
+        return {'id': msg_id, 'ref': ref, 'session_id': 'dashboard', 'at': now, 'origin': 'operator', 'text': body}
+
+    def record_dashboard_mandate_message(self, body):
+        """Record an authenticated dashboard-submitted operator mandate in the task registry."""
+        self.current()
+        if self.schema_version < 3:
+            raise StoreError('this state root uses schema 2 and does not support dashboard operator channels: use a new state root (--state-dir)')
+        body = text(body, 'body')
+        now = time.time()
+        with self.transaction():
+            entry = self._insert_dashboard_message(body, now)
+            self.audit('dashboard-mandate', entry['ref'], {'session_id': 'dashboard', 'ref': entry['ref']}, 'dashboard')
+            return entry
+
+    def record_dashboard_operator_reply(self, task_id, park_id, body):
+        """Record an authenticated browser park reply as an operator message and reactivate the task."""
+        self.current()
+        if self.schema_version < 3:
+            raise StoreError('this state root uses schema 2 and does not support dashboard operator channels: use a new state root (--state-dir)')
+        task_id = text(task_id, 'task_id')
+        park_id = text(park_id, 'park_id')
+        body = text(body, 'body')
+        now = time.time()
+        with self.transaction():
+            task = self.task(task_id)
+            if task.get('contract') not in CURRENT_CONTRACTS:
+                raise StoreError(LEGACY)
+            binding = self.binding(task['supervisor_id'])
+            if binding['status'] != 'active':
+                raise StoreError('cannot reply to park on detached binding')
+            if task['status'] != 'blocked':
+                raise StoreError(f'task {task_id} is {task["status"]}, not blocked on a park')
+            park = self.conn.execute(
+                "SELECT * FROM parks WHERE id=? AND task_id=? AND status IN ('challenging','parked')",
+                (park_id, task_id),
+            ).fetchone()
+            if park is None:
+                raise StoreError(f'park {park_id} is not an open park of task {task_id}')
+            entry = self._insert_dashboard_message(body, now)
+            self.operator_spoke(task_id)
+            self.reactivate(task_id, entry['ref'])
+            self.trigger(task_id, 'operator-message', {'session_id': 'dashboard', 'ref': entry['ref'], 'source': 'dashboard', 'park_id': park_id})
+            self.audit('dashboard-park-reply', park_id, {'task_id': task_id, 'ref': entry['ref']}, 'dashboard')
+            return {'task_id': task_id, 'park_id': park_id, 'ref': entry['ref'], 'status': 'active', 'session_id': 'dashboard'}
 
     # ---- assessment results ----
 
@@ -1119,7 +1347,7 @@ class Store:
             if row['status'] not in ('running', 'delivered', 'unhealthy'):
                 raise StoreError('execution is not running or delivered')
             effect = {}
-            if task.get('contract') == 2:
+            if task.get('contract') in CURRENT_CONTRACTS:
                 if task['mode'] == 'completion':
                     effect = self._close_assessment(row, task, data)
                 elif outcome == 'blocked':
@@ -1147,8 +1375,15 @@ class Store:
         task = self.task(task_id)
         binding = self.binding(task['supervisor_id'])
         sessions = {}
-        for session_id in dict.fromkeys([binding['session_id'], *task['target_ids'], task['operator_session_id']]):
-            snapshot = self.session(session_id)
+        by_sid = binding.get('participant_runtimes', {})
+        session_list = [binding['session_id'], *task['target_ids']]
+        op_ch = task.get('operator_channel') or {}
+        if op_ch.get('kind') != 'dashboard' and task.get('operator_session_id') != 'dashboard':
+            session_list.append(task['operator_session_id'])
+        op_rt = op_ch.get('runtime')
+        for session_id in dict.fromkeys(session_list):
+            rt = by_sid.get(session_id, op_rt if session_id == task.get('operator_session_id') and op_rt else binding['runtime'])
+            snapshot = self.session(session_id, runtime=rt)
             sessions[session_id] = None if snapshot is None else {key: snapshot.get(key) for key in (
                 'state', 'status', 'flags', 'running_turn', 'last_turn', 'queue', 'unknown', 'observed_at', 'stale_since')}
         rows = lambda query, *args: [dict(row) for row in self.conn.execute(query, args)]
@@ -1190,7 +1425,7 @@ class Store:
     def status(self, task_id=None):
         if task_id is not None:
             task = self.task(task_id)
-            if task.get('contract') == 2:
+            if task.get('contract') in CURRENT_CONTRACTS:
                 return task | {'measured': self.measured(task_id)}
             return task | {'legacy_contract': True, 'remedy': LEGACY}
         tick = self.conn.execute("SELECT details FROM audit WHERE action='tick' AND actor='scheduler' ORDER BY sequence DESC LIMIT 1").fetchone()
@@ -1203,9 +1438,9 @@ class Store:
             scheduler_state = 'waiting-first-tick'
         tasks = [self.task(row[0]) for row in self.conn.execute('SELECT id FROM tasks ORDER BY id')]
         for task in tasks:
-            if task.get('contract') != 2:
+            if task.get('contract') not in CURRENT_CONTRACTS:
                 task.update(legacy_contract=True, remedy=LEGACY)
-        return {'schema_version': 1 if self.legacy else SCHEMA_VERSION,
+        return {'schema_version': self.schema_version,
                 'bindings': [self.binding(row[0]) for row in self.conn.execute('SELECT id FROM bindings ORDER BY id')],
                 'tasks': tasks,
                 'executions': [dict(row) for row in self.conn.execute('SELECT * FROM executions ORDER BY scheduled_at,id')],
