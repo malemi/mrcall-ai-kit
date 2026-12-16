@@ -3,13 +3,13 @@
 <img src="docs/assets/pa2s-hero.svg" alt="PA²S — Persistent Agents Across Sessions: Your agent forgot. We didn't." width="100%" />
 
 <p align="center">
-  <a href="https://malemi.github.io/pa2s/"><img src="docs/assets/pa2s-cta-site.svg" alt="Explore pa2s live interactive site" width="300" height="78" /></a>
+  <a href="https://pa2s.marioalemi.com/"><img src="docs/assets/pa2s-cta-site.svg" alt="Explore pa2s live interactive site" width="300" height="78" /></a>
   <a href="#install"><img src="docs/assets/pa2s-cta-install.svg" alt="One-line install with curl | sh" width="300" height="78" /></a>
   <a href="#play-2-just-ask-for-the-guided-tutorial"><img src="docs/assets/pa2s-cta-tutorial.svg" alt="Play guided interactive tutorial" width="300" height="78" /></a>
 </p>
 
 <p>
-  <a href="https://malemi.github.io/pa2s/"><img src="https://img.shields.io/badge/LIVE_WEBSITE-pa2s_Site-153dee?style=for-the-badge" alt="Live Website" /></a>
+  <a href="https://pa2s.marioalemi.com/"><img src="https://img.shields.io/badge/LIVE_WEBSITE-pa2s_Site-153dee?style=for-the-badge" alt="Live Website" /></a>
   <a href="#install"><img src="https://img.shields.io/badge/install-curl_%7C_sh-ed3426?style=for-the-badge" alt="Install with curl | sh" /></a>
   <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Claude_Code-ready-153dee?style=for-the-badge" alt="Claude Code" /></a>
   <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Codex-ready-131313?style=for-the-badge" alt="Codex" /></a>
@@ -19,7 +19,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-131313?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
-**[Live Site ↗](https://malemi.github.io/pa2s/)** · **[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Supervision & Board](#cross-runtime-supervision--one-pm-any-harness)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)**
+**[Live Site ↗](https://pa2s.marioalemi.com/)** · **[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Supervision & Board](#cross-runtime-supervision--one-pm-any-harness)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)**
 
 </div>
 
