@@ -1,0 +1,154 @@
+# PA²S Step-by-Step Interactive Tutorial
+
+Use this guide one lesson at a time. Each lesson takes 1–3 minutes and teaches
+one real workflow inside the user's active coding agent.
+
+## Menu
+
+- **Lesson 0 — See what you have** (30s): check installed commands, skills, and client syntax.
+- **Lesson 1 — Save & resume in 60 seconds**: 7-field handoff with `ai-new` and `ai-resume` (zero session IDs).
+- **Lesson 2 — Switch coding clients mid-task**: close Codex and pick up in `agy`, Claude Code, or OpenCode.
+- **Lesson 3 — Ask about past decisions (`recall`)**: search your local project history in plain language.
+- **Lesson 4 — Team memory & reviewed delivery (`doc-*`)**: `doc-create`, `doc-start`, fast path vs. reviewed plans, `doc-end` + `doc-critic`.
+- **Lesson 5 — Dedicated roles & dynamic `/ai-budget`**: `execute`, `debugger`, `verify`, `plan`, `reviewer`, and OpenRouter-backed budgets.
+- **Lesson 6 — Multi-session collaboration (`board`, dashboard & supervision)**: shared local `board`, opt-in `127.0.0.1` dashboard, OpenCode `/orchestrator`, and experimental `supervisor`.
+
+---
+
+## Lesson 0 — See what you have (30s)
+
+**Goal:** Know which commands and skills are live in your current client.
+
+**Try it now:**
+- On **Claude Code**, **Antigravity (`agy`)**, or **OpenCode**, run `/ai-help`.
+- On **Codex** or **Muse Code**, ask *"What PA²S skills are installed in `~/.agents/skills`?"* (or check `/ai-help` from a client that ships typed commands).
+
+**What to remember:**
+- Codex invokes skills with `$name` (`$ai-new`, `$ai-resume`, `$doc-start`).
+- Claude Code, `agy`, and OpenCode use `/name` (`/ai-new`, `/ai-resume`, `/doc-start`).
+- Muse Code discovers shared skills from `~/.agents/skills/`.
+
+*Reply `next` (or `1`) for Lesson 1, or pick any lesson number.*
+
+---
+
+## Lesson 1 — Save & resume in 60 seconds
+
+**Goal:** Survive `/clear` or `/new` without losing constraints, rejected ideas, or your next step.
+
+**Try it now (no files edited):**
+1. Tell your agent:
+   ```text
+   We chose CSV for the first export and rejected XML because of escaping bugs.
+   Next: test commas in customer names. Summarize without editing files.
+   ```
+2. Run `/ai-new` (or `$ai-new` in Codex). Notice the structured 7-field handoff:
+   `Goal`, `Constraints`, `Decided`, `Rejected`, `State`, `Next`, `Ask`.
+3. Open a fresh session (`/clear` in Claude Code, `/new` in Codex, or start a new session in `agy` / OpenCode).
+4. Run `/ai-resume` (or `$ai-resume` in Codex) **with no session ID**.
+
+**What just happened:** PA²S found the project's latest other session automatically, loaded its handoff and closing exchange, and picked up straight from `Next`.
+
+*Tell me how it went, or reply `next` for Lesson 2.*
+
+---
+
+## Lesson 2 — Switch coding clients mid-task
+
+**Goal:** Start work in one tool, close it, and continue seamlessly in another.
+
+**Try it now:**
+1. In **Codex**, save your work with `$ai-new` and close Codex.
+2. Open **Antigravity (`agy`)**, **Claude Code**, or **OpenCode** in the **same Git repository**.
+3. Run `/ai-resume` (no ID needed).
+
+**Why it works:**
+- PA²S indexes sessions from every enabled client of a repository into **one local per-project store** on your machine (`~/.local/state/mrcall-ai-kit/memory/`).
+- Want to target a specific older session instead of the latest? Pass an 8+ character ID prefix or a session name: `/ai-resume <ID-OR-NAME>`.
+
+*Reply `next` for Lesson 3, or ask a question about switching clients.*
+
+---
+
+## Lesson 3 — Ask about past decisions (`recall`)
+
+**Goal:** Recover *why* something was decided or rejected days ago without scrolling transcripts.
+
+**Try it now:**
+Ask your agent in plain language:
+```text
+What did we decide about CSV exports, and what did I reject?
+```
+Your agent uses `recall` to search your local history across enabled clients (prompts, assistant answers, and handoffs).
+
+**Privacy rule to keep clear:**
+- **Private on your machine:** session transcripts, `recall` index, and local handoffs never enter Git.
+- **Shared in Git:** only the briefs, plans, and `docs/active-context.md` you choose to commit go to teammates on `git push`.
+
+*Reply `next` for Lesson 4.*
+
+---
+
+## Lesson 4 — Team memory & reviewed delivery (`doc-*`)
+
+**Goal:** Give any Git repository durable shared memory and an honest review loop.
+
+**Try it now (optional, in a test or working repo):**
+- Run `/doc-create` (`$doc-create` in Codex) to bootstrap `AGENTS.md`, `docs/README.md`, `docs/active-context.md`, `docs/briefs/`, and `docs/execution-plans/`.
+- At the start of future sessions, run `/doc-start` (`$doc-start`) so the agent loads repo reality, checks mechanical doc drift, and surfaces open requests.
+- **Two speeds of work:**
+  - **Fast path** (local, obvious, reversible fix): implement, run one real check, state doc impact.
+  - **Substantial change**: `brief` → fresh `reviewer` (`APPROVED`) → `execution plan` → fresh `reviewer` (`APPROVED`) → milestone checks → `/doc-end` (`$doc-end`) + `doc-critic`.
+
+*Reply `next` for Lesson 5.*
+
+---
+
+## Lesson 5 — Dedicated roles & dynamic `/ai-budget`
+
+**Goal:** Keep high-stakes judgment on top models instead of inheriting a lightweight session model.
+
+**How roles split the work:**
+- `execute` — carries out already-decided implementation work (`satisfice` policy).
+- `debugger` — traces failing data function by function to the first divergence without editing product code.
+- `verify` — runs independent truth and runtime checks.
+- `plan` — turns an approved brief into a milestone plan (read-only).
+- `reviewer` — judges briefs, plans, milestones, and final delivery.
+
+**Try it now:**
+- Run `/ai-budget` (`$ai-budget` in Codex) to inspect the active budget (`low`, `medium` default, or `high`), the 24-hour OpenRouter cache age, and each role's pinned model.
+- Switch budgets anytime with `/ai-budget low|medium|high`, or force a fresh OpenRouter pull with `/ai-budget refresh`.
+
+**Why it matters:** High-stakes roles (`reviewer`, `verify`, `debugger`, `plan`, `orchestrate`) pin the strongest qualifying model under your budget instead of dropping to a cheap session model.
+
+*Reply `next` for Lesson 6.*
+
+---
+
+## Lesson 6 — Multi-session collaboration (`board`, dashboard & supervision)
+
+**Goal:** Coordinate parallel sessions across clients and inspect everything from one local control room.
+
+**Three building blocks:**
+1. **Shared local `board`** (opt-in feature `board`):
+   Every client (`claude`, `codex`, `agy`, `opencode`, `muse`) can post attributed notes, claim tasks without double-claiming, link handoffs, and raise or clear `HOLD` / `VETO` markers in an owner-only local store.
+2. **Local operator dashboard (`127.0.0.1`)** (opt-in feature `board`, dormant by default):
+   Start it from your terminal when you want a browser view of `recall` handoffs, live `board` traffic, supervision spend, non-spawning supervision activation over already-running sessions, and one-click replies to parked questions.
+3. **Autonomous leads vs. external watchers:**
+   - **`/orchestrator`** (OpenCode only): an in-session lead driving `execute`, `verify`, `debugger`, and `reviewer` inside one OpenCode workspace.
+   - **`supervisor`** (experimental, Linux-only, feature `supervision`): an external watcher binding already-running **Claude Code** and/or **Codex** sessions (same-runtime or cross-runtime), tracking spend and waking a supervisor model on stalls. *(Autonomous supervisory judgment remains experimental; use the board and dashboard for concrete visibility.)*
+
+**If `board` is not installed yet:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | \
+  sh -s -- --features doc-harness,memory,board --yes
+```
+
+---
+
+## Tutorial complete — where to go next
+
+- **Full command & skill reference:** `docs/commands.md`
+- **End-to-end user guide:** `docs/user-guide.md`
+- **Platform capability register:** `docs/platforms.md`
+- Anytime you forget a command or capability inside a session, run `/ai-help` or ask *"I want to do a tutorial"* again and jump straight to any lesson number (`0`–`6`).
