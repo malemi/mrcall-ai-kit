@@ -19,9 +19,11 @@ agent.
    - **Muse Code (`muse`)**: shared skills from `~/.agents/skills/` (`pa2s-tutorial`, `board`, `doc-critic`, `test-prune`, `ai-update-features`)
 4. **One lesson at a time**: never dump the entire file at once.
    - On the first turn, give a crisp 1-sentence welcome, show the 7-lesson menu
-     (`Lesson 0` through `Lesson 6`), and immediately present **Lesson 1**
-     (or **Lesson 0** if they ask to verify setup first, or any specific lesson
-     number they named).
+     (`Lesson 0` through `Lesson 6`), and immediately present **Lesson 1** —
+     or jump straight to **Lesson 0** if they ask to verify setup first, or to
+     any specific lesson number or topic/chapter they named (e.g. `recall` →
+     Lesson 3, harness docs / `doc-*` → Lesson 4, roles / `/ai-budget` →
+     Lesson 5, `board` / `dashboard` / `supervisor` → Lesson 6).
    - After each lesson, stop and wait for the user to try the step or reply
      (`next`, `skip`, a question, or a lesson number). Confirm what happened
      before advancing.

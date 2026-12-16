@@ -111,7 +111,7 @@ Prefer an interactive walkthrough inside your agent? Open **Claude Code**, **Cod
 I want to do a pa2s tutorial
 ```
 
-That triggers the [`pa2s-tutorial`](shared/skills/pa2s-tutorial/SKILL.md) skill and guides you one short lesson at a time through handoffs, client switching, `recall`, repo docs, `/ai-budget`, and the shared board.
+That triggers the [`pa2s-tutorial`](shared/skills/pa2s-tutorial/SKILL.md) skill and guides you one short lesson at a time through handoffs, client switching, `recall`, repo docs, `/ai-budget`, and the shared board. Want to jump straight to one chapter? Name the topic or lesson — for example, `"I want to do a pa2s tutorial on harness docs"`.
 
 ---
 
