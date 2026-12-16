@@ -117,8 +117,18 @@ class Scheduler:
     def _observe(self):
         """Observe the sessions of every task that is active or parked, each session once per tick."""
         seen = {}
-        for task in self._tasks(('active', 'blocked')):
+        tasks = self._tasks(('active', 'blocked'))
+        records = []
+        workers_since_map = {}
+        for task in tasks:
             binding, sessions = observe.task_sessions(self.store, task)
+            records.append((task, binding, sessions))
+            for session_id in sessions:
+                if session_id == binding['session_id'] or session_id in task['target_ids']:
+                    rt = observe.session_runtime(binding, task, session_id)
+                    prev = workers_since_map.get((rt, session_id))
+                    workers_since_map[(rt, session_id)] = task['created_at'] if prev is None else min(prev, task['created_at'])
+        for task, binding, sessions in records:
             for session_id in sessions:
                 rt = observe.session_runtime(binding, task, session_id)
                 if (rt, session_id) not in seen:
@@ -128,9 +138,8 @@ class Scheduler:
                         with self.store.transaction():
                             self.store.audit('observation-unavailable', task['id'], {'session_id': session_id, 'runtime': rt, 'error': str(error)}, 'scheduler')
                         continue
-                    spends = session_id == binding['session_id'] or session_id in task['target_ids']
                     seen[(rt, session_id)] = observe.observe_session(self.store, transport, session_id, rt, self.now,
-                                                                     workers_since=task['created_at'] if spends else None)
+                                                                     workers_since=workers_since_map.get((rt, session_id)))
             task_seen = {sid: seen[(observe.session_runtime(binding, task, sid), sid)]
                          for sid in sessions if (observe.session_runtime(binding, task, sid), sid) in seen}
             observe.raise_triggers(self.store, task, task_seen, self.now)
@@ -389,7 +398,11 @@ class Scheduler:
                 if not triggers:
                     continue
                 last = db.execute('SELECT max(scheduled_at) FROM executions WHERE task_id=?', (task['id'],)).fetchone()[0]
-                if last is not None and (task['interval_seconds'] is None or self.now < last + task['interval_seconds']):
+                grace = self.store.counters(task['id'])['state'].get('limit_grace')
+                if last is not None and (
+                    (task['interval_seconds'] is None and not grace)
+                    or (task['interval_seconds'] is not None and self.now < last + task['interval_seconds'])
+                ):
                     continue
                 binding = self.store.binding(task['supervisor_id'])
                 members, working = self._closing_set(task) if task['mode'] == 'completion' else ([], False)

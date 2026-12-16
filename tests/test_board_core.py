@@ -233,6 +233,69 @@ class BoardCoreTests(unittest.TestCase):
         # Ensure zero __pycache__ created inside shared/board when running board.py
         self.assertFalse((ROOT / 'shared/board/__pycache__').exists())
 
+    def test_wal_ro_zero_side_files_uri_escape_recursive_triggers_lock_hardlink_and_global_lift(self):
+        # 1. Special URI characters (# ? %) in board_home + zero -wal/-shm creation on closed WAL DB
+        special_home = self.tmp / 'board#1?q%20'
+        with BoardStore(special_home) as store:
+            v = store.veto(str(self.repo.resolve()), 'claude', 'cc-1', 'Wait for check')
+            q = store.question(str(self.repo.resolve()), 'codex', 'cx-1', 'Proceed?')
+        # After closing the writer, WAL/SHM are checkpointed/removed; reading must not recreate them
+        for suffix in ('-wal', '-shm'):
+            self.assertFalse((special_home / f'board.sqlite3{suffix}').exists())
+        with BoardStore(special_home, read_only=True) as ro_store:
+            st = ro_store.status(project=str(self.repo.resolve()))
+            self.assertEqual(len(st['active_vetoes']), 1)
+            self.assertEqual(st['active_vetoes'][0]['id'], v['id'])
+        self.assertEqual(len(active_vetoes(special_home, str(self.repo.resolve()))), 1)
+        for suffix in ('-wal', '-shm'):
+            self.assertFalse((special_home / f'board.sqlite3{suffix}').exists())
+
+        # 2. PRAGMA recursive_triggers=ON blocks INSERT OR REPLACE on BoardStore write connection
+        with BoardStore(special_home) as store:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'append-only'):
+                store.conn.execute(
+                    'INSERT OR REPLACE INTO entries(id, project_root, runtime, session_id, '
+                    'attribution_source, kind, scope_key, ref_id, body, metadata_json, created_at) '
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (v['id'], str(self.repo.resolve()), 'claude', 'cc-1', 'env', 'message', None, None, 'tampered', '{}', 1.0),
+                )
+
+        # 3. Hard-linked .lock file is refused without altering original permissions
+        lock_home = self.tmp / 'board-lock-hl'
+        lock_home.mkdir(mode=0o700)
+        victim = self.tmp / 'victim.txt'
+        victim.write_text('keep\n')
+        victim.chmod(0o644)
+        os.link(victim, lock_home / '.lock')
+        with self.assertRaisesRegex(BoardError, 'unsafe ownership, type, permissions or hard-link'):
+            BoardStore(lock_home)
+        self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o644)
+
+        # 4. Global lift & reply work outside any Git repo, and refuse mismatched --project
+        non_git = self.tmp / 'non-git'
+        non_git.mkdir()
+        other_repo = self.tmp / 'other-repo'
+        other_repo.mkdir()
+        subprocess.run(['git', 'init', '-q', str(other_repo)], check=True)
+        special_env = {**self.env, 'MRCALL_KIT_BOARD_HOME': str(special_home)}
+        # Mismatched --project is refused
+        bad_lift = subprocess.run(
+            [sys.executable, str(CLI), '--json', '--project', str(other_repo), '--runtime', 'codex', '--session-id', 'cx-1', 'lift', v['id'], 'Wrong project'],
+            cwd=non_git, env=special_env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad_lift.returncode, 0)
+        # Global lift & reply outside Git repo succeed
+        ok_lift = subprocess.run(
+            [sys.executable, str(CLI), '--json', '--runtime', 'codex', '--session-id', 'cx-1', 'lift', v['id'], 'Outside repo'],
+            cwd=non_git, env=special_env, capture_output=True, text=True,
+        )
+        self.assertEqual(ok_lift.returncode, 0, ok_lift.stdout + ok_lift.stderr)
+        ok_reply = subprocess.run(
+            [sys.executable, str(CLI), '--json', '--runtime', 'codex', '--session-id', 'cx-1', 'reply', q['id'], 'Yes outside repo'],
+            cwd=non_git, env=special_env, capture_output=True, text=True,
+        )
+        self.assertEqual(ok_reply.returncode, 0, ok_reply.stdout + ok_reply.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

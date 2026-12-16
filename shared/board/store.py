@@ -9,6 +9,7 @@ import sqlite3
 import stat
 import subprocess
 import time
+from urllib.parse import quote
 import uuid
 
 BOARD_SCHEMA_VERSION = 1
@@ -161,8 +162,10 @@ class BoardStore:
             self._private(self.root, directory=True)
             self._check_sqlite_files()
             try:
+                wal_present = Path(str(self.path) + '-wal').exists()
+                mode = 'mode=ro' if wal_present else 'mode=ro&immutable=1'
                 self.conn = sqlite3.connect(
-                    f'file:{self.path}?mode=ro', uri=True, timeout=1, isolation_level=None
+                    f'file:{quote(str(self.path))}?{mode}', uri=True, timeout=1, isolation_level=None
                 )
                 self.conn.row_factory = sqlite3.Row
                 self.conn.execute('PRAGMA busy_timeout=1000')
@@ -197,11 +200,20 @@ class BoardStore:
             raise BoardError(f'symlink board lock refused: {lock_path}')
         lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
-            os.chmod(lock_path, 0o600)
+            lock_info = os.fstat(lock_fd)
+            if (
+                not stat.S_ISREG(lock_info.st_mode)
+                or lock_info.st_uid != os.getuid()
+                or stat.S_IMODE(lock_info.st_mode) & 0o077
+                or lock_info.st_nlink != 1
+            ):
+                raise BoardError(f'unsafe ownership, type, permissions or hard-link: {lock_path}')
+            os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             self.conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
             self.conn.row_factory = sqlite3.Row
             self.conn.execute('PRAGMA busy_timeout=10000')
+            self.conn.execute('PRAGMA recursive_triggers=ON')
             try:
                 self.conn.execute('PRAGMA journal_mode=WAL')
                 with self._transaction():
@@ -470,14 +482,17 @@ class BoardStore:
                 _text(reason, 'reason'), scope_key=_text(scope_key, 'scope_key'),
             )
 
-    def lift(self, runtime, session_id, ref_id, reason, attribution_source='self-declared'):
+    def lift(self, runtime, session_id, ref_id, reason, attribution_source='self-declared', project_root=None):
         ref_id = _text(ref_id, 'ref_id')
         reason = _text(reason, 'reason')
+        expected_project = _text(project_root, 'project_root') if project_root is not None else None
         runtime, session_id, attribution_source = _validate_actor(runtime, session_id, attribution_source)
         with self._transaction():
             target = self.conn.execute('SELECT * FROM entries WHERE id=?', (ref_id,)).fetchone()
             if target is None or target['kind'] not in ('hold', 'veto'):
                 raise BoardError(f'{ref_id} is not an existing hold or veto marker')
+            if expected_project is not None and target['project_root'] != expected_project:
+                raise BoardError(f'{ref_id} belongs to project {target["project_root"]}, not {expected_project}')
             lifted = self.conn.execute(
                 "SELECT id FROM entries WHERE kind='lift' AND ref_id=?", (ref_id,)
             ).fetchone()
@@ -497,14 +512,17 @@ class BoardStore:
                 scope_key=scope_key,
             )
 
-    def reply(self, runtime, session_id, ref_id, body, attribution_source='self-declared'):
+    def reply(self, runtime, session_id, ref_id, body, attribution_source='self-declared', project_root=None):
         ref_id = _text(ref_id, 'ref_id')
         body = _text(body, 'body')
+        expected_project = _text(project_root, 'project_root') if project_root is not None else None
         runtime, session_id, attribution_source = _validate_actor(runtime, session_id, attribution_source)
         with self._transaction():
             target = self.conn.execute('SELECT * FROM entries WHERE id=?', (ref_id,)).fetchone()
             if target is None or target['kind'] != 'question':
                 raise BoardError(f'{ref_id} is not an existing board question')
+            if expected_project is not None and target['project_root'] != expected_project:
+                raise BoardError(f'{ref_id} belongs to project {target["project_root"]}, not {expected_project}')
             return self._insert(
                 target['project_root'], runtime, session_id, attribution_source, 'reply', body,
                 scope_key=target['scope_key'], ref_id=ref_id,

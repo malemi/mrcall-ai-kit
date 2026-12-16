@@ -177,6 +177,8 @@ INDEX_HTML = """<!doctype html>
         <form id="launch-form">
           <label for="launch-state-dir">Supervision State Dir</label>
           <input id="launch-state-dir" required>
+          <label for="launch-binding-id">Binding ID (optional; defaults per supervisor)</label>
+          <input id="launch-binding-id" placeholder="dashboard-sup-...">
           <div class="row">
             <div style="flex:1">
               <label for="launch-sup-rt">Supervisor Runtime</label>
@@ -370,26 +372,54 @@ APP_JS = """(function () {
       (root.open_parks || []).forEach(function (park) {
         var prow = el('div', 'entry');
         prow.appendChild(el('span', 'badge park', 'PARK ' + park.id));
+        prow.appendChild(el('span', 'badge', park.status));
         prow.appendChild(el('span', '', 'Task ' + park.task_id + ' (' + park.reason + ')'));
-        var pinput = el('input', '');
-        pinput.placeholder = 'Reply to reactivate supervision task...';
-        var pbtn = el('button', '', 'Reply & Resume Task');
-        pbtn.type = 'button';
-        pbtn.addEventListener('click', async function () {
-          if (!pinput.value.trim()) return;
-          showGlobalError('');
-          try {
-            await api('/api/supervision/park-reply', {
-              method: 'POST',
-              body: JSON.stringify({ state_dir: park.state_dir, task_id: park.task_id, park_id: park.id, body: pinput.value.trim() }),
+        var req = park.request || {};
+        if (req.completed) {
+          prow.appendChild(el('div', 'muted', 'State: ' + req.completed));
+        }
+        (req.questions || []).forEach(function (q, qidx) {
+          var qbox = el('div', 'entry');
+          qbox.appendChild(el('div', '', 'Q' + (qidx + 1) + ': ' + (q.matter || '')));
+          var opts = q.options || [];
+          if (opts.length) {
+            var ol = el('ol', 'muted');
+            opts.forEach(function (opt) {
+              ol.appendChild(el('li', '', opt));
             });
-            await refreshOverview();
-          } catch (err) {
-            showGlobalError(err.message);
+            qbox.appendChild(ol);
           }
+          if (q.recommendation) {
+            qbox.appendChild(el('div', 'muted', 'Recommendation: ' + q.recommendation));
+          }
+          prow.appendChild(qbox);
         });
-        prow.appendChild(pinput);
-        prow.appendChild(pbtn);
+        if ((park.positions || []).length) {
+          prow.appendChild(el('pre', '', 'Challenge positions: ' + JSON.stringify(park.positions, null, 2)));
+        }
+        if (park.status === 'parked') {
+          var pinput = el('input', '');
+          pinput.placeholder = 'Reply to reactivate supervision task...';
+          var pbtn = el('button', '', 'Reply & Resume Task');
+          pbtn.type = 'button';
+          pbtn.addEventListener('click', async function () {
+            if (!pinput.value.trim()) return;
+            showGlobalError('');
+            try {
+              await api('/api/supervision/park-reply', {
+                method: 'POST',
+                body: JSON.stringify({ state_dir: park.state_dir, task_id: park.task_id, park_id: park.id, body: pinput.value.trim() }),
+              });
+              await refreshOverview();
+            } catch (err) {
+              showGlobalError(err.message);
+            }
+          });
+          prow.appendChild(pinput);
+          prow.appendChild(pbtn);
+        } else {
+          prow.appendChild(el('div', 'muted', 'Challenge review in progress — reply unlocks once parked.'));
+        }
         box.appendChild(prow);
       });
       container.appendChild(box);
@@ -420,12 +450,14 @@ APP_JS = """(function () {
     var mandate = document.getElementById('launch-mandate').value.trim();
     var ceiling = Number(document.getElementById('launch-tokens').value);
     var taskId = document.getElementById('launch-task-id').value.trim();
+    var bindingInput = document.getElementById('launch-binding-id').value.trim();
+    var bindingId = bindingInput || ('dashboard-' + supSid.slice(0, 8));
     return {
       state_dir: document.getElementById('launch-state-dir').value.trim(),
       dry_run: Boolean(dryRun),
       mandate_text: mandate,
       binding: {
-        id: 'dashboard-' + taskId,
+        id: bindingId,
         supervisor: { runtime: supRt, session_id: supSid },
         targets: [{ runtime: tgtRt, session_id: tgtSid }],
       },

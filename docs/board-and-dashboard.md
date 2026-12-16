@@ -25,8 +25,8 @@ and the `board` skill (`shared/skills/board/SKILL.md`), usable from Claude Code,
 Codex, OpenCode, Antigravity (`agy`), and Muse Code (`muse`). Every state
 mutation opens `${MRCALL_KIT_BOARD_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/mrcall-ai-kit/board}/board.sqlite3`
 under an owner-only `0700` `board/` directory (file mode `0600`, no symlinks or
-hardlinks, SQLite WAL mode with `fcntl.flock` initialization lock and
-`busy_timeout=10000`).
+hardlinks, SQLite WAL mode with `fcntl.flock` initialization lock, `PRAGMA
+recursive_triggers=ON` append-only enforcement, and `busy_timeout=10000`).
 
 - **Project normalization**: By default `--project` defaults to the canonical
   Git repository root resolved through `shared/memory/paths.py:project_root()`
@@ -39,9 +39,12 @@ hardlinks, SQLite WAL mode with `fcntl.flock` initialization lock and
   - `handoff`: records a cross-runtime handoff summary with optional
     `--to-runtime`, `--to-session`, `--recall-ref`, and `--scope`.
   - `hold` / `veto` / `lift`: `hold` is advisory; an unlifted `veto` causes
-    `shared/supervision` admission (`control.admit()`) to refuse interventions on
+    `shared/supervision` admission (`control.admit()`) and convergence-review
+    interventions (`review.deliver()`) to refuse interventions on
     tasks linked via `board_project` or `harness.repo` (failing closed if the
-    board database is symlinked or unreadable).
+    board database is symlinked or unreadable). Spend-ceiling safety stops/interrupts
+    and one-time notices remain outside the project `veto` gate. `lift` and
+    `reply` work globally by entry ID (pass `--project` to enforce a project match).
   - `question` / `reply`: asynchronous peer Q&A on the board, separate from
     supervision park questions.
 - **Actor attribution**: Writes record `runtime`, `session_id`, and
@@ -51,8 +54,9 @@ hardlinks, SQLite WAL mode with `fcntl.flock` initialization lock and
   (`self-declared`, 1–128 printable non-whitespace characters).
 - **Trust boundary**: Attribution helps cooperative sessions running under the
   same OS account avoid collisions; it is not cryptographic authentication across
-  sessions sharing the same UID. Never copy private board contents into public
-  repository files.
+  sessions sharing the same UID. Global CLI flags (`--board-home`, `--project`,
+  `--all-projects`, `--runtime`, `--session-id`, `--json`) must appear before the
+  subcommand. Never copy private board contents into public repository files.
 
 ## Local PA²S operator dashboard (`dashboard`)
 
@@ -87,7 +91,10 @@ board coordination and visibility without `recall` history rows.
   `localhost:<port>`. `POST /login` validates the token via constant-time
   comparison and sets an `HttpOnly; SameSite=Strict` `pa2s_dash` cookie plus an
   in-memory CSRF token required in `X-PA2S-CSRF` on state-changing routes (CLI
-  clients may pass `Authorization: Bearer <token>`).
+  clients may pass `Authorization: Bearer <token>`). Per RFC 6265 §8.5, cookies
+  are host-scoped rather than port-scoped, so `pa2s_dash` and CSRF checks
+  protect against remote and cross-origin browser threats rather than untrusted
+  services hosted on another port of `127.0.0.1` or same-UID shell peers.
 - **UI hardening**: Responses carry strict CSP (`default-src 'self'; script-src
   'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors
   'none'; base-uri 'none'`), `X-Content-Type-Options: nosniff`,
@@ -97,8 +104,11 @@ board coordination and visibility without `recall` history rows.
 ### Read paths, controlled actions, and non-spawning launcher
 
 - **Read-only SQLite reads**: `GET /api/overview`, `/api/recall`, `/api/board`,
-  and `/api/supervision` open local SQLite stores with `?mode=ro`. Missing stores
-  return empty data rather than creating state files.
+  and `/api/supervision` open local SQLite stores with `?mode=ro` (adding
+  `&immutable=1` when no `-wal` file is present so closed WAL stores create zero
+  `-wal`/`-shm` side files). Missing stores return empty data rather than
+  creating state files, and board/recall/supervision read errors degrade per
+  section without blocking the rest of the overview.
 - **Board and park replies**: `POST /api/board/post`, `/api/board/lift`, and
   `/api/board/reply` write with `attribution_source='dashboard'`. Supervision
   parks configured with `operator_channel: {"kind": "dashboard"}` accept replies
@@ -106,12 +116,14 @@ board coordination and visibility without `recall` history rows.
   supervision database separately from board threads.
 - **Preview and non-spawning supervision launch**: `POST /api/supervision/preview`
   checks already-running root Claude Code or Codex sessions for live direct
-  input, validates citations and schema-3 rules in an isolated temporary
-  directory, and returns the exact rendered authority text without touching live
-  state or cron. `POST /api/supervision/launch` commits the binding, mandate,
+  input (via the supervision adapters' read-only discovery commands `claude agents --json`
+  and `codex app-server`), validates citations, ledger claims, and schema-3 rules
+  in an isolated temporary directory and temporary ledger copy, and returns the exact rendered authority text without touching live
+  state, ledger, or cron. `POST /api/supervision/launch` commits the binding, mandate,
   and task against explicit allowlisted `--supervision-state-dir` roots or
-  discovered default supervision roots, activating the cron block only when
-  `activate_cron` is explicitly true (the browser UI launcher omits
+  discovered default supervision roots, activating the cron block (using
+  supervision's prepared private venv interpreter when Codex participates) only when
+  `activate_cron` is boolean `true` (the browser UI launcher omits
   `activate_cron` so it commits without activating cron automatically). The
   dashboard never spawns new Claude Code, Codex, OpenCode, `agy`, or `muse`
   sessions.

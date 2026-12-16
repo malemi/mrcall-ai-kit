@@ -129,7 +129,11 @@ def main(argv=None):
     try:
         if args.all_projects and not is_read:
             raise BoardError('--all-projects is valid only for read commands (feed, active, status)')
-        project = None if args.all_projects else canonical_project(args.project)
+        ref_only = args.command in ('lift', 'reply')
+        if ref_only:
+            project = canonical_project(args.project) if args.project is not None else None
+        else:
+            project = None if args.all_projects else canonical_project(args.project)
         if is_read:
             with BoardStore(args.board_home, read_only=True) as store:
                 if args.command == 'feed':
@@ -184,7 +188,8 @@ def main(argv=None):
                         raise BoardError('pass lift reason either positionally or via --reason, not both')
                     lift_reason = args.reason_opt if args.reason_opt is not None else args.reason_pos
                     result = store.lift(
-                        runtime, session_id, args.ref_id, lift_reason, attribution_source=source,
+                        runtime, session_id, args.ref_id, lift_reason,
+                        attribution_source=source, project_root=project,
                     )
                 elif args.command == 'question':
                     result = store.question(
@@ -193,7 +198,8 @@ def main(argv=None):
                     )
                 elif args.command == 'reply':
                     result = store.reply(
-                        runtime, session_id, args.ref_id, args.body, attribution_source=source,
+                        runtime, session_id, args.ref_id, args.body,
+                        attribution_source=source, project_root=project,
                     )
         _print_result(result, args.json, args.command)
         return 0

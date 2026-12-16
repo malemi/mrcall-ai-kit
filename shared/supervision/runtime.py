@@ -51,6 +51,30 @@ def ready(root):
     return result.returncode == 0
 
 
+def python_interpreter(root=None):
+    """Return the validated private venv Python interpreter, raising StoreError if unprepared."""
+    target = location() if root is None else Path(root).expanduser().absolute()
+    validate(target, creating=False)
+    if not ready(target):
+        raise StoreError('supervision dependencies missing or changed; rerun runtime.py setup')
+    return str(target / 'bin/python')
+
+
+def site_packages_dir(root=None):
+    """Return the validated private venv site-packages directory when ready, else None."""
+    target = location() if root is None else Path(root).expanduser().absolute()
+    try:
+        validate(target, creating=False)
+    except StoreError:
+        return None
+    if not ready(target):
+        return None
+    for candidate in sorted((target / 'lib').glob('python*/site-packages')):
+        if candidate.is_dir():
+            return str(candidate)
+    return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['setup', 'run'])

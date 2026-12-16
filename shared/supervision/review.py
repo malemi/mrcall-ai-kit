@@ -14,10 +14,11 @@ import uuid
 
 try:
     from .store import StoreError
-    from . import authority
+    from . import authority, control
 except ImportError:
     from store import StoreError
     import authority
+    import control
 
 
 TEXT = {'type': 'string'}
@@ -281,6 +282,19 @@ def deliver(store, transport, task, now=None):
     now = time.time() if now is None else now
     pending = store.counters(task['id'])['state'].get('review_message')
     if not pending or task['status'] != 'active':
+        return None
+    if task['mode'] != 'completion':
+        with store.transaction():
+            store._state(task['id'], review_message=None)
+            store.audit('review-message-refused', pending['review_id'],
+                        {'task_id': task['id'], 'error': 'observation tasks receive no intervention'}, 'scheduler')
+        return 'not-delivered'
+    try:
+        control.check_board_veto(task)
+    except StoreError as error:
+        with store.transaction():
+            store.audit('review-message-vetoed', pending['review_id'],
+                        {'task_id': task['id'], 'error': str(error)}, 'scheduler')
         return None
     binding = store.binding(task['supervisor_id'])
     target_runtime = binding.get('participant_runtimes', {}).get(pending['target'], binding['runtime'])

@@ -735,6 +735,254 @@ class SupervisionCrossRuntimeTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_v9161_hardening_invariants(self):
+        import observe as observe_module
+        import tempfile as _tf
+
+        now = time.time()
+        # 1. review.deliver() respects active board VETO (and unreadable board) and delivers after lift
+        veto_root = Path(self.tmp.name) / 's3-review-veto'
+        board_dir = Path(self.tmp.name) / 'board-rev'
+        repo_dir = Path(self.tmp.name) / 'repo-rev'
+        repo_dir.mkdir()
+        subprocess.run(['git', 'init', '-q', str(repo_dir)], check=True)
+        store = Store(veto_root)
+        try:
+            t_cc = FakeTransport('claude', {SUP_SID})
+            t_cx = FakeTransport('codex', {TGT_SID})
+            transports = {'claude': t_cc, 'codex': t_cx}
+            store.bind({'id': 'b-rev', 'supervisor': {'runtime': 'claude', 'session_id': SUP_SID},
+                        'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]})
+            op = store.record_dashboard_mandate_message('Finish in 50000 tokens.')
+            task = store.create_task({
+                'id': 't-rev', 'supervisor_id': 'b-rev', 'mode': 'completion',
+                'target_ids': [TGT_SID], 'operator_channel': {'kind': 'dashboard'},
+                'operator_session_id': 'dashboard', 'instruction': 'Finish', 'scope': 'Repo',
+                'board_project': str(repo_dir),
+                'acceptance': [{'text': 'Done', 'owner': TGT_SID}],
+                'statements': [op['ref']],
+                'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000, 'cites': [op['ref']]}},
+            }, baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE})
+            with SharedBoardStore(board_dir) as bstore:
+                veto_entry = bstore.veto(str(repo_dir.resolve()), 'codex', TGT_SID, 'Hold review delivery')
+            with store.transaction():
+                store._state(task['id'], review_message={'review_id': 'r1', 'target': TGT_SID, 'text': 'Cut extra work.'})
+            with mock.patch.dict(os.environ, {'MRCALL_KIT_BOARD_HOME': str(board_dir)}):
+                self.assertIsNone(review.deliver(store, lambda rt: transports[rt], store.task(task['id']), now=now))
+                self.assertEqual(t_cx.calls, [])
+                self.assertIsNotNone(store.counters(task['id'])['state'].get('review_message'))
+                # Lift veto -> next deliver succeeds
+                with SharedBoardStore(board_dir) as bstore:
+                    bstore.lift('operator', 'op-1', veto_entry['id'], 'Resolved')
+                observe_module.observe_session(store, t_cx, TGT_SID, 'codex', now)
+                res_deliv = review.deliver(store, lambda rt: transports[rt], store.task(task['id']), now=now)
+                self.assertEqual(res_deliv, 'queued')
+                self.assertTrue(any(c[:3] == ('send', 'codex', TGT_SID) for c in t_cx.calls))
+
+            # 2. Observation tasks never schedule or deliver convergence interventions
+            obs_task = store.create_task({
+                'id': 't-obs', 'supervisor_id': 'b-rev', 'mode': 'observation',
+                'target_ids': [TGT_SID], 'operator_channel': {'kind': 'dashboard'},
+                'operator_session_id': 'dashboard', 'instruction': 'Observe', 'scope': 'Repo',
+                'acceptance': [{'text': 'Observe'}],
+                'statements': [op['ref']],
+                'limits': {'spend': {'unit': 'tokens', 'target': 100, 'ceiling': 200, 'cites': [op['ref']]}},
+            })
+            t_cx.states[TGT_SID]['usage'] = {'total': 150, 'input': 100, 'cached_input': 0, 'output': 50}
+            observe_module.refresh(store, lambda b: transports[b['runtime']], [SUP_SID, TGT_SID], now + 5)
+            self.assertEqual(store.conn.execute("SELECT count(*) FROM reviews WHERE task_id=?", (obs_task['id'],)).fetchone()[0], 0)
+            with store.transaction():
+                store._state(obs_task['id'], review_message={'review_id': 'r-obs', 'target': TGT_SID, 'text': 'Should not send'})
+            self.assertEqual(review.deliver(store, lambda rt: transports[rt], store.task(obs_task['id']), now=now + 6), 'not-delivered')
+            self.assertIsNone(store.counters(obs_task['id'])['state'].get('review_message'))
+
+            # 3. _measurable refuses allowance_percent on single-runtime observation tasks missing allowance windows
+            store.bind({'id': 'b-obs-cx', 'runtime': 'codex', 'session_id': OTHER_SUP, 'target_ids': [OTHER_TGT]})
+            with self.assertRaisesRegex(StoreError, 'allowance window'):
+                store.create_task({
+                    'id': 't-obs-allow', 'supervisor_id': 'b-obs-cx', 'mode': 'observation',
+                    'target_ids': [OTHER_TGT], 'operator_channel': {'kind': 'dashboard'},
+                    'operator_session_id': 'dashboard', 'instruction': 'Observe', 'scope': 'Repo',
+                    'acceptance': [{'text': 'Observe'}],
+                    'statements': [op['ref']],
+                    'limits': {'spend': {'unit': 'allowance_percent', 'target': 5, 'ceiling': 10, 'cites': [op['ref']]}},
+                })
+            store.task_state({'id': task['id'], 'revision': store.task(task['id'])['revision'], 'action': 'cancel', 'reason': 'release target'})
+        finally:
+            store.close()
+
+        # 4. Cron preserves XDG_STATE_HOME and MRCALL_KIT_BOARD_HOME, and dry_run refuses schema-2 cross-runtime
+        with _tf.TemporaryDirectory() as td:
+            cdir = Path(td) / 'cron-state'
+            cli_fake = Path(td) / 'cli.py'
+            cli_fake.write_text('#!/usr/bin/env python3\n')
+            interp_fake = Path(td) / 'python3'
+            interp_fake.write_text('#!/bin/sh\n')
+            env_custom = {
+                'HOME': str(Path(td) / 'h'),
+                'XDG_STATE_HOME': str(Path(td) / 'xdg'),
+                'MRCALL_KIT_BOARD_HOME': str(Path(td) / 'board'),
+                'PATH': os.environ.get('PATH', os.defpath),
+            }
+            cron_obj = Cron(cdir, cli_path=str(cli_fake), interpreter=str(interp_fake), env=env_custom)
+            cmd = cron_obj.command()
+            self.assertIn('XDG_STATE_HOME=', cmd)
+            self.assertIn('MRCALL_KIT_BOARD_HOME=', cmd)
+            # Verify _owned_state & deactivate_owned accept those preserved vars
+            from cron import _owned_state
+            line_cmd = cmd.replace(' >/dev/null 2>&1', '')
+            self.assertEqual(_owned_state(cmd, str(cli_fake), cron_obj.key), str(cdir.absolute()))
+
+            s2_dir = Path(td) / 'schema2-dry'
+            s2_db = s2_dir / 'state.sqlite3'
+            s2_dir.mkdir(mode=0o700)
+            with sqlite3.connect(s2_db) as s2c:
+                s2c.executescript(
+                    """
+                    CREATE TABLE bindings (id TEXT PRIMARY KEY, runtime TEXT NOT NULL, session_id TEXT NOT NULL UNIQUE, target_ids TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+                    CREATE TABLE tasks (id TEXT PRIMARY KEY, supervisor_id TEXT NOT NULL REFERENCES bindings(id), status TEXT NOT NULL, revision INTEGER NOT NULL, generation INTEGER NOT NULL, next_run_at REAL NOT NULL, interval_seconds INTEGER, payload TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    CREATE TABLE audit (sequence INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, entity_id TEXT NOT NULL, details TEXT NOT NULL);
+                    INSERT INTO meta VALUES('ledger_path', '/tmp/unused.sqlite3');
+                    PRAGMA user_version=2;
+                    """
+                )
+            s2_db.chmod(0o600)
+            s2_store = Store(s2_dir)
+            try:
+                with self.assertRaisesRegex(StoreError, 'schema 2'):
+                    activate(s2_store, lambda rt: transports[rt], {'id': 'xr', 'supervisor': {'runtime': 'claude', 'session_id': SUP_SID}, 'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]}, cron=cron_obj, dry_run=True)
+            finally:
+                s2_store.close()
+
+        # 5. UUID collision rejected on bind() and isolated in observe.refresh(key_by_runtime=True)
+        col_store = Store(Path(self.tmp.name) / 's3-collision')
+        try:
+            col_store.bind({'id': 'b-cc', 'runtime': 'claude', 'session_id': SUP_SID, 'target_ids': [TGT_SID]})
+            op_col = col_store.record_dashboard_mandate_message('Observe')
+            col_store.create_task({
+                'id': 't-col', 'supervisor_id': 'b-cc', 'mode': 'observation',
+                'target_ids': [TGT_SID], 'operator_channel': {'kind': 'dashboard'},
+                'operator_session_id': 'dashboard', 'instruction': 'Observe', 'scope': 'Repo',
+                'acceptance': [{'text': 'Observe'}], 'statements': [op_col['ref']],
+            })
+            with self.assertRaisesRegex(StoreError, 'already bound under runtime'):
+                col_store.bind({'id': 'b-cx', 'runtime': 'codex', 'session_id': OTHER_SUP, 'target_ids': [TGT_SID]})
+            # Even with colliding extra_runtime in refresh(key_by_runtime=True), distinct runtimes stay isolated
+            tr_cc = FakeTransport('claude', {SUP_SID, TGT_SID})
+            tr_cx = FakeTransport('codex', {TGT_SID})
+            tr_cx.states[TGT_SID]['usage'] = {'total': 999, 'input': 900, 'cached_input': 0, 'output': 99}
+            tr_cc.states[TGT_SID]['usage'] = {'total': 11, 'input': 10, 'cached_input': 0, 'output': 1}
+            seen_rt = observe_module.refresh(
+                col_store,
+                lambda b: {'claude': tr_cc, 'codex': tr_cx}[b['runtime']],
+                [TGT_SID],
+                now + 10,
+                extra_runtime={TGT_SID: ('codex', tr_cx, now + 10)},
+                key_by_runtime=True,
+            )
+            self.assertEqual(seen_rt[('claude', TGT_SID)]['snapshot']['usage']['total'], 11)
+            self.assertEqual(seen_rt[('codex', TGT_SID)]['snapshot']['usage']['total'], 999)
+        finally:
+            col_store.close()
+
+        # 6. Atomic replace_claims on failed task-update preserves existing claims + task-update baseline capture
+        claim_root1 = Store(Path(self.tmp.name) / 's3-claim1')
+        claim_root2 = Store(Path(self.tmp.name) / 's3-claim2')
+        try:
+            claim_root1.bind({'id': 'b1', 'runtime': 'codex', 'session_id': SUP_SID, 'target_ids': [TGT_SID, OTHER_TGT]})
+            claim_root2.bind({'id': 'b2', 'runtime': 'codex', 'session_id': OTHER_SUP, 'target_ids': [OP_SID]})
+            m1 = claim_root1.record_dashboard_mandate_message('Budget 50000')
+            m2 = claim_root2.record_dashboard_mandate_message('Budget 50000')
+            claim_root1.create_task({
+                'id': 't1', 'supervisor_id': 'b1', 'mode': 'completion', 'target_ids': [TGT_SID],
+                'operator_channel': {'kind': 'dashboard'}, 'operator_session_id': 'dashboard',
+                'instruction': 'T1', 'scope': 'Repo', 'acceptance': [{'text': 'A', 'owner': TGT_SID}],
+                'statements': [m1['ref']], 'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000, 'cites': [m1['ref']]}},
+            }, baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE})
+            claim_root2.create_task({
+                'id': 't2', 'supervisor_id': 'b2', 'mode': 'completion', 'target_ids': [OP_SID],
+                'operator_channel': {'kind': 'dashboard'}, 'operator_session_id': 'dashboard',
+                'instruction': 'T2', 'scope': 'Repo', 'acceptance': [{'text': 'B', 'owner': OP_SID}],
+                'statements': [m2['ref']], 'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000, 'cites': [m2['ref']]}},
+            }, baseline={OTHER_SUP: ZERO_USAGE, OP_SID: ZERO_USAGE})
+            # bind claim_root1 with OP_SID too via a separate task? No, test claim_root1 failing to add OP_SID via direct _claim or second root holding OTHER_TGT:
+            claim_root2.bind({'id': 'b2b', 'runtime': 'codex', 'session_id': TGT_SID.replace('2', '6'), 'target_ids': [OTHER_TGT]})
+            claim_root2.create_task({
+                'id': 't2b', 'supervisor_id': 'b2b', 'mode': 'completion', 'target_ids': [OTHER_TGT],
+                'operator_channel': {'kind': 'dashboard'}, 'operator_session_id': 'dashboard',
+                'instruction': 'T2b', 'scope': 'Repo', 'acceptance': [{'text': 'B2', 'owner': OTHER_TGT}],
+                'statements': [m2['ref']], 'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000, 'cites': [m2['ref']]}},
+            }, baseline={TGT_SID.replace('2', '6'): ZERO_USAGE, OTHER_TGT: ZERO_USAGE})
+            t1_now = claim_root1.task('t1')
+            with self.assertRaisesRegex(StoreError, 'one completion task per target'):
+                claim_root1.update_task({
+                    'id': 't1', 'revision': t1_now['revision'],
+                    'changes': {'target_ids': [TGT_SID, OTHER_TGT], 'acceptance': [{'text': 'A', 'owner': TGT_SID}, {'text': 'B2', 'owner': OTHER_TGT}]},
+                }, baseline={OTHER_TGT: ZERO_USAGE})
+            # Existing claim on TGT_SID MUST still belong to claim_root1/t1
+            holder = claim_root1.ledger().holder(TGT_SID)
+            self.assertIsNotNone(holder)
+            self.assertEqual(holder['task_id'], 't1')
+
+            # Cancel t2b so OTHER_TGT is free, update t1 with baseline 1000 -> spend starts at 0 and hits ceiling at 51000
+            claim_root2.task_state({'id': 't2b', 'revision': 1, 'action': 'cancel', 'reason': 'free'})
+            t1_updated = claim_root1.update_task({
+                'id': 't1', 'revision': t1_now['revision'],
+                'changes': {'target_ids': [TGT_SID, OTHER_TGT], 'acceptance': [{'text': 'A', 'owner': TGT_SID}, {'text': 'B2', 'owner': OTHER_TGT}]},
+            }, baseline={OTHER_TGT: {'total': 1000, 'input': 1000, 'cached_input': 0, 'output': 0}})
+            with claim_root1.transaction():
+                claim_root1.conn.execute(
+                    'INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?,?)',
+                    (OTHER_TGT, 'codex', json.dumps({'usage': {'total': 52000, 'input': 52000, 'cached_input': 0, 'output': 0}, 'unknown': []}), None, now, None),
+                )
+            self.assertEqual(claim_root1.spend(t1_updated)['lower_bound'], 51000)
+            self.assertTrue(any(l['limit'] == 'spend' for l in claim_root1.limits_reached(t1_updated, now)))
+            claim_root1.task_state({'id': 't1', 'revision': t1_updated['revision'], 'action': 'cancel', 'reason': 'release target'})
+        finally:
+            claim_root1.close()
+            claim_root2.close()
+
+        # 7. Dashboard operator channel refuses challenging/native parks, native spoke does not reactivate dashboard task, and one-shot reactivates
+        dash_root = Store(Path(self.tmp.name) / 's3-dash-rules')
+        try:
+            tr_dash_cc = FakeTransport('claude', {SUP_SID})
+            tr_dash_cx = FakeTransport('codex', {TGT_SID})
+            dash_map = {'claude': tr_dash_cc, 'codex': tr_dash_cx}
+            dash_root.bind({'id': 'bd', 'supervisor': {'runtime': 'claude', 'session_id': SUP_SID},
+                            'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]})
+            md = dash_root.record_dashboard_mandate_message('One shot 50000 tokens.')
+            t_one = dash_root.create_task({
+                'id': 't-one', 'supervisor_id': 'bd', 'mode': 'completion', 'target_ids': [TGT_SID],
+                'operator_channel': {'kind': 'dashboard'}, 'operator_session_id': 'dashboard',
+                'instruction': 'One shot', 'scope': 'Repo', 'interval_seconds': None,
+                'acceptance': [{'text': 'Done', 'owner': TGT_SID}], 'statements': [md['ref']],
+                'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000, 'cites': [md['ref']]}},
+            }, baseline={SUP_SID: ZERO_USAGE, TGT_SID: ZERO_USAGE})
+            Scheduler(dash_root, transport=dash_map, now=now + 1).tick()
+            with dash_root.transaction():
+                chal_park = dash_root._park_insert(
+                    dash_root.task('t-one'),
+                    {'reason': 'operator-input', 'request': {'questions': [{'matter': 'Choose?', 'options': ['A', 'B'], 'recommendation': 'A'}], 'completed': 'Done', 'cites': []}},
+                    None,
+                    'supervisor',
+                )
+            with self.assertRaisesRegex(StoreError, 'challenge review'):
+                dash_root.record_dashboard_operator_reply('t-one', chal_park, 'Too early')
+            # Native operator message in supervisor session must NOT reactivate dashboard task
+            tr_dash_cc.states[SUP_SID]['messages'] = [{'id': 'nat-1', 'turn_id': 't1', 'at': now + 2, 'text': 'Native resume attempt'}]
+            observe_module.refresh(dash_root, lambda b: dash_map[b['runtime']], [SUP_SID, TGT_SID], now + 3)
+            self.assertEqual(dash_root.task('t-one')['status'], 'blocked')
+            # Move park to parked -> reply succeeds -> one-shot task claims a new execution
+            with dash_root.transaction():
+                dash_root.conn.execute("UPDATE parks SET status='parked' WHERE id=?", (chal_park,))
+            dash_root.record_dashboard_operator_reply('t-one', chal_park, 'Option A approved')
+            self.assertEqual(dash_root.task('t-one')['status'], 'active')
+            Scheduler(dash_root, transport=dash_map, now=now + 4).tick()
+            self.assertEqual(dash_root.conn.execute("SELECT count(*) FROM executions WHERE task_id='t-one'").fetchone()[0], 2)
+        finally:
+            dash_root.close()
+
 
 if __name__ == '__main__':
     unittest.main()

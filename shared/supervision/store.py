@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import subprocess
 import time
 import uuid
 
@@ -141,6 +142,43 @@ def normalize_binding_input(data):
     }
 
 
+def canonical_project_path(raw_path):
+    """Resolve canonical Git project root (linked worktree -> main worktree) without spawning subprocesses."""
+    resolved = Path(raw_path).expanduser().resolve()
+    if not resolved.exists():
+        return str(resolved)
+    probe = resolved if resolved.is_dir() else resolved.parent
+    for parent in [probe, *probe.parents]:
+        dot_git = parent / '.git'
+        if dot_git.is_dir():
+            return str(parent.resolve())
+        if dot_git.is_file():
+            try:
+                content = dot_git.read_text(encoding='utf-8', errors='replace')
+            except OSError:
+                return str(parent.resolve())
+            git_dir = None
+            for line in content.splitlines():
+                if line.startswith('gitdir:'):
+                    raw_gd = line.split(':', 1)[1].strip()
+                    gd = Path(raw_gd)
+                    git_dir = (parent / gd).resolve() if not gd.is_absolute() else gd.resolve()
+                    break
+            if git_dir is not None:
+                commondir_file = git_dir / 'commondir'
+                if commondir_file.is_file():
+                    try:
+                        raw_cd = commondir_file.read_text(encoding='utf-8', errors='replace').strip()
+                        cd = Path(raw_cd)
+                        common_dir = (git_dir / cd).resolve() if not cd.is_absolute() else cd.resolve()
+                        if common_dir.name == '.git':
+                            return str(common_dir.parent.resolve())
+                    except OSError:
+                        pass
+            return str(parent.resolve())
+    return str(resolved)
+
+
 def default_state_dir():
     base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
     return base / 'mrcall-ai-kit/supervision'
@@ -170,7 +208,7 @@ def session_state(snapshot):
 
 
 class Store:
-    def __init__(self, state_dir=None):
+    def __init__(self, state_dir=None, ledger_path=None):
         self.root = Path(state_dir or default_state_dir()).absolute()
         for part in [self.root, *self.root.parents]:
             if part.is_symlink():
@@ -219,7 +257,9 @@ class Store:
                     self.schema_version = version
                 else:
                     self.schema_version = version
-            self.ledger_path = None if self.legacy else self.meta('ledger_path')
+            self.ledger_path = None if self.legacy else (
+                str(Path(ledger_path).expanduser().absolute()) if ledger_path is not None else self.meta('ledger_path')
+            )
         except BaseException:
             self.conn.close()
             raise
@@ -346,6 +386,19 @@ class Store:
             raise StoreError('this state root uses schema 2 and supports single-runtime bindings only: use a new state root (--state-dir) for cross-runtime bindings')
         now = time.time()
         with self.transaction():
+            existing_by_sid = {}
+            for brow in self.conn.execute('SELECT id, runtime, session_id FROM bindings WHERE id!=?', (binding_id,)).fetchall():
+                existing_by_sid[brow['session_id']] = brow['runtime']
+            if self.schema_version >= 3:
+                for prow in self.conn.execute('SELECT session_id, runtime FROM binding_participants WHERE binding_id!=?', (binding_id,)).fetchall():
+                    existing_by_sid[prow['session_id']] = prow['runtime']
+            for participant in norm['participants']:
+                prev_rt = existing_by_sid.get(participant['session_id'])
+                if prev_rt and prev_rt != participant['runtime']:
+                    raise StoreError(
+                        f"session {participant['session_id']} is already bound under runtime {prev_rt} in this state root; "
+                        'use a distinct --state-dir'
+                    )
             old = self.conn.execute('SELECT * FROM bindings WHERE id=?', (binding_id,)).fetchone()
             if old:
                 current = self.binding(binding_id)
@@ -532,7 +585,7 @@ class Store:
         if board_project is not None:
             if self.schema_version < 3:
                 raise StoreError('this state root uses schema 2 and does not support board_project: use a new state root (--state-dir)')
-            board_project = str(Path(text(board_project, 'board_project')).expanduser().resolve())
+            board_project = canonical_project_path(text(board_project, 'board_project'))
         payload = {'contract': 3 if self.schema_version >= 3 else 2, 'mode': mode, 'operator_session_id': operator,
                    'instruction': instruction, 'target_ids': targets, 'acceptance': acceptance, 'scope': scope,
                    'limits': limits, 'ask_first': asks, 'ask_first_changes': record, 'statements': statements,
@@ -565,13 +618,12 @@ class Store:
 
     def _claim(self, task_id, payload):
         if payload['mode'] != 'completion':
+            self.ledger().release(str(self.root), task_id)
             return
         ledger = self.ledger()
         try:
-            for target in payload['target_ids']:
-                ledger.claim(target, str(self.root), task_id, self._claim_alive)
+            ledger.replace_claims(payload['target_ids'], str(self.root), task_id, self._claim_alive)
         except Exception as error:
-            ledger.release(str(self.root), task_id)
             raise StoreError('one completion task per target: ' + str(error)) from None
 
     def _release(self, task_id):
@@ -594,7 +646,7 @@ class Store:
     def _measurable(self, payload, binding):
         """A spend limit as a share of the allowance window needs every participating runtime to report its window."""
         limit = payload['limits'].get('spend')
-        if payload['mode'] != 'completion' or not limit or limit['unit'] != 'allowance_percent':
+        if not limit or limit['unit'] != 'allowance_percent':
             return
         by_sid = binding.get('participant_runtimes', {})
         spenders = [binding['session_id'], *payload['target_ids']]
@@ -632,7 +684,7 @@ class Store:
                 if unread:
                     raise StoreError('the token counter of ' + ', '.join(unread) + ' could not be read, so the spend limit could not be '
                                      'measured: creation refused; run registry-scan, check each session is readable, and retry')
-                self._measurable(payload, binding)
+            self._measurable(payload, binding)
             self.conn.execute('INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?)',
                               (task_id, binding_id, 'active', 1, 1, due, interval, json.dumps(payload), now, now))
             self._sync_items(task_id, payload['acceptance'])
@@ -654,7 +706,7 @@ class Store:
             self._state(task_id, limit_grace=None)
         self.conn.execute("UPDATE executions SET status='invalidated', finished_at=? WHERE task_id=? AND status IN ('pending','claimed','running','delivered','sending','uncertain','not-delivered','unhealthy')", (time.time(), task_id))
 
-    def update_task(self, data):
+    def update_task(self, data, baseline=None):
         self.current()
         task_id = text(data.get('id'), 'id')
         revision = number(data.get('revision'), 'revision')
@@ -685,6 +737,27 @@ class Store:
             if 'board_project' not in new_payload:
                 payload.pop('board_project', None)
             self._measurable(payload, binding)
+            by_sid = binding.get('participant_runtimes', {})
+            baseline_map = dict(baseline or {})
+            missing_spenders = []
+            for sid in dict.fromkeys([binding['session_id'], *payload['target_ids']]):
+                if self.conn.execute('SELECT 1 FROM baselines WHERE task_id=? AND session_id=?', (task_id, sid)).fetchone():
+                    continue
+                usage = baseline_map.get(sid)
+                rt = by_sid.get(sid, binding['runtime'])
+                snap = self.session(sid, runtime=rt) or {}
+                if not usage and not snap.get('stale_since') and 'usage' not in snap.get('unknown', []) and snap.get('usage'):
+                    usage = snap['usage']
+                if usage:
+                    self.conn.execute('INSERT OR IGNORE INTO baselines VALUES(?,?,?)', (task_id, sid, json.dumps(usage)))
+                    for wid, wrec in (snap.get('workers') or {}).items():
+                        wusage = baseline_map.get(wid) or (wrec or {}).get('usage')
+                        if wusage:
+                            self.conn.execute('INSERT OR IGNORE INTO baselines VALUES(?,?,?)', (task_id, wid, json.dumps(wusage)))
+                elif payload['mode'] == 'completion':
+                    missing_spenders.append(sid)
+            if missing_spenders:
+                raise StoreError('the token counter of ' + ', '.join(missing_spenders) + ' could not be read, so the spend limit could not be measured: update refused')
             interval = merged['interval_seconds']
             if interval is not None:
                 number(interval, 'interval_seconds')
@@ -1011,10 +1084,13 @@ class Store:
         # Whoever wrote the request, a supervisor or a convergence review, the second reading comes before the park takes effect.
         challenged = park['reason'] in authority.CHALLENGED and not repeated
         park_id = str(uuid.uuid4())
+        op_ch = task.get('operator_channel') or {}
+        is_dashboard = op_ch.get('kind') == 'dashboard' or task.get('operator_session_id') == 'dashboard'
+        question_id = previous['question_id'] if (repeated and not is_dashboard) else None
         self.conn.execute('INSERT INTO parks VALUES(?,?,?,?,?,?,?,?,?,?)',
                           (park_id, task['id'], execution_id, park['reason'], json.dumps(park['request']),
                            'challenging' if challenged else 'parked', previous['positions'] if repeated else '[]',
-                           previous['question_id'] if repeated else None, now, None if challenged else now))
+                           question_id, now, None if challenged else now))
         if not blocked:
             self._fence(task['id'])
             self.conn.execute("UPDATE tasks SET status='blocked',revision=revision+1,generation=generation+1,updated_at=? WHERE id=?", (now, task['id']))
@@ -1083,12 +1159,19 @@ class Store:
                 raise StoreError('cannot reply to park on detached binding')
             if task['status'] != 'blocked':
                 raise StoreError(f'task {task_id} is {task["status"]}, not blocked on a park')
+            op_ch = task.get('operator_channel') or {}
+            if op_ch.get('kind') != 'dashboard' and task.get('operator_session_id') != 'dashboard':
+                raise StoreError(f'task {task_id} does not use a dashboard operator channel')
             park = self.conn.execute(
-                "SELECT * FROM parks WHERE id=? AND task_id=? AND status IN ('challenging','parked')",
+                'SELECT * FROM parks WHERE id=? AND task_id=?',
                 (park_id, task_id),
             ).fetchone()
             if park is None:
                 raise StoreError(f'park {park_id} is not an open park of task {task_id}')
+            if park['status'] == 'challenging':
+                raise StoreError(f'park {park_id} is undergoing challenge review; wait until it is parked')
+            if park['status'] != 'parked':
+                raise StoreError(f'park {park_id} is not an open park of task {task_id} (status: {park["status"]})')
             entry = self._insert_dashboard_message(body, now)
             self.operator_spoke(task_id)
             self.reactivate(task_id, entry['ref'])

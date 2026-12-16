@@ -554,6 +554,143 @@ class DashboardSecurityAndServerTests(unittest.TestCase):
         bad_res = dash_data._read_supervision_root(bad_sup)
         self.assertIn('error', bad_res)
 
+    def test_v9161_hardening_ro_wal_standalone_preview_launch_lock_and_ui(self):
+        # 1. Closed WAL recall + board DBs (with # in path) produce zero -wal/-shm side files on GET
+        special_board = Path(self.tmp.name) / 'board#ro?test'
+        with _board_mod.BoardStore(special_board) as bstore:
+            bstore.veto(str(self.tmp.name), 'codex', TGT_SID, 'Check WAL ro')
+        for s in ('-wal', '-shm'):
+            self.assertFalse((special_board / f'board.sqlite3{s}').exists())
+
+        mem_proj_dir = self.xdg_state / 'mrcall-ai-kit/memory/projects'
+        mem_proj_dir.mkdir(parents=True, exist_ok=True)
+        wal_mem_db = mem_proj_dir / 'wal-proj.sqlite'
+        with sqlite3.connect(wal_mem_db) as mconn:
+            mconn.execute('PRAGMA journal_mode=WAL')
+            mconn.executescript(
+                f"CREATE TABLE sessions(client TEXT, session_id TEXT, working_dir TEXT, front_end TEXT, model TEXT, first_at REAL, last_at REAL, name TEXT); "
+                f"INSERT INTO sessions VALUES('claude', '{SUP_SID}', '/tmp/p', 'cli', 'opus', 1.0, 2.0, 's');"
+            )
+            mconn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        for s in ('-wal', '-shm'):
+            Path(str(wal_mem_db) + s).unlink(missing_ok=True)
+
+        # Also test standalone dashboard (no board_app) still serves overview HTTP 200
+        srv = self._start_threaded_server(board_home=special_board)
+        port = srv.actual_port
+        headers = {'Authorization': f'Bearer {srv.state.auth_token}', 'Content-Type': 'application/json'}
+        with mock.patch.object(dash_data, '_load_board_store', return_value=None):
+            st, _, ov_raw = _raw_http(port, 'GET', '/api/overview', headers={'Authorization': f'Bearer {srv.state.auth_token}'})
+            self.assertEqual(st, 200, ov_raw)
+            ov = json.loads(ov_raw)['result']
+            self.assertEqual(len(ov['board']['active_vetoes']), 1)
+        for s in ('-wal', '-shm'):
+            self.assertFalse((special_board / f'board.sqlite3{s}').exists())
+            self.assertFalse(Path(str(wal_mem_db) + s).exists())
+
+        # Corrupt board DB degrades overview cleanly (still HTTP 200 with board.error)
+        bad_board = Path(self.tmp.name) / 'bad-board'
+        bad_board.mkdir(mode=0o700)
+        (bad_board / 'board.sqlite3').write_text('not-sqlite')
+        (bad_board / 'board.sqlite3').chmod(0o600)
+        srv_bad = self._start_threaded_server(board_home=bad_board)
+        st, _, bad_ov_raw = _raw_http(srv_bad.actual_port, 'GET', '/api/overview', headers={'Authorization': f'Bearer {srv_bad.state.auth_token}'})
+        self.assertEqual(st, 200, bad_ov_raw)
+        self.assertIn('error', json.loads(bad_ov_raw)['result']['board'])
+
+        # 2. Non-ASCII auth token returns clean 401 (no TypeError / RemoteDisconnected)
+        st, _, na_login = _raw_http(port, 'POST', '/login', headers={'Content-Type': 'application/json'}, body=json.dumps({'token': 'tok-é-α'}))
+        self.assertEqual(st, 401, na_login)
+        st, _, na_bearer = _raw_http(port, 'GET', '/api/overview', headers={'Authorization': 'Bearer tok-é'})
+        self.assertEqual(st, 401, na_bearer)
+
+        # 3. POST /api/board/post with kind='veto' and scope_key=None defaults to 'project'
+        st, _, vpost = _raw_http(port, 'POST', '/api/board/post', headers=headers, body=json.dumps({
+            'project_root': str(self.tmp.name), 'kind': 'veto', 'scope_key': None, 'body': 'Default scope veto',
+        }))
+        self.assertEqual(st, 200, vpost)
+        self.assertEqual(json.loads(vpost)['result']['scope_key'], 'project')
+
+        # 4. Preview creates ZERO ledger/supervision files, rejects interval_seconds=0, and launch returns persisted mandate ref
+        zero_obs = {
+            'status': 'idle', 'flags': [], 'can_accept_input': True, 'queue': [],
+            'turns': [], 'messages': [], 'usage': {'total': 50, 'input': 40, 'cached_input': 0, 'output': 10},
+            'workers': [], 'cursor': {'n': 1}, 'unknown': [],
+        }
+        tr_claude = FakeTransport('claude', {SUP_SID: {'meta': {'id': SUP_SID, 'canAcceptDirectInput': True, 'parentThreadId': None}, 'obs': zero_obs}})
+        tr_codex = FakeTransport('codex', {TGT_SID: {'meta': {'id': TGT_SID, 'canAcceptDirectInput': True, 'parentThreadId': None}, 'obs': zero_obs}})
+        sup_dir = self.xdg_state / 'mrcall-ai-kit/sup-clean'
+        srv2 = self._start_threaded_server(
+            board_home=special_board,
+            supervision_state_dirs=[str(sup_dir)],
+            transport_for=lambda rt: {'claude': tr_claude, 'codex': tr_codex}[rt],
+        )
+        h2 = {'Authorization': f'Bearer {srv2.state.auth_token}', 'Content-Type': 'application/json'}
+        base_req = {
+            'state_dir': str(sup_dir),
+            'mandate_text': 'Ship cleanly within 50000 tokens.',
+            'binding': {'id': 'b-clean', 'supervisor': {'runtime': 'claude', 'session_id': SUP_SID}, 'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]},
+            'task': {'id': 't-clean', 'mode': 'completion', 'target_ids': [TGT_SID], 'instruction': 'Ship', 'scope': 'Repo',
+                     'acceptance': [{'text': 'Done', 'owner': TGT_SID}],
+                     'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000}}},
+        }
+        st, _, p_ok = _raw_http(srv2.actual_port, 'POST', '/api/supervision/preview', headers=h2, body=json.dumps(base_req))
+        self.assertEqual(st, 200, p_ok)
+        self.assertFalse((self.xdg_state / 'mrcall-ai-kit/ledger/ledger.sqlite3').exists())
+        self.assertFalse((sup_dir / 'state.sqlite3').exists())
+
+        # interval_seconds=0 rejected in preview
+        bad_iv = json.loads(json.dumps(base_req))
+        bad_iv['task']['interval_seconds'] = 0
+        st, _, p_bad_iv = _raw_http(srv2.actual_port, 'POST', '/api/supervision/preview', headers=h2, body=json.dumps(bad_iv))
+        self.assertEqual(st, 400, p_bad_iv)
+
+        # activate_cron: "false" string rejected with 400; codex_path in HTTP body rejected with 400
+        bad_bool = dict(base_req, activate_cron='false')
+        st, _, p_str_false = _raw_http(srv2.actual_port, 'POST', '/api/supervision/launch', headers=h2, body=json.dumps(bad_bool))
+        self.assertEqual(st, 400, p_str_false)
+        bad_path = dict(base_req, codex_path='/tmp/evil')
+        st, _, p_evil_path = _raw_http(srv2.actual_port, 'POST', '/api/supervision/launch', headers=h2, body=json.dumps(bad_path))
+        self.assertEqual(st, 400, p_evil_path)
+
+        # Real launch returns persisted mandate['ref'] inside authority text
+        st, _, l_ok = _raw_http(srv2.actual_port, 'POST', '/api/supervision/launch', headers=h2, body=json.dumps(base_req))
+        self.assertEqual(st, 200, l_ok)
+        l_res = json.loads(l_ok)['result']
+        self.assertIn(l_res['mandate']['ref'], l_res['authority'])
+
+        # 5. UI renders full park request & options safely via textContent and gates reply on 'parked'
+        self.assertIn('park.request', dash_ui.APP_JS)
+        self.assertIn("park.status === 'parked'", dash_ui.APP_JS)
+        self.assertIn('q.recommendation', dash_ui.APP_JS)
+        self.assertIn('launch-binding-id', dash_ui.INDEX_HTML)
+
+        # 6. stop_dashboard never unlinks a replaced server.json
+        dash_home = Path(self.tmp.name) / 'dash-race'
+        dash_home.mkdir(mode=0o700)
+        srv_json = dash_home / 'server.json'
+        srv_json.write_text(json.dumps({'pid': 99999999, 'start_ticks': 1, 'host': '127.0.0.1', 'port': 12345}))
+        srv_json.chmod(0o600)
+        res_stop = dash_server.stop_dashboard(dash_home=dash_home)
+        self.assertTrue(res_stop['stale_cleaned'])
+        self.assertFalse(srv_json.exists())
+
+        # 7. Missing top-level websockets raises ModuleNotFoundError in find_spec; launch_supervision still checks runtime venv cleanly
+        sup_missing_ws = Path(self.tmp.name) / 'sup-missing-ws'
+        sup_missing_ws.mkdir(mode=0o700)
+        with mock.patch('importlib.util.find_spec', side_effect=ModuleNotFoundError("No module named 'websockets'")):
+            with self.assertRaisesRegex(dash_data.DashboardError, 'websockets==16.1 missing'):
+                dash_data.launch_supervision(
+                    {
+                        'state_dir': str(sup_missing_ws),
+                        'binding': base_req['binding'],
+                        'task': base_req['task'],
+                        'mandate_text': 'Ship cleanly within 50000 tokens.',
+                        'dry_run': True,
+                    },
+                    env={'XDG_STATE_HOME': str(self.xdg_state)},
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

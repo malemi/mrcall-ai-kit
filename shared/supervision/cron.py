@@ -13,28 +13,39 @@ except ImportError:
 
 
 class Cron:
-    def __init__(self, state_dir, cli_path=None, interpreter=None, runner=None):
+    def __init__(self, state_dir, cli_path=None, interpreter=None, runner=None, env=None):
         self.state_dir = str(Path(state_dir).absolute())
         self.cli_path = str(Path(cli_path or Path(__file__).with_name('cli.py')).absolute())
         self.interpreter = str(Path(interpreter or sys.executable).absolute())
         self.runner = runner or subprocess.run
+        self.env = env
         self.key = hashlib.sha256(self.state_dir.encode()).hexdigest()[:16]
         self.start = '# mrcall-ai-kit:supervision:' + self.key + ':start'
         self.end = '# mrcall-ai-kit:supervision:' + self.key + ':end'
 
-    def command(self, codex_path=None, claude_path=None, claude_config_dir=None):
-        home = str(Path.home().absolute())
-        codex_home = str(Path(os.environ.get('CODEX_HOME', Path(home) / '.codex')).absolute())
+    def command(self, codex_path=None, claude_path=None, claude_config_dir=None, xdg_state_home=None, board_home=None):
+        env_map = os.environ if self.env is None else self.env
+        home = str(Path(env_map.get('HOME') or str(Path.home())).absolute())
+        codex_home = str(Path(env_map.get('CODEX_HOME', Path(home) / '.codex')).absolute())
         path = os.defpath
         if codex_path is None:
-            discovered = shutil.which('codex')
+            discovered = shutil.which('codex', path=env_map.get('PATH'))
             if discovered is not None:
                 codex_path = str(Path(discovered).absolute())
-        if any(c in home + codex_home + path + self.cli_path + self.state_dir + self.interpreter + (codex_path or '') for c in '\n\r'):
+        xdg_val = xdg_state_home if xdg_state_home is not None else env_map.get('XDG_STATE_HOME')
+        board_val = board_home if board_home is not None else env_map.get('MRCALL_KIT_BOARD_HOME')
+        xdg_str = str(Path(xdg_val).expanduser().absolute()) if xdg_val else ''
+        board_str = str(Path(board_val).expanduser().absolute()) if board_val else ''
+        if any(c in home + codex_home + path + self.cli_path + self.state_dir + self.interpreter + (codex_path or '') + xdg_str + board_str for c in '\n\r'):
             raise StoreError('cron environment and paths must not contain newlines')
         if not Path(self.interpreter).is_file() or not Path(self.cli_path).is_file():
             raise StoreError('cron requires existing absolute interpreter and CLI')
-        args = ['/usr/bin/env', '-i', 'HOME=' + home, 'CODEX_HOME=' + codex_home, 'PATH=' + path, self.interpreter, self.cli_path, '--state-dir', self.state_dir]
+        args = ['/usr/bin/env', '-i', 'HOME=' + home, 'CODEX_HOME=' + codex_home, 'PATH=' + path]
+        if xdg_str:
+            args.append('XDG_STATE_HOME=' + xdg_str)
+        if board_str:
+            args.append('MRCALL_KIT_BOARD_HOME=' + board_str)
+        args.extend([self.interpreter, self.cli_path, '--state-dir', self.state_dir])
         if codex_path:
             if not Path(codex_path).is_absolute():
                 raise StoreError('codex-path must be absolute')
@@ -42,12 +53,14 @@ class Cron:
         if claude_path:
             # The variable is passed on only when the account sets it: setting it, even to the default directory, makes the
             # client look for its own configuration file inside that directory instead of in the home directory.
-            config = claude_config_dir or os.environ.get('CLAUDE_CONFIG_DIR')
+            env_map = os.environ if self.env is None else self.env
+            config = claude_config_dir or env_map.get('CLAUDE_CONFIG_DIR')
             config = str(Path(config).absolute()) if config else ''
             if not Path(claude_path).is_absolute() or any(c in claude_path + config for c in '\n\r'):
                 raise StoreError('Claude executable/config must be absolute paths without newlines')
             if config:
-                args.insert(5, 'CLAUDE_CONFIG_DIR=' + config)
+                env_end = args.index(self.interpreter)
+                args.insert(env_end, 'CLAUDE_CONFIG_DIR=' + config)
             args += ['--claude-path', claude_path]
         args += ['tick']
         return '* * * * * ' + shlex.join(args).replace('%', '\\%') + ' >/dev/null 2>&1'
@@ -78,6 +91,8 @@ class Cron:
         result = ''.join(kept)
         if enabled:
             config = None
+            xdg_prev = None
+            board_prev = None
             if previous:
                 if len(previous) != 1 or _owned_state(previous[0], self.cli_path, self.key) != self.state_dir:
                     raise StoreError('unrecognized owned cron command; preserve and diagnose')
@@ -87,13 +102,27 @@ class Cron:
                 if claude_path is None and '--claude-path' in tokens:
                     claude_path = tokens[tokens.index('--claude-path') + 1]
                     config = next((x.split('=', 1)[1] for x in tokens if x.startswith('CLAUDE_CONFIG_DIR=')), None)
+                xdg_prev = next((x.split('=', 1)[1] for x in tokens if x.startswith('XDG_STATE_HOME=')), None)
+                board_prev = next((x.split('=', 1)[1] for x in tokens if x.startswith('MRCALL_KIT_BOARD_HOME=')), None)
             if result and not result.endswith('\n'):
                 result += '\n'
-            result += self.start + '\n' + self.command(codex_path, claude_path, config) + '\n' + self.end + '\n'
+            env_map = os.environ if self.env is None else self.env
+            result += (
+                self.start + '\n'
+                + self.command(
+                    codex_path,
+                    claude_path,
+                    config,
+                    xdg_state_home=env_map.get('XDG_STATE_HOME') or xdg_prev,
+                    board_home=env_map.get('MRCALL_KIT_BOARD_HOME') or board_prev,
+                )
+                + '\n' + self.end + '\n'
+            )
         return result
 
     def apply(self, enabled, dry_run=False, codex_path=None, claude_path=None):
-        read = self.runner(['crontab', '-l'], text=True, capture_output=True, timeout=10, env={**os.environ, 'LC_ALL': 'C'})
+        env_map = os.environ if self.env is None else self.env
+        read = self.runner(['crontab', '-l'], text=True, capture_output=True, timeout=10, env={**env_map, 'LC_ALL': 'C'})
         if read.returncode and not (read.returncode == 1 and 'no crontab for' in read.stderr.lower()):
             raise StoreError('cannot read crontab: ' + read.stderr.strip())
         existing = read.stdout if read.returncode == 0 else ''
@@ -106,7 +135,10 @@ class Cron:
 
 
 def activate(store, transport, data, cron=None, dry_run=False, codex_path=None, claude_path=None):
+    store.current()
     norm = normalize_binding_input(data)
+    if store.schema_version < 3 and norm['cross_runtime']:
+        raise StoreError('this state root uses schema 2 and supports single-runtime bindings only: use a new state root (--state-dir) for cross-runtime bindings')
     for participant in norm['participants']:
         runtime = participant['runtime']
         session = participant['session_id']
@@ -115,9 +147,10 @@ def activate(store, transport, data, cron=None, dry_run=False, codex_path=None, 
         if metadata.get('id') != session or metadata.get('canAcceptDirectInput') is not True or metadata.get('parentThreadId'):
             raise StoreError('activation requires exact root sessions accepting direct input: ' + session)
     cron = cron or Cron(store.root)
+    env_map = os.environ if getattr(cron, 'env', None) is None else cron.env
     paths = {'codex_path': codex_path}
     if 'claude' in norm['runtimes'] or claude_path is not None:
-        executable = claude_path or shutil.which('claude')
+        executable = claude_path or shutil.which('claude', path=env_map.get('PATH'))
         if executable is None:
             raise StoreError('Claude executable unavailable for cron')
         paths['claude_path'] = str(Path(executable).absolute())
@@ -156,7 +189,7 @@ def _owned_state(command, cli_path, key):
     environment = {}
     while i < len(tokens) and '=' in tokens[i] and not tokens[i].startswith('/'):
         name, value = tokens[i].split('=', 1)
-        if name not in ('HOME', 'CODEX_HOME', 'PATH', 'CLAUDE_CONFIG_DIR') or name in environment:
+        if name not in ('HOME', 'CODEX_HOME', 'PATH', 'CLAUDE_CONFIG_DIR', 'XDG_STATE_HOME', 'MRCALL_KIT_BOARD_HOME') or name in environment:
             return None
         environment[name] = value
         i += 1

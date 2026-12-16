@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import subprocess
 import time
 from urllib.parse import quote
@@ -62,20 +63,48 @@ def _load_board_store_module():
     return None
 
 
+def _private_board_path(path, directory=False):
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise StoreError(f'unreadable board path {path}: {error}') from None
+    wanted = stat.S_ISDIR if directory else stat.S_ISREG
+    if not wanted(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise StoreError(f'unsafe board ownership, type or permissions: {path}')
+    if not directory and info.st_nlink != 1:
+        raise StoreError(f'hard-linked board file refused: {path}')
+
+
 def _board_active_vetoes(project_path):
     """Read-only gate for supervision interventions: return active board vetoes or fail closed on unreadable board."""
-    base = Path(os.environ.get('MRCALL_KIT_BOARD_HOME') or (Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'mrcall-ai-kit/board'))
+    explicit_home = os.environ.get('MRCALL_KIT_BOARD_HOME')
+    if explicit_home:
+        base = Path(explicit_home).expanduser().absolute()
+    else:
+        xdg = os.environ.get('XDG_STATE_HOME')
+        state_base = Path(xdg).expanduser().absolute() if xdg else (Path.home() / '.local/state').absolute()
+        base = state_base / 'mrcall-ai-kit/board'
     db_path = base / 'board.sqlite3'
     module = _load_board_store_module()
     if module is None:
-        if base.is_symlink() or db_path.is_symlink():
+        for part in [base, *base.parents]:
+            if part.is_symlink():
+                raise StoreError('board store symlink refused during veto check, so nothing was sent')
+        if db_path.is_symlink():
             raise StoreError('board store symlink refused during veto check, so nothing was sent')
         if not db_path.exists():
             return []
+        _private_board_path(base, directory=True)
+        for suffix in ('', '-wal', '-shm', '-journal'):
+            candidate = Path(str(db_path) + suffix)
+            if candidate.exists() or candidate.is_symlink():
+                _private_board_path(candidate)
         canonical = _canonical_project_fallback(project_path)
         conn = None
         try:
-            conn = sqlite3.connect(f'file:{quote(str(db_path))}?mode=ro', uri=True, timeout=5.0)
+            wal_present = Path(str(db_path) + '-wal').exists()
+            mode = 'mode=ro' if wal_present else 'mode=ro&immutable=1'
+            conn = sqlite3.connect(f'file:{quote(str(db_path))}?{mode}', uri=True, timeout=5.0)
             conn.row_factory = sqlite3.Row
             version = conn.execute('PRAGMA user_version').fetchone()[0]
             if version != 1:
@@ -95,9 +124,19 @@ def _board_active_vetoes(project_path):
                 conn.close()
     try:
         canonical = module.canonical_project(project_path)
-        return module.active_vetoes(project_root=canonical)
+        return module.active_vetoes(board_home=base, project_root=canonical)
     except (module.BoardError, sqlite3.Error, OSError) as error:
         raise StoreError('board store unreadable during veto check, so nothing was sent: ' + str(error)) from None
+
+
+def check_board_veto(task):
+    """Fail closed if task links a project whose shared local board holds an active VETO or is unreadable."""
+    board_project = task.get('board_project') or (task.get('harness') or {}).get('repo')
+    if board_project:
+        vetoes = _board_active_vetoes(board_project)
+        if vetoes:
+            ids = ', '.join(v['id'] for v in vetoes)
+            raise StoreError(f'shared board holds active veto ({ids}) on project {board_project}, so nothing was sent until lifted')
 
 
 def current_execution(store, data):
@@ -197,15 +236,16 @@ def admit(store, transport, row, task, binding, target):
     """Whether a new message may go to this target now, judged from a fresh observation of it."""
     if task['mode'] == 'observation':
         raise StoreError('an observation task reads and reports: intervene is refused')
-    board_project = task.get('board_project') or (task.get('harness') or {}).get('repo')
-    if board_project:
-        vetoes = _board_active_vetoes(board_project)
-        if vetoes:
-            ids = ', '.join(v['id'] for v in vetoes)
-            raise StoreError(f'shared board holds active veto ({ids}) on project {board_project}, so nothing was sent until lifted')
+    check_board_veto(task)
     rt = binding.get('participant_runtimes', {}).get(target, binding['runtime'])
-    seen = observe.refresh(store, lambda b: _resolve_transport(transport, b.get('runtime', rt)), [target], time.time())
-    fresh = seen.get(target) or {}
+    seen = observe.refresh(
+        store,
+        lambda b: _resolve_transport(transport, b.get('runtime', rt)),
+        [target],
+        time.time(),
+        key_by_runtime=True,
+    )
+    fresh = seen.get((rt, target)) or seen.get(target) or {}
     snapshot = fresh.get('snapshot') or {}
     if fresh.get('failed') or 'queue' in snapshot.get('unknown', []) or snapshot.get('queue') is None:
         raise StoreError('the native queue of the target could not be read, so nothing was sent: retry when the session is readable')

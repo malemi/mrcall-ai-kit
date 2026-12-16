@@ -296,4 +296,3 @@ Reach for it when you want a loopback-only browser UI (`127.0.0.1`) joining
 non-spawning cross-runtime launcher over already-live Claude Code and Codex root
 sessions. Install with `--features dashboard` and start explicitly with
 `~/.config/mrcall-ai-kit/dashboard start`.
-

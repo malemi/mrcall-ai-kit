@@ -1,5 +1,7 @@
 """Local-only stdlib HTTP server and lifecycle manager for PA²S operator dashboard."""
 import argparse
+import contextlib
+import fcntl
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -36,6 +38,38 @@ SECURITY_HEADERS = {
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'no-store',
 }
+
+
+_ENTRY_PATH = None
+
+
+def _safe_token_eq(a, b):
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    return hmac.compare_digest(a.encode('utf-8'), b.encode('utf-8'))
+
+
+@contextlib.contextmanager
+def _instance_lock(dash_home):
+    home = _ensure_private_dir(dash_home)
+    lock_path = home / '.server.lock'
+    if lock_path.is_symlink():
+        raise dash_data.DashboardError(f'symlink server lock refused: {lock_path}')
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or (stat.S_IMODE(info.st_mode) & 0o077)
+            or info.st_nlink != 1
+        ):
+            raise dash_data.DashboardError(f'unsafe dashboard lock ownership, type, permissions or links: {lock_path}')
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield home
+    finally:
+        os.close(fd)
 
 
 def _proc_start_ticks(pid):
@@ -252,7 +286,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         auth = self.headers.get('Authorization', '')
         if auth.startswith('Bearer '):
             supplied = auth[len('Bearer '):].strip()
-            if hmac.compare_digest(supplied, self.state.auth_token):
+            if _safe_token_eq(supplied, self.state.auth_token):
                 return 'bearer', None
             self._send_json(401, {'ok': False, 'error': 'invalid bearer token'})
             return None
@@ -263,7 +297,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return None
         if require_csrf:
             supplied_csrf = self.headers.get('X-PA2S-CSRF', '').strip()
-            if not supplied_csrf or not hmac.compare_digest(supplied_csrf, expected_csrf):
+            if not supplied_csrf or not _safe_token_eq(supplied_csrf, expected_csrf):
                 self._send_json(403, {'ok': False, 'error': 'missing or invalid X-PA2S-CSRF header'})
                 return None
         return 'cookie', sid
@@ -344,7 +378,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except dash_data.DashboardError as error:
                 return self._send_json(400, {'ok': False, 'error': str(error)})
             token = body.get('token')
-            if not isinstance(token, str) or not hmac.compare_digest(token.strip(), self.state.auth_token):
+            if not isinstance(token, str) or not _safe_token_eq(token.strip(), self.state.auth_token):
                 return self._send_json(401, {'ok': False, 'error': 'invalid token'})
             sid, csrf = self.state.create_session()
             cookie_val = f'{COOKIE_NAME}={sid}; HttpOnly; SameSite=Strict; Path=/'
@@ -383,6 +417,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 elif path == '/api/supervision/park-reply':
                     res = dash_data.supervision_park_reply(body, allowed_roots=allowed, env=self.state.env)
                 elif path in ('/api/supervision/launch', '/api/supervision/preview'):
+                    if 'codex_path' in body or 'claude_path' in body:
+                        return self._send_json(400, {'ok': False, 'error': 'executable paths cannot be overridden via HTTP'})
                     req = dict(body)
                     if path == '/api/supervision/preview':
                         req['dry_run'] = True
@@ -447,53 +483,75 @@ def status_dashboard(*, dash_home=None, env=None):
 
 def stop_dashboard(*, dash_home=None, timeout=5.0, env=None):
     home = dash_data.assert_no_symlinks(dash_data.default_dashboard_home(env) if dash_home is None else dash_home)
-    info = _read_server_info(home)
-    info_path = home / 'server.json'
-    if info is None:
+    if not home.exists() and not (home / 'server.json').exists():
         return {'stopped': False, 'already_stopped': True, 'stale_cleaned': False}
-    if not _is_live_server(info):
-        info_path.unlink(missing_ok=True)
-        return {'stopped': False, 'already_stopped': True, 'stale_cleaned': True}
-
-    pid = info['pid']
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        info_path.unlink(missing_ok=True)
-        return {'stopped': True, 'pid': pid, 'already_stopped': False}
+    with _instance_lock(home):
+        info = _read_server_info(home)
+        info_path = home / 'server.json'
+        if info is None:
+            return {'stopped': False, 'already_stopped': True, 'stale_cleaned': False}
+        if not _is_live_server(info):
+            info_path.unlink(missing_ok=True)
+            return {'stopped': False, 'already_stopped': True, 'stale_cleaned': True}
+        pid = info['pid']
+        expected_ticks = info.get('start_ticks')
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            current = _read_server_info(home)
+            if current and current.get('pid') == pid and current.get('start_ticks') == expected_ticks:
+                info_path.unlink(missing_ok=True)
+            return {'stopped': True, 'pid': pid, 'already_stopped': False}
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not _is_live_server(info):
-            info_path.unlink(missing_ok=True)
+            with _instance_lock(home):
+                current = _read_server_info(home)
+                if current and current.get('pid') == pid and current.get('start_ticks') == expected_ticks:
+                    info_path.unlink(missing_ok=True)
             return {'stopped': True, 'pid': pid}
         time.sleep(0.05)
     raise dash_data.DashboardError(f'dashboard process {pid} did not exit within {timeout}s')
 
 
 def _serve_foreground(*, host, port, dash_home, board_home=None, supervision_state_dirs=None, ready_fd=None, json_mode=False):
-    existing = _read_server_info(dash_home)
-    if _is_live_server(existing):
-        raise dash_data.DashboardError(
-            f"dashboard server is already running (pid {existing['pid']} at http://{existing['host']}:{existing['port']}/)"
-        )
-    if existing is not None:
-        (dash_home / 'server.json').unlink(missing_ok=True)
-
     auth_token = secrets.token_urlsafe(32)
     sdirs = [str(dash_data.assert_no_symlinks(d)) for d in (supervision_state_dirs or [])]
-    srv = create_server(host=host, port=port, auth_token=auth_token, board_home=board_home, supervision_state_dirs=sdirs)
     pid = os.getpid()
     ticks = _proc_start_ticks(pid)
-    info = {
-        'pid': pid,
-        'start_ticks': ticks,
-        'host': '127.0.0.1',
-        'port': srv.actual_port,
-        'started_at': time.time(),
-        'supervision_state_dirs': sdirs,
-    }
-    _write_server_info(dash_home, info)
+    srv = None
+    try:
+        with _instance_lock(dash_home):
+            existing = _read_server_info(dash_home)
+            if _is_live_server(existing):
+                raise dash_data.DashboardError(
+                    f"dashboard server is already running (pid {existing['pid']} at http://{existing['host']}:{existing['port']}/)"
+                )
+            if existing is not None:
+                (dash_home / 'server.json').unlink(missing_ok=True)
+            srv = create_server(host=host, port=port, auth_token=auth_token, board_home=board_home, supervision_state_dirs=sdirs)
+            info = {
+                'pid': pid,
+                'start_ticks': ticks,
+                'host': '127.0.0.1',
+                'port': srv.actual_port,
+                'started_at': time.time(),
+                'supervision_state_dirs': sdirs,
+            }
+            _write_server_info(dash_home, info)
+    except Exception as error:
+        if srv is not None:
+            srv.server_close()
+        if ready_fd is not None:
+            try:
+                with os.fdopen(ready_fd, 'w', encoding='utf-8') as pipe:
+                    pipe.write(json.dumps({'ok': False, 'error': str(error)}) + '\n')
+                    pipe.flush()
+            except OSError:
+                pass
+            return 1
+        raise
 
     ready_payload = {
         'ok': True,
@@ -524,9 +582,10 @@ def _serve_foreground(*, host, port, dash_home, board_home=None, supervision_sta
     finally:
         srv.server_close()
         try:
-            current = _read_server_info(dash_home)
-            if current and current.get('pid') == pid and current.get('start_ticks') == ticks:
-                (dash_home / 'server.json').unlink(missing_ok=True)
+            with _instance_lock(dash_home):
+                current = _read_server_info(dash_home)
+                if current and current.get('pid') == pid and current.get('start_ticks') == ticks:
+                    (dash_home / 'server.json').unlink(missing_ok=True)
         except Exception:
             pass
     return 0
@@ -543,7 +602,7 @@ def start_daemon(*, host='127.0.0.1', port=0, dash_home=None, board_home=None, s
         )
 
     r_fd, w_fd = os.pipe()
-    entry = str(Path(__file__).resolve())
+    entry = _ENTRY_PATH or str(Path(os.path.abspath(__file__)))
     argv = [sys.executable, '-B', entry, '--dashboard-home', str(home), '--host', host, '--port', str(port)]
     if board_home is not None:
         argv += ['--board-home', str(dash_data.assert_no_symlinks(board_home))]
@@ -556,7 +615,7 @@ def start_daemon(*, host='127.0.0.1', port=0, dash_home=None, board_home=None, s
             argv,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             start_new_session=True,
             pass_fds=(w_fd,),
         )
@@ -590,15 +649,11 @@ def start_daemon(*, host='127.0.0.1', port=0, dash_home=None, board_home=None, s
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=2.0)
-        err = proc.stderr.read().decode('utf-8', errors='replace').strip() if proc.stderr else ''
-        if proc.stderr:
-            proc.stderr.close()
-        raise dash_data.DashboardError('dashboard failed to start: ' + (err or 'no readiness handshake'))
-
-    if proc.stderr:
-        proc.stderr.close()
+        raise dash_data.DashboardError('dashboard failed to start: no readiness handshake')
 
     info = json.loads(ready_line)
+    if not info.get('ok'):
+        raise dash_data.DashboardError(info.get('error') or 'dashboard failed to start')
     if json_mode:
         print(json.dumps(info))
     else:

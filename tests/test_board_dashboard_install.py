@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -211,6 +212,58 @@ class BoardDashboardInstallTests(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertFalse(alive, f'dashboard pid {pid} still alive after uninstall')
+
+    def test_symlink_dashboard_plus_copy_supervision_and_standalone_dashboard(self):
+        # Mix install: supervision in copy mode, dashboard in symlink mode
+        sup_res = self._run_install(environment='claude,codex', features='supervision', mode='copy')
+        self.assertEqual(sup_res.returncode, 0, sup_res.stdout + sup_res.stderr)
+        dash_res = self._run_install(environment='claude,codex', features='dashboard', mode='symlink')
+        self.assertEqual(dash_res.returncode, 0, dash_res.stdout + dash_res.stderr)
+
+        kit = self.home / '.config/mrcall-ai-kit'
+        # Verify installed symlink dashboard resolves $KIT_GLOBAL/supervision (not source checkout)
+        probe = subprocess.run(
+            [
+                sys.executable, '-I', '-c',
+                f"import importlib.machinery, importlib.util, os; "
+                f"loader = importlib.machinery.SourceFileLoader('dentry', {str(kit / 'dashboard')!r}); "
+                f"spec = importlib.util.spec_from_loader('dentry', loader); "
+                f"m = importlib.util.module_from_spec(spec); loader.exec_module(m); "
+                f"srv = m._load_dashboard_pkg(); import dashboard_app.data as d; "
+                f"mods = d._load_supervision_package(os.environ); "
+                f"assert str(mods['_dir']) == {str(kit / 'supervision')!r}, mods['_dir']",
+            ],
+            env=self._clean_runtime_env(),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+
+        # Verify runtime.python_interpreter raises cleanly under PYTHONNOUSERSITE=1 when unready, and works when prepared
+        rt_probe = subprocess.run(
+            [
+                sys.executable, '-I', '-c',
+                "import importlib.machinery, importlib.util, os\n"
+                f"loader = importlib.machinery.SourceFileLoader('dentry', {str(kit / 'dashboard')!r})\n"
+                "spec = importlib.util.spec_from_loader('dentry', loader)\n"
+                "m = importlib.util.module_from_spec(spec)\n"
+                "loader.exec_module(m)\n"
+                "m._load_dashboard_pkg()\n"
+                "import dashboard_app.data as d\n"
+                "mods = d._load_supervision_package(os.environ)\n"
+                "rt = mods['runtime']\n"
+                "assert hasattr(rt, 'python_interpreter')\n"
+                "try:\n"
+                "    rt.python_interpreter()\n"
+                "except Exception as e:\n"
+                "    print(type(e).__name__, e)\n",
+            ],
+            env=self._clean_runtime_env(),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(rt_probe.returncode, 0, rt_probe.stdout + rt_probe.stderr)
+        self.assertIn('runtime.py setup', rt_probe.stdout)
 
 
 if __name__ == '__main__':

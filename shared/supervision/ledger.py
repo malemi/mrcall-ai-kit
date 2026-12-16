@@ -134,6 +134,35 @@ class Ledger:
         with self._transaction():
             self.conn.execute('DELETE FROM claims WHERE state_root=? AND task_id=?', (state_root, task_id))
 
+    def replace_claims(self, session_ids, state_root, task_id, alive):
+        """Atomically replace this task's claims: validate every new claim before modifying any row."""
+        state_root = _text(state_root, 'state_root')
+        task_id = _text(task_id, 'task_id')
+        wanted = [_text(sid, 'session_id') for sid in dict.fromkeys(session_ids)]
+        now = time.time()
+        with self._transaction():
+            for sid in wanted:
+                row = self.conn.execute('SELECT state_root, task_id FROM claims WHERE session_id=?', (sid,)).fetchone()
+                if row is not None and (row['state_root'] != state_root or row['task_id'] != task_id):
+                    if alive(row['state_root'], row['task_id']):
+                        raise LedgerError(
+                            f'session {sid} is held by task {row["task_id"]} of state root {row["state_root"]}; release it first'
+                        )
+            if wanted:
+                placeholders = ','.join('?' * len(wanted))
+                self.conn.execute(
+                    f'DELETE FROM claims WHERE state_root=? AND task_id=? AND session_id NOT IN ({placeholders})',
+                    (state_root, task_id, *wanted),
+                )
+            else:
+                self.conn.execute('DELETE FROM claims WHERE state_root=? AND task_id=?', (state_root, task_id))
+            for sid in wanted:
+                self.conn.execute(
+                    'INSERT INTO claims(session_id, state_root, task_id, at) VALUES(?,?,?,?) '
+                    'ON CONFLICT(session_id) DO UPDATE SET state_root=excluded.state_root, task_id=excluded.task_id, at=excluded.at',
+                    (sid, state_root, task_id, now),
+                )
+
     def holder(self, session_id):
         session_id = _text(session_id, 'session_id')
         row = self.conn.execute('SELECT session_id, state_root, task_id, at FROM claims WHERE session_id=?', (session_id,)).fetchone()

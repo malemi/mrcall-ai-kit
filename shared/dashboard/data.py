@@ -14,6 +14,9 @@ import time
 from urllib.parse import quote
 
 
+_INSTALL_ROOT = None
+
+
 class DashboardError(ValueError):
     """Client-safe validation or state error mapped to HTTP 400/404/409."""
 
@@ -128,48 +131,51 @@ def _load_package(pkg_name, pkg_dir, submodules):
     return mods
 
 
-def _load_board_store(env=None):
+def _kit_roots(env=None):
     env = os.environ if env is None else env
-    here = _here()
-    dirs = []
+    roots = []
     kit_home = env.get('MRCALL_KIT_HOME')
     if kit_home:
-        dirs.append(Path(kit_home) / 'board_app')
-    dirs.extend([here.parents[1] / 'board_app', here.parents[1] / 'board'])
-    for d in dirs:
-        if (d / 'store.py').is_file():
-            return _load_package('pa2s_board_pkg', d, ('store',))['store']
+        roots.append(_abs_no_follow(kit_home))
+    if _INSTALL_ROOT is not None:
+        roots.append(_abs_no_follow(_INSTALL_ROOT))
+    roots.append(_abs_no_follow(__file__).parents[1])
+    roots.append(_here().parents[1])
+    out = []
+    seen = set()
+    for root in roots:
+        key = str(root)
+        if key not in seen:
+            seen.add(key)
+            out.append(root)
+    return out
+
+
+def _load_board_store(env=None):
+    for root in _kit_roots(env):
+        for sub in ('board_app', 'board'):
+            d = root / sub
+            if (d / 'store.py').is_file():
+                return _load_package('pa2s_board_pkg', d, ('store',))['store']
     return None
 
 
 def _load_memory_pkg(env=None):
-    env = os.environ if env is None else env
-    here = _here()
-    dirs = []
-    kit_home = env.get('MRCALL_KIT_HOME')
-    if kit_home:
-        dirs.append(Path(kit_home) / 'memory')
-    dirs.append(here.parents[1] / 'memory')
-    for d in dirs:
+    for root in _kit_roots(env):
+        d = root / 'memory'
         if (d / 'checkpoint.py').is_file():
             return _load_package('pa2s_mem_pkg', d, ('paths', 'checkpoint'))
     return {}
 
 
 def _load_supervision_package(env=None):
-    env = os.environ if env is None else env
-    here = _here()
-    dirs = []
-    kit_home = env.get('MRCALL_KIT_HOME')
-    if kit_home:
-        dirs.append(Path(kit_home) / 'supervision')
-    dirs.append(here.parents[1] / 'supervision')
-    for d in dirs:
+    for root in _kit_roots(env):
+        d = root / 'supervision'
         if (d / 'store.py').is_file():
             mods = _load_package(
                 'pa2s_sup_pkg',
                 d,
-                ('ledger', 'authority', 'store', 'observe', 'scheduler', 'cron', 'cli', 'runtime'),
+                ('ledger', 'authority', 'store', 'observe', 'control', 'scheduler', 'cron', 'cli', 'runtime'),
             )
             mods['_dir'] = d
             return mods
@@ -235,11 +241,13 @@ def _is_valid_handoff(body, mem_mods=None):
 
 
 def _open_ro(path):
-    """Strictly open an existing non-symlink SQLite database using mode=ro URI."""
+    """Strictly open an existing non-symlink SQLite database using mode=ro URI without creating WAL/SHM files."""
     p = assert_no_symlinks(path)
     if not p.is_file():
         return None
-    conn = sqlite3.connect(f'file:{quote(str(p))}?mode=ro', uri=True, timeout=2.0)
+    wal_present = Path(str(p) + '-wal').exists()
+    mode = 'mode=ro' if wal_present else 'mode=ro&immutable=1'
+    conn = sqlite3.connect(f'file:{quote(str(p))}?{mode}', uri=True, timeout=2.0)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -349,18 +357,37 @@ def read_recall(project=None, env=None):
     }
 
 
+def _check_private_file(path, directory=False):
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise DashboardError(f'unreadable path {path}: {error}') from None
+    wanted = stat.S_ISDIR if directory else stat.S_ISREG
+    if not wanted(info.st_mode) or info.st_uid != os.getuid() or (stat.S_IMODE(info.st_mode) & 0o077):
+        raise DashboardError(f'unsafe ownership, type or permissions: {path}')
+    if not directory and info.st_nlink != 1:
+        raise DashboardError(f'hard-linked file refused: {path}')
+
+
+def _board_row_to_dict(row):
+    item = dict(row)
+    item['metadata'] = json.loads(item.pop('metadata_json') or '{}')
+    return item
+
+
 def read_board(board_home=None, project=None, recent_limit=30, env=None):
-    """Strictly read-only snapshot of the shared local board."""
+    """Strictly read-only snapshot of the shared local board (works even without board_app)."""
     base = assert_no_symlinks(default_board_home(env) if board_home is None else board_home)
     db_path = base / 'board.sqlite3'
     if db_path.is_symlink():
         raise DashboardError(f'symlink board database refused: {db_path}')
+    target_proj = _canonical_project(project, env=env) if project else None
     if not db_path.exists():
         return {
             'path': str(db_path),
             'board_home': str(base),
             'exists': False,
-            'project': project,
+            'project': target_proj,
             'projects': [],
             'total_entries': 0,
             'active_claims': [],
@@ -370,15 +397,76 @@ def read_board(board_home=None, project=None, recent_limit=30, env=None):
             'all_questions': [],
             'recent_entries': [],
         }
-    mod = _load_board_store(env)
-    if mod is None:
-        raise DashboardError('board module unavailable')
+    _check_private_file(base, directory=True)
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        candidate = Path(str(db_path) + suffix)
+        if candidate.exists() or candidate.is_symlink():
+            _check_private_file(candidate)
+    conn = None
     try:
-        with mod.BoardStore(board_home=base, read_only=True, env=env) as store:
-            target_proj = mod.canonical_project(project) if project else None
-            return store.status(project=target_proj, recent_limit=recent_limit)
-    except mod.BoardError as error:
-        raise DashboardError(str(error)) from None
+        conn = _open_ro(db_path)
+        if conn is None:
+            raise DashboardError(f'unreadable board store: {db_path}')
+        version = conn.execute('PRAGMA user_version').fetchone()[0]
+        if version != 1:
+            raise DashboardError(f'unsupported board schema version {version}; expected 1')
+        if 'entries' not in _existing_tables(conn):
+            raise DashboardError('corrupt board store: missing entries table')
+        query = 'SELECT * FROM entries'
+        params = ()
+        if target_proj is not None:
+            query += ' WHERE project_root=?'
+            params = (target_proj,)
+        rows = conn.execute(query + ' ORDER BY sequence ASC', params).fetchall()
+        claims, holds, vetoes, questions, replies, projects = {}, {}, {}, {}, {}, {}
+        for row in rows:
+            item = _board_row_to_dict(row)
+            proj = item['project_root']
+            projects[proj] = max(projects.get(proj, 0.0), item['created_at'])
+            kind = item['kind']
+            if kind == 'claim':
+                claims[(proj, item['scope_key'])] = item
+            elif kind == 'release':
+                claims.pop((proj, item['scope_key']), None)
+            elif kind == 'hold':
+                holds[item['id']] = item
+            elif kind == 'veto':
+                vetoes[item['id']] = item
+            elif kind == 'lift':
+                holds.pop(item['ref_id'], None)
+                vetoes.pop(item['ref_id'], None)
+            elif kind == 'question':
+                questions[item['id']] = item
+                replies[item['id']] = []
+            elif kind == 'reply':
+                if item['ref_id'] in replies:
+                    replies[item['ref_id']].append(item)
+        open_questions = [q | {'replies': replies[q['id']]} for q in questions.values() if not replies[q['id']]]
+        all_questions = [q | {'replies': replies[q['id']]} for q in questions.values()]
+        ordered_projects = [p for p, _ in sorted(projects.items(), key=lambda pair: (-pair[1], pair[0]))]
+        recent_rows = conn.execute(
+            query + ' ORDER BY sequence DESC LIMIT ?',
+            (*params, recent_limit),
+        ).fetchall()
+        return {
+            'path': str(db_path),
+            'board_home': str(base),
+            'exists': True,
+            'project': target_proj,
+            'projects': ordered_projects,
+            'total_entries': len(rows),
+            'active_claims': list(claims.values()),
+            'active_holds': list(holds.values()),
+            'active_vetoes': list(vetoes.values()),
+            'open_questions': open_questions,
+            'all_questions': all_questions,
+            'recent_entries': [_board_row_to_dict(r) for r in recent_rows],
+        }
+    except sqlite3.Error as error:
+        raise DashboardError(f'unreadable board store {db_path}: {error}') from None
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def discover_supervision_roots(extra_dirs=None, env=None):
@@ -608,7 +696,25 @@ def read_supervision(extra_dirs=None, project=None, env=None):
 def overview(supervision_state_dirs=None, board_home=None, project=None, env=None):
     """Combined read-only PA²S overview across recall, board, and supervision."""
     recall = read_recall(project=project, env=env)
-    board = read_board(board_home=board_home, project=project, env=env)
+    try:
+        board = read_board(board_home=board_home, project=project, env=env)
+    except DashboardError as error:
+        base = default_board_home(env) if board_home is None else _abs_no_follow(board_home)
+        board = {
+            'path': str(base / 'board.sqlite3'),
+            'board_home': str(base),
+            'exists': (base / 'board.sqlite3').exists(),
+            'project': project,
+            'projects': [],
+            'total_entries': 0,
+            'active_claims': [],
+            'active_holds': [],
+            'active_vetoes': [],
+            'open_questions': [],
+            'all_questions': [],
+            'recent_entries': [],
+            'error': str(error),
+        }
     supervision = read_supervision(extra_dirs=supervision_state_dirs, project=project, env=env)
     project_set = set()
     for p in recall['projects']:
@@ -666,9 +772,9 @@ def board_post(payload, board_home=None, env=None):
                     attribution_source='dashboard',
                 )
             if kind == 'hold':
-                return store.hold(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, attribution_source='dashboard')
+                return store.hold(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key or 'project', attribution_source='dashboard')
             if kind == 'veto':
-                return store.veto(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, attribution_source='dashboard')
+                return store.veto(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key or 'project', attribution_source='dashboard')
             if kind == 'question':
                 return store.question(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, attribution_source='dashboard')
             if kind == 'message':
@@ -735,6 +841,8 @@ def _prepare_task_spec(task_data, binding_id, ref):
     if 'operator_channel' not in spec:
         spec['operator_channel'] = {'kind': 'dashboard'}
         spec['operator_session_id'] = 'dashboard'
+    elif isinstance(spec.get('operator_channel'), dict) and spec['operator_channel'].get('kind') == 'dashboard' and 'operator_session_id' not in spec:
+        spec['operator_session_id'] = 'dashboard'
     if 'statements' not in spec:
         spec['statements'] = [ref]
     elif ref not in spec['statements']:
@@ -748,6 +856,22 @@ def _prepare_task_spec(task_data, binding_id, ref):
     return spec
 
 
+def _backup_sqlite_ro(src_path, dst_path):
+    ro_conn = _open_ro(src_path)
+    if ro_conn is None:
+        return False
+    dst_conn = None
+    try:
+        dst_conn = sqlite3.connect(dst_path)
+        ro_conn.backup(dst_conn)
+        os.chmod(dst_path, 0o600)
+        return True
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        ro_conn.close()
+
+
 def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None, cron_factory=None):
     """Launch or dry-run preview cross-runtime supervision over live root sessions (never spawns clients)."""
     mods = _load_supervision_package(env)
@@ -756,7 +880,9 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
     sched_mod = mods['scheduler']
     cron_mod = mods['cron']
     cli_mod = mods['cli']
+    ledger_mod = mods.get('ledger')
     runtime_mod = mods.get('runtime')
+    env_map = os.environ if env is None else env
 
     raw_state = _nonempty_str(payload.get('state_dir'), 'state_dir')
     target_state = assert_no_symlinks(raw_state)
@@ -768,7 +894,17 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
     binding_data = payload.get('binding')
     task_data = payload.get('task')
     mandate_text = _nonempty_str(payload.get('mandate_text'), 'mandate_text')
-    dry_run = bool(payload.get('dry_run'))
+    raw_dry_run = payload.get('dry_run', False)
+    if not isinstance(raw_dry_run, bool):
+        raise DashboardError('dry_run must be a JSON boolean (true or false)')
+    dry_run = raw_dry_run
+    raw_activate_cron = payload.get('activate_cron', False)
+    if not isinstance(raw_activate_cron, bool):
+        raise DashboardError('activate_cron must be a JSON boolean (true or false)')
+    activate_cron = raw_activate_cron
+    raw_cron_dry_run = payload.get('cron_dry_run', False)
+    if not isinstance(raw_cron_dry_run, bool):
+        raise DashboardError('cron_dry_run must be a JSON boolean (true or false)')
     if not isinstance(binding_data, dict) or not isinstance(task_data, dict):
         raise DashboardError('binding and task must be JSON objects')
 
@@ -776,6 +912,21 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
         norm = store_mod.normalize_binding_input(binding_data)
     except store_mod.StoreError as error:
         raise DashboardError(str(error)) from None
+
+    runtime_root = env_map.get('MRCALL_SUPERVISION_RUNTIME') or str(_kit_state_base(env) / 'supervision/runtime')
+    if transport_for is None and 'codex' in norm['runtimes']:
+        has_ws = False
+        try:
+            has_ws = importlib.util.find_spec('websockets.sync.client') is not None
+        except ModuleNotFoundError:
+            has_ws = False
+        if not has_ws:
+            sp = runtime_mod.site_packages_dir(runtime_root) if (runtime_mod and hasattr(runtime_mod, 'site_packages_dir')) else None
+            if sp:
+                if sp not in sys.path:
+                    sys.path.insert(0, sp)
+            else:
+                raise DashboardError('supervision runtime is not prepared (websockets==16.1 missing); run runtime.py setup')
 
     tr_fn = transport_for or (lambda rt: sched_mod.native_transport(runtime=rt))
 
@@ -793,6 +944,7 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
     existing_db = target_state / 'state.sqlite3'
     if existing_db.is_symlink():
         raise DashboardError(f'symlink database refused: {existing_db}')
+    real_ledger_hint = None
     if existing_db.is_file():
         ro_conn = _open_ro(existing_db)
         try:
@@ -805,98 +957,112 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
             tid = task_data.get('id')
             if isinstance(tid, str) and ro_conn.execute('SELECT 1 FROM tasks WHERE id=?', (tid,)).fetchone():
                 raise DashboardError(f'task {tid} already exists')
+            if 'meta' in _existing_tables(ro_conn):
+                mrow = ro_conn.execute("SELECT value FROM meta WHERE key='ledger_path'").fetchone()
+                if mrow and mrow[0]:
+                    real_ledger_hint = Path(mrow[0])
         finally:
             ro_conn.close()
 
-    # Validate task spec, spend baseline, and authority rendering inside an isolated temp copy first
+    # Validate full creation, spend baseline, ledger claims, and authority rendering inside an isolated temp copy first
     with tempfile.TemporaryDirectory(prefix='pa2s-launch-preview-') as tmpdir:
         stage_dir = Path(tmpdir) / 'stage'
         stage_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if existing_db.is_file():
-            shutil.copy2(existing_db, stage_dir / 'state.sqlite3')
-            (stage_dir / 'state.sqlite3').chmod(0o600)
-        stage_store = store_mod.Store(stage_dir)
+            _backup_sqlite_ro(existing_db, stage_dir / 'state.sqlite3')
+        stage_ledger = Path(tmpdir) / 'ledger.sqlite3'
+        ledger_source = real_ledger_hint
+        if ledger_source is None:
+            ledger_env = env_map.get('MRCALL_SUPERVISION_LEDGER')
+            ledger_source = _abs_no_follow(ledger_env) if ledger_env else (_kit_state_base(env) / 'ledger/ledger.sqlite3')
+        if ledger_source is not None and ledger_source.exists() and not ledger_source.is_symlink():
+            _backup_sqlite_ro(ledger_source, stage_ledger)
+        stage_store = store_mod.Store(stage_dir, ledger_path=stage_ledger)
         try:
             stage_binding = stage_store.bind(binding_data)
             stage_mandate = stage_store.record_dashboard_mandate_message(mandate_text)
             stage_spec = _prepare_task_spec(task_data, stage_binding['id'], stage_mandate['ref'])
             stage_baseline = observe_mod.baseline(stage_store, lambda b: tr_fn(b['runtime']), stage_binding, stage_spec, time.time())
-            preview = stage_store.preview_task(stage_spec)
-            if preview['mode'] == 'completion':
-                unread = [s for s in [stage_binding['session_id'], *preview['target_ids']] if not stage_baseline.get(s)]
-                if unread:
-                    raise DashboardError('the token counter of ' + ', '.join(unread) + ' could not be read for spend measurement')
-                stage_store._measurable(preview, stage_binding)
-            authority_text = cli_mod.shown(stage_store, preview)
+            stage_task = stage_store.create_task(stage_spec, baseline=stage_baseline)
+            preview_authority = cli_mod.shown(stage_store, stage_task)
             if dry_run:
                 return {
                     'dry_run': True,
                     'binding': stage_binding,
-                    'task': preview,
-                    'authority': authority_text,
-                    'operator_channel': preview.get('operator_channel'),
+                    'task': stage_task,
+                    'authority': preview_authority,
+                    'operator_channel': stage_task.get('operator_channel'),
                 }
-        except store_mod.StoreError as error:
+        except (store_mod.StoreError, sqlite3.Error) as error:
             raise DashboardError(str(error)) from None
         finally:
             stage_store.close()
 
-    # Also validate cron activation preconditions cleanly BEFORE committing binding/task to real DB
-    interpreter = None
-    if runtime_mod is not None and hasattr(runtime_mod, 'python_interpreter'):
-        try:
-            interpreter = runtime_mod.python_interpreter(mods['_dir'])
-        except Exception:
-            interpreter = sys.executable
+    # Validate cron activation preconditions cleanly BEFORE committing binding/task to real DB
+    if activate_cron and 'claude' in norm['runtimes'] and not (payload.get('claude_path') or shutil.which('claude', path=env_map.get('PATH'))):
+        raise DashboardError('Claude executable unavailable for cron')
+
+    interpreter = sys.executable
+    if activate_cron and cron_factory is None:
+        if runtime_mod is not None and hasattr(runtime_mod, 'python_interpreter'):
+            try:
+                interpreter = runtime_mod.python_interpreter(runtime_root)
+            except store_mod.StoreError as error:
+                if 'codex' in norm['runtimes']:
+                    raise DashboardError(str(error)) from None
+                interpreter = sys.executable
+        elif 'codex' in norm['runtimes']:
+            raise DashboardError('supervision runtime helper unavailable')
+
     cron_obj = cron_factory(target_state, interpreter) if cron_factory else cron_mod.Cron(
-        target_state, cli_path=str(mods['_dir'] / 'cli.py'), interpreter=interpreter or sys.executable
+        target_state, cli_path=str(mods['_dir'] / 'cli.py'), interpreter=interpreter, env=env_map
     )
 
-    if payload.get('activate_cron'):
-        if 'claude' in norm['runtimes'] and not (payload.get('claude_path') or shutil.which('claude')):
-            raise DashboardError('Claude executable unavailable for cron')
+    if activate_cron:
         try:
-            old_env = os.environ.copy()
-            if env is not None:
-                os.environ.clear()
-                os.environ.update(env)
             cron_obj.apply(True, dry_run=True, codex_path=payload.get('codex_path'), claude_path=payload.get('claude_path'))
         except store_mod.StoreError as error:
             raise DashboardError(str(error)) from None
-        finally:
-            if env is not None:
-                os.environ.clear()
-                os.environ.update(old_env)
 
-    store = store_mod.Store(target_state)
+    ledger_override = env_map.get('MRCALL_SUPERVISION_LEDGER') if not existing_db.is_file() else None
+    store = store_mod.Store(target_state, ledger_path=ledger_override)
     try:
+        existed_binding = store.conn.execute('SELECT 1 FROM bindings WHERE id=?', (norm['id'],)).fetchone() is not None
         binding = store.bind(binding_data)
         mandate = store.record_dashboard_mandate_message(mandate_text)
         task_spec = _prepare_task_spec(task_data, binding['id'], mandate['ref'])
         baseline = observe_mod.baseline(store, lambda b: tr_fn(b['runtime']), binding, task_spec, time.time())
         task = store.create_task(task_spec, baseline=baseline)
+        authority_text = cli_mod.shown(store, task)
         cron_res = None
-        if payload.get('activate_cron'):
+        if activate_cron:
             try:
-                old_env = os.environ.copy()
-                if env is not None:
-                    os.environ.clear()
-                    os.environ.update(env)
                 cron_res = cron_mod.activate(
                     store,
                     tr_fn,
                     binding_data,
                     cron=cron_obj,
-                    dry_run=bool(payload.get('cron_dry_run')),
+                    dry_run=raw_cron_dry_run,
                     codex_path=payload.get('codex_path'),
                     claude_path=payload.get('claude_path'),
                 )
-            finally:
-                if env is not None:
-                    os.environ.clear()
-                    os.environ.update(old_env)
+            except Exception as error:
+                try:
+                    store.task_state({
+                        'id': task['id'],
+                        'revision': task['revision'],
+                        'action': 'cancel',
+                        'reason': 'cron activation failed',
+                    })
+                    if not existed_binding:
+                        store.detach({'id': binding['id'], 'reason': 'cron activation failed'})
+                except Exception:
+                    pass
+                if isinstance(error, store_mod.StoreError):
+                    raise DashboardError(str(error)) from None
+                raise DashboardError('cron activation failed: ' + str(error)) from None
         return {'binding': binding, 'mandate': mandate, 'task': task, 'authority': authority_text, 'cron': cron_res}
-    except store_mod.StoreError as error:
+    except (store_mod.StoreError, sqlite3.Error) as error:
         raise DashboardError(str(error)) from None
     finally:
         store.close()

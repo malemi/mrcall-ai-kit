@@ -170,18 +170,19 @@ new state root. New schema 3 roots support:
   a Claude Code supervisor can oversee Codex targets, or a task can mix both
   through per-target runtimes (`target_runtimes`) and runtime-aware cron paths.
 - **Board `veto` gate**: when a task sets `board_project` (or links
-  `harness.repo`), `control.admit()` checks the local `board` SQLite store
-  read-only before any supervision intervention and refuses while an active
-  `veto` exists on that project (failing closed if the board store is
-  symlinked or unreadable).
+  `harness.repo`), `control.admit()` and convergence-review intervention
+  delivery (`review.deliver()`) check the local `board` SQLite store read-only
+  before sending and refuse while an active `veto` exists on that project
+  (failing closed if the board store is symlinked or unreadable). Spend-ceiling
+  safety interrupts and one-time notices remain outside the project `veto` gate.
 - **Dashboard operator channel**: tasks may bind
   `operator_channel: {"kind": "dashboard"}` (when launched from the local
-  dashboard) so park questions wait for a local dashboard operator reply
-  without a separate operator chat session.
+  dashboard) so park questions wait for a local dashboard operator reply via
+  `POST /api/supervision/park-reply` without a separate operator chat session.
 
 One owned cron block per state root runs `tick` every minute with a minimal
-environment and absolute paths (`--codex-path` and `--claude-path` stored
-according to which runtimes participate). One assessment per supervisor is in flight; a
+environment and absolute paths (`--codex-path`, `--claude-path`, and when set
+`CLAUDE_CONFIG_DIR`, `XDG_STATE_HOME`, and `MRCALL_KIT_BOARD_HOME`). One assessment per supervisor is in flight; a
 tick dispatches at most ten. Overlapping ticks skip the held lock. Task edits,
 pause, cancellation and detachment fence old executions. An uncertain send is
 reconciled against queue and history and never resent. Codex responses have a

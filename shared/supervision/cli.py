@@ -66,6 +66,21 @@ def create_task(store, transport_for, data, dry_run=False):
     return task | {'authority': shown(store, task)}
 
 
+def update_task_cli(store, transport_for, data):
+    """Observe newly added targets before updating a task so spend baselines stay complete."""
+    store.current()
+    task_id = text(data.get('id'), 'id')
+    changes = data.get('changes')
+    baseline = None
+    if isinstance(changes, dict) and 'target_ids' in changes:
+        old = store.task(task_id)
+        binding = store.binding(old['supervisor_id'])
+        new_targets = [x for x in changes.get('target_ids') or [] if isinstance(x, str)]
+        merged = dict(old, target_ids=new_targets)
+        baseline = observe.baseline(store, transport_for, binding, merged, time.time())
+    return store.update_task(data, baseline=baseline)
+
+
 def registry_scan(store, transport_for, data):
     """Read the binding's sessions, and optionally an operator session, so operator messages can be cited."""
     store.current()
@@ -174,12 +189,14 @@ def main(argv=None):
                 result = method(store, transport_for, data)
             elif args.command == 'task-create':
                 result = create_task(store, transport_for, data, dry_run=args.dry_run)
+            elif args.command == 'task-update':
+                result = update_task_cli(store, transport_for, data)
             elif args.command == 'registry-scan':
                 result = registry_scan(store, transport_for, data)
             elif args.command == 'notice':
                 result = notice(store, transport_for, data)
             else:
-                method = {'bind': 'bind', 'task-update': 'update_task', 'task-state': 'task_state', 'memory-add': 'add_memory', 'memory-supersede': 'add_memory', 'memory-query': 'memory', 'detach': 'detach', 'execution-result': 'execution_result'}[args.command]
+                method = {'bind': 'bind', 'task-state': 'task_state', 'memory-add': 'add_memory', 'memory-supersede': 'add_memory', 'memory-query': 'memory', 'detach': 'detach', 'execution-result': 'execution_result'}[args.command]
                 result = getattr(store, method)(data)
         print(json.dumps({'ok': True, 'result': result}, allow_nan=False))
         return 0

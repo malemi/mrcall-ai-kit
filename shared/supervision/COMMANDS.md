@@ -14,10 +14,14 @@ per supervision. Operations with JSON input read stdin; use a file or quoted
 heredoc, not shell-interpolated text. All commands return JSON. A nonzero exit
 is a refusal or a failure, and its `error` names what is missing.
 
-A state root created by an earlier version keeps its schema. On it the reading
+A state root created under schema 1 keeps its schema: on it the reading
 commands, `pause`, `cancel`, `complete`, `fail`, `detach`, `deactivate` and the
-memory commands work; `activate`, `task-create`, `task-update` and `resume` are
-refused and name the remedy, a new state root.
+memory commands work, while `activate`, `task-create`, `task-update` and `resume`
+are refused and name a new state root. Schema 2 roots stay active for
+single-runtime bindings and tasks without migration, refusing cross-runtime
+bindings, `board_project`, and dashboard `operator_channel` with the same
+remedy. Schema 3 roots support cross-runtime bindings, `board_project`, and
+dashboard `operator_channel`.
 
 Every message this CLI sends is recorded first in the account ledger,
 `${XDG_STATE_HOME:-$HOME/.local/state}/mrcall-ai-kit/ledger/ledger.sqlite3`. A state
@@ -83,7 +87,8 @@ older than the ledger is of unknown origin. Neither can be cited.
   session and park questions wait for a dashboard reply.
 - Optional `"board_project"` (schema 3): canonical project path checked
   read-only against the local `board` SQLite store (`veto` markers block
-  `intervene` until lifted). Fallback reads `harness.repo` when set.
+  `intervene` and convergence-review interventions until lifted). Fallback reads
+  `harness.repo` when set.
 - `acceptance` items get the identifiers `A1`, `A2`, … in the result. In a
   completion task each names its owner among the targets.
 - `limits.spend` is required for a completion task; omitted there, it takes
@@ -251,8 +256,10 @@ named, and that one intervention is accepted whatever the counts. A second
 rejection parks the task with both positions. When a park takes effect, Python
 delivers the questions once to the operator session and the task dispatches
 nothing. An operator message in an observed session makes it active again for
-one assessment that receives it. No command records a verdict or answers a
-question for the operator.
+one assessment that receives it. For tasks bound with `"operator_channel": {"kind": "dashboard"}`,
+only the authenticated local dashboard `POST /api/supervision/park-reply` endpoint
+records the operator's reply once parked and reactivates the task; no CLI
+command answers a question for the operator.
 
 ## Memory and lifecycle
 
