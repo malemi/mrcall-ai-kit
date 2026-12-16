@@ -93,8 +93,8 @@ Instead of digging through old transcripts, ask your agent in plain language:
 > *"What did we decide last week about retry idempotency, and what did I reject?"*
 
 The agent invokes `recall` (a skill on Claude Code and Codex, `/recall` on
-OpenCode) to search your own past prompts, assistant answers, touched files,
-and handoffs for that project.
+OpenCode) to search your past prompts, assistant answers, and handoffs for that
+project (and inspect files or commands from matching turns).
 
 ### What stays local vs. what goes in Git
 
@@ -171,8 +171,9 @@ These two features solve different problems on different clients:
 
 - **`/orchestrator` (OpenCode only, feature `orchestration`):** an in-session
   autonomous engineering lead inside OpenCode. When you run `/orchestrator`, it
-  drives OpenCode's `plan`, `build`, and `reviewer` agents through brief, plan,
-  milestone, and final review gates within that OpenCode workspace.
+  drives role agents (`execute`, `verify`, `debugger`, and `reviewer`) through
+  brief, plan, milestone, and final review gates within that OpenCode workspace
+  (with OpenCode `build` and `plan` primary agents installed alongside it).
 - **`supervisor` (experimental, Claude Code & Codex on Linux only, feature `supervision`):**
   an external watcher started in a dedicated Claude Code or Codex session. A
   minute-level user cron job monitors already-running sessions **within the same
@@ -213,5 +214,7 @@ lives in [`memory.md`](memory.md).
   configs and your local `recall` database are preserved) with:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/uninstall.sh | bash -s -- --yes
 ```
+
+Replace `--yes` with `--dry-run` to preview what would be removed first.

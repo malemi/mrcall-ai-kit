@@ -24,9 +24,9 @@ hunting through scrollback, just ask your agent:
 What did we decide yesterday about duplicate checkout invoices, and what did I reject?
 ```
 
-Your agent calls its installed `recall` skill, checks your own words alongside
-past answers, and brings back the exact decision — even if a compact summary
-dropped the nuance that mattered.
+Your agent invokes `recall` (a skill on Claude Code and Codex, `/recall` on
+OpenCode), checks your own words alongside past answers, and brings back the
+exact decision — even if a compact summary dropped the nuance that mattered.
 
 [What gets stored and where](memory.md)
 

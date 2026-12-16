@@ -55,8 +55,10 @@ Useful flags: `--clients claude|codex|opencode|all`, `--features LIST`, `--activ
 **Uninstall anytime:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/uninstall.sh | bash -s -- --yes
 ```
+
+Pass `--dry-run` instead of `--yes` to preview what would be removed without deleting anything.
 
 </details>
 
@@ -105,7 +107,7 @@ What else ships with the kit:
 
 - **Reviewed delivery (`doc-start` / `doc-end`)** — loads repository context at the start of work, gates substantial changes through a brief, independent review, execution plan, and final verification (`doc-critic`), and updates the docs baseline only after checks pass.
 - **Dedicated roles (`execute`, `debugger`, `verify`, `reviewer`, `plan`)** — separate investigation, causal root-cause debugging, implementation, and adversarial review.
-- **Extra workflows** — `ai-update-features` (customer feature catalogs from local Git history), `test-prune` (consolidate redundant tests safely), `/ai-budget` (Claude/OpenCode model budgets), `/router` (Claude Code opt-in router), `/orchestrator` (OpenCode's in-session engineering lead driving its `build`, `plan`, and `reviewer` agents), and experimental `supervisor` (an external cron watcher for running Claude Code or Codex sessions, same runtime only — not OpenCode).
+- **Extra workflows** — `ai-update-features` (customer feature catalogs from local Git history), `test-prune` (consolidate redundant tests safely), `/ai-budget` (Claude/OpenCode model budgets), `/router` (Claude Code opt-in router), `/orchestrator` (OpenCode's in-session engineering lead driving `execute`, `verify`, `debugger`, and `reviewer`), and experimental `supervisor` (an external cron watcher for running Claude Code or Codex sessions, same runtime only — not OpenCode).
 
 ---
 
@@ -134,7 +136,7 @@ See [`docs/platforms.md`](docs/platforms.md) for verified versions, exact direct
 | **Repo workflow** | `doc-create`, `doc-start`, `doc-end`, `doc-critic` | Bootstrap repo docs, orient cleanly, verify claims against code, and close work. |
 | **Catalog & tests** | `ai-update-features`, `test-prune` | Update customer feature catalogs from Git; prune redundant tests safely. |
 | **On-demand overrides** | `nr`, `av`, `sc` (`shortcuts`, `reread`) | Fast one-turn answer (`nr`), resume open work (`av`), or checklist re-read (`sc`). |
-| **Orchestrator** | `/orchestrator` (OpenCode only) | In-session OpenCode lead driving `plan`, `build`, and `reviewer` agents through review gates. |
+| **Orchestrator** | `/orchestrator` (OpenCode only) | In-session OpenCode lead driving `execute`, `verify`, `debugger`, and `reviewer` through review gates. |
 | **Supervision** | `supervisor` (Claude Code, Codex — experimental) | External Linux watcher for running same-runtime sessions (tracks spend, wakes supervisor on stalls). |
 | **Extras** | `/ai-budget`, `/router`, `nr`, `av`, `sc` | Role budgets, Claude router, and on-demand instruction overrides (`shortcuts`, `reread`). |
 
