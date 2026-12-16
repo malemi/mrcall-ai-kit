@@ -76,22 +76,15 @@ Pass `--dry-run` instead of `--yes` to preview what would be removed without del
   <img src="docs/assets/pa2s-flow.svg" alt="01 Save handoff with /ai-new or $ai-new, 02 Close one agent and open another, 03 Pick up at Next with /ai-resume or $ai-resume" width="100%" />
 </div>
 
-### Play 1: Switch coding agents mid-thought
+### Play 1: Fresh context before `compact` — or switch clients
 
-Open **Codex** (or any installed client) inside a Git repository and give it one small decision:
+Picture this: you got carried away discussing a feature with your agent for an hour — refining requirements, ruling out dead ends, locking down constraints — and the context window is nearly full. Now the agent finally understands what to build, **but you know the next auto-`compact` is about to hit and silently flatten an hour of decisions.**
 
-```text
-We chose CSV for the first export and rejected XML due to escaping bugs.
-Next: test commas in customer names. Summarize without editing files.
-```
+Instead of gambling on compaction — or re-explaining everything — hand off to a clean session (same client or a different one) with **zero session IDs to copy**:
 
-Now move across a fresh context — or straight into another coding client — **with zero session IDs to copy**:
-
-1. In **Codex**, save the handoff with `$ai-new` and **close Codex**.
-2. Open **Antigravity (`agy`)** or **Claude Code** in the **same Git repository**.
-3. Type `/ai-resume`.
-
-Your new client loads the 7-field handoff (`Goal`, `Constraints`, `Decided`, `Rejected`, `State`, `Next`, `Ask`) from your shared local project store and picks up straight at testing commas.
+1. **Save the handoff:** run `/ai-new` (or `$ai-new` in Codex). The agent analyzes what you wanted into a 7-field handoff (`Goal`, `Constraints`, `Decided`, `Rejected`, `State`, `Next`, `Ask`), while PA²S keeps all your verbatim questions and answers indexed locally as reference.
+2. **Reset — or switch tools:** open a fresh session (`/clear` / `/new`), or close **Codex** and open **Antigravity (`agy`)** or **Claude Code** in the **same Git repository**.
+3. **Start building with a clean window:** run `/ai-resume` (or `$ai-resume`). The brand-new session loads the handoff and your recorded decisions from the shared local store and picks up straight from `Next`.
 
 | Step | Claude Code | Codex | Antigravity (`agy`) | OpenCode |
 |---|---|---|---|---|

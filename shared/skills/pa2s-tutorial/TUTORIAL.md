@@ -6,7 +6,7 @@ one real workflow inside the user's active coding agent.
 ## Menu
 
 - **Lesson 0 — See what you have** (30s): check installed commands, skills, and client syntax.
-- **Lesson 1 — Save & resume in 60 seconds**: 7-field handoff with `ai-new` and `ai-resume` (zero session IDs).
+- **Lesson 1 — Beat compaction with a fresh session**: hand off a full-context discussion with `ai-new` and `ai-resume` (zero session IDs).
 - **Lesson 2 — Switch coding clients mid-task**: close Codex and pick up in `agy`, Claude Code, or OpenCode.
 - **Lesson 3 — Ask about past decisions (`recall`)**: search your local project history in plain language.
 - **Lesson 4 — Team memory & reviewed delivery (`doc-*`)**: `doc-create`, `doc-start`, fast path vs. reviewed plans, `doc-end` + `doc-critic`.
@@ -32,22 +32,23 @@ one real workflow inside the user's active coding agent.
 
 ---
 
-## Lesson 1 — Save & resume in 60 seconds
+## Lesson 1 — Beat compaction with a fresh session (60s)
 
-**Goal:** Survive `/clear` or `/new` without losing constraints, rejected ideas, or your next step.
+**Goal:** Hand off a long, full-context discussion to a brand-new session before auto-`compact` erases your decisions and constraints.
 
-**Try it now (no files edited):**
-1. Tell your agent:
-   ```text
-   We chose CSV for the first export and rejected XML because of escaping bugs.
-   Next: test commas in customer names. Summarize without editing files.
-   ```
-2. Run `/ai-new` (or `$ai-new` in Codex). Notice the structured 7-field handoff:
-   `Goal`, `Constraints`, `Decided`, `Rejected`, `State`, `Next`, `Ask`.
+**Why you need it:** You have been going back and forth with your agent for an hour — refining requirements, rejecting bad ideas, locking in constraints — and the context window is nearly full. The agent finally gets what to build, but letting the next `compact` compress the conversation risks losing the exact nuance that matters.
+
+**How it works:**
+- `ai-new` analyzes the conversation and writes a 7-field handoff (`Goal`, `Constraints`, `Decided`, `Rejected`, `State`, `Next`, `Ask`), while PA²S keeps all your verbatim prompts and answers indexed locally as reference.
+- `ai-resume` hands that distilled state plus your recorded decisions straight to a clean session.
+
+**Try it now:**
+1. Pick a real task or constraint you are thinking about (or ask the agent to summarize your current repo goal without editing files).
+2. Run `/ai-new` (or `$ai-new` in Codex) to capture the 7-field handoff.
 3. Open a fresh session (`/clear` in Claude Code, `/new` in Codex, or start a new session in `agy` / OpenCode).
 4. Run `/ai-resume` (or `$ai-resume` in Codex) **with no session ID**.
 
-**What just happened:** PA²S found the project's latest other session automatically, loaded its handoff and closing exchange, and picked up straight from `Next`.
+**What just happened:** PA²S found the project's latest other session automatically, loaded your handoff and verbatim closing exchange, and started building in a clean context straight from `Next`.
 
 *Tell me how it went, or reply `next` for Lesson 2.*
 
@@ -77,7 +78,7 @@ one real workflow inside the user's active coding agent.
 **Try it now:**
 Ask your agent in plain language:
 ```text
-What did we decide about CSV exports, and what did I reject?
+What constraints did I set in our last session, and what approaches did we rule out?
 ```
 Your agent uses `recall` to search your local history across enabled clients (prompts, assistant answers, and handoffs).
 
