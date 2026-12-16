@@ -1,0 +1,563 @@
+"""Owner-only append-only SQLite store for the PA²S shared local board."""
+import contextlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import subprocess
+import time
+import uuid
+
+BOARD_SCHEMA_VERSION = 1
+RUNTIMES = ('claude', 'codex', 'opencode', 'agy', 'muse', 'dashboard', 'operator')
+KINDS = ('message', 'claim', 'release', 'handoff', 'hold', 'veto', 'lift', 'question', 'reply')
+ATTRIBUTION_SOURCES = ('env', 'self-declared', 'dashboard')
+
+
+class BoardError(ValueError):
+    pass
+
+
+def _text(value, name):
+    if not isinstance(value, str) or not value.strip():
+        raise BoardError(f'{name} must be a nonempty string')
+    return value.strip()
+
+
+def validate_session_id(value, name='session_id'):
+    """Accept 1-128 printable characters with no whitespace or control characters."""
+    if not isinstance(value, str) or not value or len(value) > 128:
+        raise BoardError(f'{name} must be 1 to 128 characters')
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or not ch.isprintable() for ch in value):
+        raise BoardError(f'{name} must contain printable non-whitespace characters only')
+    return value
+
+
+def default_board_home(env=None):
+    env = os.environ if env is None else env
+    explicit = env.get('MRCALL_KIT_BOARD_HOME')
+    if explicit:
+        return Path(explicit).expanduser().absolute()
+    base = Path(env.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')).expanduser()
+    return (base / 'mrcall-ai-kit' / 'board').absolute()
+
+
+def _load_memory_project_root():
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[1] / 'memory' / 'paths.py',
+        here.parents[2] / 'shared' / 'memory' / 'paths.py',
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            spec = importlib.util.spec_from_file_location('board_memory_paths', candidate)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                fn = getattr(module, 'project_root', None)
+                if callable(fn):
+                    return fn
+    return None
+
+
+def project_root(start=None):
+    """Canonical project root matching shared/memory/paths.py (linked worktree -> main worktree)."""
+    memory_fn = _load_memory_project_root()
+    if memory_fn is not None:
+        return memory_fn(start)
+    start_path = Path.cwd() if start is None else Path(start)
+    try:
+        output = subprocess.run(
+            ['git', '-C', str(start_path), 'rev-parse', '--show-toplevel'],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if output.returncode != 0:
+        return None
+    toplevel = str(Path(output.stdout.strip()).resolve())
+    try:
+        dirs = subprocess.run(
+            ['git', '-C', str(start_path), 'rev-parse', '--path-format=absolute',
+             '--absolute-git-dir', '--git-common-dir'],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return toplevel
+    lines = dirs.stdout.splitlines() if dirs.returncode == 0 else []
+    if len(lines) == 2:
+        git_dir, common_dir = Path(lines[0]), Path(lines[1])
+        if git_dir != common_dir and common_dir.name == '.git':
+            return str(common_dir.parent.resolve())
+    return toplevel
+
+
+def canonical_project(path=None, cwd=None):
+    """Resolve canonical Git project root, requiring a Git repo when path is omitted."""
+    if path is None:
+        root = project_root(cwd)
+        if root is None:
+            raise BoardError('not inside a Git repository; pass --project PATH or --all-projects')
+        return root
+    resolved = Path(path).expanduser().resolve()
+    root = project_root(resolved) if resolved.exists() else None
+    return root if root is not None else str(resolved)
+
+
+def detect_actor(runtime=None, session_id=None, env=None):
+    """Return (runtime, session_id, attribution_source) from client env or explicit args."""
+    env = os.environ if env is None else env
+    if runtime is None and session_id is None:
+        cc_id = (env.get('CLAUDE_CODE_SESSION_ID') or '').strip()
+        codex_id = (env.get('CODEX_THREAD_ID') or '').strip()
+        if cc_id and codex_id:
+            raise BoardError(
+                'ambiguous environment: both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set; '
+                'pass --runtime and --session-id'
+            )
+        if cc_id:
+            return 'claude', validate_session_id(cc_id, 'CLAUDE_CODE_SESSION_ID'), 'env'
+        if codex_id:
+            return 'codex', validate_session_id(codex_id, 'CODEX_THREAD_ID'), 'env'
+        raise BoardError(
+            'actor runtime and session_id required: pass --runtime and --session-id '
+            '(neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID is set)'
+        )
+    if runtime is None or session_id is None:
+        raise BoardError('both --runtime and --session-id must be provided together')
+    if runtime not in RUNTIMES:
+        raise BoardError(f'runtime must be one of {RUNTIMES}; got {runtime!r}')
+    return runtime, validate_session_id(session_id, 'session_id'), 'self-declared'
+
+
+def _validate_actor(runtime, session_id, attribution_source):
+    if runtime not in RUNTIMES:
+        raise BoardError(f'runtime must be one of {RUNTIMES}; got {runtime!r}')
+    session_id = validate_session_id(session_id, 'session_id')
+    if attribution_source not in ATTRIBUTION_SOURCES:
+        raise BoardError(f'attribution_source must be one of {ATTRIBUTION_SOURCES}; got {attribution_source!r}')
+    return runtime, session_id, attribution_source
+
+
+class BoardStore:
+    def __init__(self, board_home=None, read_only=False, env=None):
+        self.root = Path(board_home or default_board_home(env)).expanduser().absolute()
+        self.path = self.root / 'board.sqlite3'
+        self.read_only = bool(read_only)
+        self.conn = None
+
+        for part in [self.root, *self.root.parents]:
+            if part.is_symlink():
+                raise BoardError(f'symlink board path refused: {part}')
+
+        if self.read_only:
+            if self.path.is_symlink():
+                raise BoardError(f'symlink board file refused: {self.path}')
+            if not self.path.exists():
+                return
+            self._private(self.root, directory=True)
+            self._check_sqlite_files()
+            try:
+                self.conn = sqlite3.connect(
+                    f'file:{self.path}?mode=ro', uri=True, timeout=1, isolation_level=None
+                )
+                self.conn.row_factory = sqlite3.Row
+                self.conn.execute('PRAGMA busy_timeout=1000')
+                version = self.conn.execute('PRAGMA user_version').fetchone()[0]
+                if version != BOARD_SCHEMA_VERSION:
+                    raise BoardError(
+                        f'unsupported board schema version {version}; expected {BOARD_SCHEMA_VERSION}'
+                    )
+                has_entries = self.conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'"
+                ).fetchone()
+                if not has_entries:
+                    raise BoardError('corrupt board store: missing entries table')
+            except BoardError:
+                self.close()
+                raise
+            except sqlite3.Error as error:
+                self.close()
+                raise BoardError(f'unreadable board store {self.path}: {error}') from None
+            return
+
+        # Never chmod the shared parent directory (e.g. ~/.local/state/mrcall-ai-kit/).
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        self._private(self.root, directory=True)
+        self._check_sqlite_files()
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+        self._private(self.path)
+        self.conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute('PRAGMA busy_timeout=10000')
+        try:
+            self.conn.execute('PRAGMA journal_mode=WAL')
+            with self._transaction():
+                self._schema()
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+    def _check_sqlite_files(self):
+        for suffix in ('', '-wal', '-shm', '-journal'):
+            candidate = Path(str(self.path) + suffix)
+            if candidate.exists() or candidate.is_symlink():
+                self._private(candidate)
+
+    @staticmethod
+    def _private(path, directory=False):
+        try:
+            info = path.lstat()
+        except OSError as error:
+            raise BoardError(f'unreadable board path {path}: {error}') from None
+        wanted = stat.S_ISDIR if directory else stat.S_ISREG
+        if not wanted(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise BoardError(f'unsafe ownership, type or permissions: {path}')
+        if not directory and info.st_nlink != 1:
+            raise BoardError(f'hard-linked board file refused: {path}')
+
+    def _schema(self):
+        version = self.conn.execute('PRAGMA user_version').fetchone()[0]
+        if version > BOARD_SCHEMA_VERSION:
+            raise BoardError(f'newer board schema {version}; supported {BOARD_SCHEMA_VERSION}')
+        if version == BOARD_SCHEMA_VERSION:
+            return
+        tables = self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        if tables:
+            raise BoardError('unversioned populated board database refused')
+        statements = [
+            'CREATE TABLE entries ('
+            'sequence INTEGER PRIMARY KEY AUTOINCREMENT, '
+            'id TEXT NOT NULL UNIQUE, '
+            'project_root TEXT NOT NULL, '
+            'runtime TEXT NOT NULL, '
+            'session_id TEXT NOT NULL, '
+            'attribution_source TEXT NOT NULL, '
+            'kind TEXT NOT NULL, '
+            'scope_key TEXT, '
+            'ref_id TEXT, '
+            'body TEXT NOT NULL, '
+            'metadata_json TEXT NOT NULL, '
+            'created_at REAL NOT NULL)',
+            'CREATE INDEX entries_project_seq ON entries(project_root, sequence)',
+            'CREATE INDEX entries_ref ON entries(ref_id)',
+            'CREATE INDEX entries_scope ON entries(project_root, scope_key, sequence)',
+            "CREATE TRIGGER entries_no_update BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'append-only table'); END",
+            "CREATE TRIGGER entries_no_delete BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'append-only table'); END",
+            f'PRAGMA user_version={BOARD_SCHEMA_VERSION}',
+        ]
+        for statement in statements:
+            self.conn.execute(statement)
+
+    @contextlib.contextmanager
+    def _transaction(self):
+        if self.read_only:
+            raise BoardError('board store opened read-only')
+        self.conn.execute('BEGIN IMMEDIATE')
+        try:
+            yield self.conn
+            self.conn.execute('COMMIT')
+        except BaseException:
+            self.conn.execute('ROLLBACK')
+            raise
+
+    @staticmethod
+    def _row_to_dict(row):
+        item = dict(row)
+        item['metadata'] = json.loads(item.pop('metadata_json') or '{}')
+        return item
+
+    def _insert(self, project_root, runtime, session_id, attribution_source, kind, body,
+                scope_key=None, ref_id=None, metadata=None):
+        project_root = _text(project_root, 'project_root')
+        runtime, session_id, attribution_source = _validate_actor(runtime, session_id, attribution_source)
+        if kind not in KINDS:
+            raise BoardError(f'kind must be one of {KINDS}; got {kind!r}')
+        body = _text(body, 'body')
+        if scope_key is not None:
+            scope_key = _text(scope_key, 'scope_key')
+        if ref_id is not None:
+            ref_id = _text(ref_id, 'ref_id')
+        meta_json = json.dumps(metadata or {}, sort_keys=True, allow_nan=False)
+        entry_id = 'bd-' + uuid.uuid4().hex[:12]
+        now = time.time()
+        self.conn.execute(
+            'INSERT INTO entries(id, project_root, runtime, session_id, attribution_source, kind, '
+            'scope_key, ref_id, body, metadata_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            (entry_id, project_root, runtime, session_id, attribution_source, kind,
+             scope_key, ref_id, body, meta_json, now),
+        )
+        row = self.conn.execute('SELECT * FROM entries WHERE id=?', (entry_id,)).fetchone()
+        return self._row_to_dict(row)
+
+    def _derive_state(self, project_root=None):
+        if self.conn is None:
+            return {
+                'claims': [], 'holds': [], 'vetoes': [],
+                'open_questions': [], 'all_questions': [], 'total': 0, 'projects': [],
+            }
+        query = 'SELECT * FROM entries'
+        params = ()
+        if project_root is not None:
+            query += ' WHERE project_root=?'
+            params = (project_root,)
+        query += ' ORDER BY sequence ASC'
+        rows = self.conn.execute(query, params).fetchall()
+        claims = {}
+        holds = {}
+        vetoes = {}
+        questions = {}
+        replies = {}
+        projects = {}
+        for row in rows:
+            item = self._row_to_dict(row)
+            proj = item['project_root']
+            projects[proj] = max(projects.get(proj, 0.0), item['created_at'])
+            kind = item['kind']
+            if kind == 'claim':
+                claims[(proj, item['scope_key'])] = item
+            elif kind == 'release':
+                claims.pop((proj, item['scope_key']), None)
+            elif kind == 'hold':
+                holds[item['id']] = item
+            elif kind == 'veto':
+                vetoes[item['id']] = item
+            elif kind == 'lift':
+                holds.pop(item['ref_id'], None)
+                vetoes.pop(item['ref_id'], None)
+            elif kind == 'question':
+                questions[item['id']] = item
+                replies[item['id']] = []
+            elif kind == 'reply':
+                if item['ref_id'] in replies:
+                    replies[item['ref_id']].append(item)
+        open_questions = [q | {'replies': replies[q['id']]} for q in questions.values() if not replies[q['id']]]
+        ordered_projects = [p for p, _ in sorted(projects.items(), key=lambda pair: (-pair[1], pair[0]))]
+        return {
+            'claims': list(claims.values()),
+            'holds': list(holds.values()),
+            'vetoes': list(vetoes.values()),
+            'open_questions': open_questions,
+            'all_questions': [q | {'replies': replies[q['id']]} for q in questions.values()],
+            'total': len(rows),
+            'projects': ordered_projects,
+        }
+
+    def post(self, project_root, runtime, session_id, body, scope_key=None, ref_id=None,
+             attribution_source='self-declared', metadata=None):
+        with self._transaction():
+            return self._insert(project_root, runtime, session_id, attribution_source, 'message', body,
+                                scope_key=scope_key, ref_id=ref_id, metadata=metadata)
+
+    def claim(self, project_root, runtime, session_id, scope_key, reason='', force=False,
+              attribution_source='self-declared'):
+        project_root = _text(project_root, 'project_root')
+        scope_key = _text(scope_key, 'scope_key')
+        runtime, session_id, attribution_source = _validate_actor(runtime, session_id, attribution_source)
+        with self._transaction():
+            last = self.conn.execute(
+                "SELECT * FROM entries WHERE project_root=? AND scope_key=? AND kind IN ('claim','release') "
+                'ORDER BY sequence DESC LIMIT 1',
+                (project_root, scope_key),
+            ).fetchone()
+            forced = False
+            if last is not None and last['kind'] == 'claim':
+                same_owner = last['runtime'] == runtime and last['session_id'] == session_id
+                if not same_owner:
+                    if not force:
+                        raise BoardError(
+                            f"scope {scope_key!r} is already claimed by {last['runtime']}:{last['session_id']}; "
+                            'use --force --reason to override'
+                        )
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise BoardError('conflicting claim --force requires a non-empty --reason')
+                    forced = True
+            body = reason.strip() if isinstance(reason, str) and reason.strip() else f'Claimed {scope_key}'
+            return self._insert(
+                project_root, runtime, session_id, attribution_source, 'claim', body,
+                scope_key=scope_key, ref_id=last['id'] if forced else None,
+                metadata={'forced': forced} if forced else {},
+            )
+
+    def release(self, project_root, runtime, session_id, scope_key, reason='', force=False,
+                attribution_source='self-declared'):
+        project_root = _text(project_root, 'project_root')
+        scope_key = _text(scope_key, 'scope_key')
+        runtime, session_id, attribution_source = _validate_actor(runtime, session_id, attribution_source)
+        with self._transaction():
+            last = self.conn.execute(
+                "SELECT * FROM entries WHERE project_root=? AND scope_key=? AND kind IN ('claim','release') "
+                'ORDER BY sequence DESC LIMIT 1',
+                (project_root, scope_key),
+            ).fetchone()
+            if last is None or last['kind'] != 'claim':
+                raise BoardError(f'no active claim for scope {scope_key!r} in {project_root}')
+            same_owner = last['runtime'] == runtime and last['session_id'] == session_id
+            forced = False
+            if not same_owner:
+                if not force:
+                    raise BoardError(
+                        f"scope {scope_key!r} is claimed by {last['runtime']}:{last['session_id']}; "
+                        'use --force --reason to release'
+                    )
+                if not isinstance(reason, str) or not reason.strip():
+                    raise BoardError('force-releasing another session claim requires a non-empty --reason')
+                forced = True
+            body = reason.strip() if isinstance(reason, str) and reason.strip() else f'Released {scope_key}'
+            return self._insert(
+                project_root, runtime, session_id, attribution_source, 'release', body,
+                scope_key=scope_key, ref_id=last['id'],
+                metadata={'forced': forced} if forced else {},
+            )
+
+    def handoff(self, project_root, runtime, session_id, body, target_runtime=None, target_session_id=None,
+                recall_ref=None, scope_key=None, attribution_source='self-declared'):
+        if target_runtime is not None and target_runtime not in RUNTIMES:
+            raise BoardError(f'target_runtime must be one of {RUNTIMES}; got {target_runtime!r}')
+        if target_session_id is not None:
+            target_session_id = validate_session_id(target_session_id, 'target_session_id')
+        meta = {}
+        if target_runtime is not None:
+            meta['to_runtime'] = target_runtime
+        if target_session_id is not None:
+            meta['to_session'] = target_session_id
+        if recall_ref is not None:
+            meta['recall_ref'] = _text(recall_ref, 'recall_ref')
+        with self._transaction():
+            return self._insert(
+                project_root, runtime, session_id, attribution_source, 'handoff', body,
+                scope_key=scope_key, ref_id=meta.get('recall_ref'), metadata=meta,
+            )
+
+    def hold(self, project_root, runtime, session_id, reason, scope_key='project',
+             attribution_source='self-declared'):
+        with self._transaction():
+            return self._insert(
+                project_root, runtime, session_id, attribution_source, 'hold',
+                _text(reason, 'reason'), scope_key=_text(scope_key, 'scope_key'),
+            )
+
+    def veto(self, project_root, runtime, session_id, reason, scope_key='project',
+             attribution_source='self-declared'):
+        with self._transaction():
+            return self._insert(
+                project_root, runtime, session_id, attribution_source, 'veto',
+                _text(reason, 'reason'), scope_key=_text(scope_key, 'scope_key'),
+            )
+
+    def lift(self, runtime, session_id, ref_id, reason, attribution_source='self-declared'):
+        ref_id = _text(ref_id, 'ref_id')
+        reason = _text(reason, 'reason')
+        runtime, session_id, attribution_source = _validate_actor(runtime, session_id, attribution_source)
+        with self._transaction():
+            target = self.conn.execute('SELECT * FROM entries WHERE id=?', (ref_id,)).fetchone()
+            if target is None or target['kind'] not in ('hold', 'veto'):
+                raise BoardError(f'{ref_id} is not an existing hold or veto marker')
+            lifted = self.conn.execute(
+                "SELECT id FROM entries WHERE kind='lift' AND ref_id=?", (ref_id,)
+            ).fetchone()
+            if lifted is not None:
+                raise BoardError(f'{ref_id} is already lifted ({lifted["id"]})')
+            return self._insert(
+                target['project_root'], runtime, session_id, attribution_source, 'lift', reason,
+                scope_key=target['scope_key'], ref_id=ref_id,
+                metadata={'lifted_kind': target['kind']},
+            )
+
+    def question(self, project_root, runtime, session_id, body, scope_key=None,
+                 attribution_source='self-declared'):
+        with self._transaction():
+            return self._insert(
+                project_root, runtime, session_id, attribution_source, 'question', body,
+                scope_key=scope_key,
+            )
+
+    def reply(self, runtime, session_id, ref_id, body, attribution_source='self-declared'):
+        ref_id = _text(ref_id, 'ref_id')
+        body = _text(body, 'body')
+        runtime, session_id, attribution_source = _validate_actor(runtime, session_id, attribution_source)
+        with self._transaction():
+            target = self.conn.execute('SELECT * FROM entries WHERE id=?', (ref_id,)).fetchone()
+            if target is None or target['kind'] != 'question':
+                raise BoardError(f'{ref_id} is not an existing board question')
+            return self._insert(
+                target['project_root'], runtime, session_id, attribution_source, 'reply', body,
+                scope_key=target['scope_key'], ref_id=ref_id,
+            )
+
+    def feed(self, project=None, kind=None, since_seq=0, limit=50):
+        if kind is not None and kind not in KINDS:
+            raise BoardError(f'kind must be one of {KINDS}; got {kind!r}')
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1000:
+            raise BoardError('limit must be an integer in 1..1000')
+        if not isinstance(since_seq, int) or isinstance(since_seq, bool) or since_seq < 0:
+            raise BoardError('since_seq must be a nonnegative integer')
+        if self.conn is None:
+            return []
+        clauses, params = [], []
+        if project is not None:
+            clauses.append('project_root=?')
+            params.append(project)
+        if kind is not None:
+            clauses.append('kind=?')
+            params.append(kind)
+        if since_seq > 0:
+            clauses.append('sequence>?')
+            params.append(since_seq)
+        where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        order = 'ASC' if since_seq > 0 else 'DESC'
+        rows = self.conn.execute(
+            f'SELECT * FROM entries {where} ORDER BY sequence {order} LIMIT ?',
+            (*params, limit),
+        ).fetchall()
+        return [self._row_to_dict(row) for row in rows]
+
+    def active_vetoes(self, project=None):
+        return self._derive_state(project)['vetoes']
+
+    def status(self, project=None, recent_limit=20):
+        state = self._derive_state(project)
+        return {
+            'path': str(self.path),
+            'board_home': str(self.root),
+            'exists': self.conn is not None,
+            'project': project,
+            'projects': state['projects'],
+            'total_entries': state['total'],
+            'active_claims': state['claims'],
+            'active_holds': state['holds'],
+            'active_vetoes': state['vetoes'],
+            'open_questions': state['open_questions'],
+            'all_questions': state['all_questions'],
+            'recent_entries': self.feed(project=project, limit=recent_limit),
+        }
+
+
+def active_vetoes(board_home=None, project_root=None, env=None):
+    """Strictly read-only helper for supervision control.admit().
+
+    Returns [] when board.sqlite3 does not exist; fails closed by raising
+    BoardError if the board database exists and is corrupt/unreadable/unsafe.
+    """
+    try:
+        with BoardStore(board_home=board_home, read_only=True, env=env) as store:
+            return store.active_vetoes(project=project_root)
+    except BoardError:
+        raise
+    except (sqlite3.Error, OSError, ValueError, TypeError) as error:
+        raise BoardError(f'unreadable or corrupt board store: {error}') from None

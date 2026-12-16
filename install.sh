@@ -118,7 +118,7 @@ What gets installed
 EOF
   echo "  doc-harness    [cross-tool → Claude Code + Codex + OpenCode]"
   echo "     commands:   $(list_entries "$SCRIPT_DIR/shared/commands")"
-  echo "     skills:     $(list_entries "$SCRIPT_DIR/shared/skills")"
+  echo "     skills:     ai-update-features, doc-critic, kit-role-rules, test-prune (Codex omits kit-role-rules)"
   echo "     scripts:    doc-check.py + doc-compat.py + doc-evidence.py + doc-keywords.py + doc-migrate.py + skill-path.py + AGENTS.block.md + legacy/, and ai-help, ai-tutorial and"
   echo "                 ai-budget  (-> ~/.config/mrcall-ai-kit/)"
   echo "     agents:     $(list_entries "$SCRIPT_DIR/claude/agents/medium")  [Claude Code only — the role"
@@ -434,7 +434,10 @@ if $DO_DOC; then
   # The doc-* commands delegate to the role agents, so those agents are part of
   # doc-harness rather than an opt-out: without them the delegation dies.
   if $WANT_CC; then
-    add_dir "$SCRIPT_DIR/shared/commands" "$CC_DIR/commands"; add_dir "$SCRIPT_DIR/shared/skills" "$CC_DIR/skills"
+    add_dir "$SCRIPT_DIR/shared/commands" "$CC_DIR/commands"
+    for skill in ai-update-features doc-critic kit-role-rules test-prune; do
+      add_one "$SCRIPT_DIR/shared/skills/$skill" "$CC_DIR/skills/$skill"
+    done
     for agent in "$SCRIPT_DIR/claude/agents/$BUDGET"/*.md; do add_agent claude "$(basename "$agent" .md)" "$CC_DIR/agents"; done
   fi
   if $WANT_CODEX; then
@@ -458,7 +461,12 @@ if $DO_DOC; then
     add_one "$SCRIPT_DIR/codex/AGENTS.block.md" "$KIT_GLOBAL/codex-AGENTS.block.md"
     python3 "$SCRIPT_DIR/codex/scripts/agent-roster.py" check --home "$HOME"
   fi
-  $WANT_OC && { add_dir "$SCRIPT_DIR/shared/commands" "$OC_DIR/commands"; add_dir "$SCRIPT_DIR/shared/skills" "$OC_DIR/skills"; }
+  if $WANT_OC; then
+    add_dir "$SCRIPT_DIR/shared/commands" "$OC_DIR/commands"
+    for skill in ai-update-features doc-critic kit-role-rules test-prune; do
+      add_one "$SCRIPT_DIR/shared/skills/$skill" "$OC_DIR/skills/$skill"
+    done
+  fi
   add_one "$SCRIPT_DIR/shared/scripts/auto_av.py" "$KIT_GLOBAL/auto-av/auto_av.py"
   add_one "$SCRIPT_DIR/shared/scripts/completion_check.py" "$KIT_GLOBAL/auto-av/retired_completion.py"
   add_one "$SCRIPT_DIR/shared/shortcuts/av.md" "$KIT_GLOBAL/auto-av/av.md"
