@@ -1,122 +1,327 @@
 ---
-status: planned
+status: active
 ---
+# Shared board, cross-runtime supervision, and local dashboard
 
-# Execution Plan — Shared Multi-Client Board, Cross-Runtime Supervision, and Local Dashboard
+Brief: [2026-12-16-shared-board-and-dashboard.md](../briefs/2026-12-16-shared-board-and-dashboard.md)
 
-Brief: [`docs/briefs/2026-12-16-shared-board-and-dashboard.md`](../briefs/2026-12-16-shared-board-and-dashboard.md)
+## Goal and delivery contract
 
-## Design decisions fixed at plan
+Deliver the three-layer architecture on `main` through reviewed milestones,
+final-user verification, documentation closure (`doc-end` + `doc-critic`), a
+separate fresh final review, and a minor release (`v9.16.0` via
+`shared/scripts/release.sh`):
 
-1. **Launcher live-session verification & executable resolution**: `POST /api/supervision/launch` checks every participant session through its runtime's `NativeTransport.metadata(session_id)` before binding or activating, requiring `id == session_id`, `canAcceptDirectInput is True`, and `not parentThreadId`. It never spawns client binaries or daemons. To avoid requiring `websockets` inside system Python, the dashboard invokes `$KIT_GLOBAL/supervision/runtime.py run` (or repo `shared/supervision/cli.py` in isolated tests), resolving `--codex-path` / `--claude-path` via `shutil.which` (or validated absolute paths) and failing cleanly when `supervision` is not installed or a client binary is missing.
-2. **Board `VETO` gate boundary, import path, and failure mode**: Active `veto` markers on a task's linked `board_project` (defaulting to `harness.repo` when set; canonicalized via `Path.resolve()` / `project_root()`) are checked inside `shared/supervision/control.py:admit()` before a new intervention records `intervention-intent` or a ledger entry (an already-recorded intent skips `admit()` on reconcile; `notice` and supervisor `wake` are unaffected). `control.py` imports `BoardStore` from sibling `shared/board/store.py` (in repo) or `$KIT_GLOBAL/board_store/store.py` (installed), opening it strictly with `read_only=True`: if the board DB does not exist (including when `--features board` is not installed), no veto applies; if the board DB exists (or `board_dir` is unreadable/corrupt/locked), `admit()` fails closed and refuses `intervene` with an explicit diagnostic naming the cause.
-3. **Schema-3 `binding_participants` and schema-2 backward compatibility**:
-   - `shared/supervision/store.py` bumps `SCHEMA_VERSION = 3` and stores `self.schema_version = version`, changing the legacy threshold at line 147 to `elif version < 2: self.legacy = True`. Schema-1 roots stay `legacy = True`; schema-2 roots stay non-legacy (`status()['schema_version'] == 2`) and are never migrated; queries touching `binding_participants` guard on `self.schema_version >= 3`.
-   - `binding_participants(binding_id, session_id, runtime, role)` is created only inside `Store._schema()` for newly initialized schema-3 roots.
-   - `_task_payload()` permits `operator_session_id = None` when `operator_channel == {'kind': 'dashboard'}`, and `update_task()` adds `'operator_channel'` and `'board_project'` to `allowed` (re-validating schema-3 and mixed-runtime rules).
-4. **Ledger `board` kind**: `shared/supervision/ledger.py` adds `'board'` to `KINDS` now without altering the `ledger.sqlite3` SQL schema (which has no `CHECK` constraint), keeping full compatibility with schema-2 readers while reserving provenance classification (`observe.classify()`) for any board-initiated native wake.
-5. **`--features all` and tutorial proof resolution**: `install.sh`'s `--features all` includes `board` and `dashboard` (and `install.sh --help` documents both, keeping `tests/test_help_is_complete.sh` green); `get.sh` keeps its explicit `FEATURES="doc-harness,memory"` default unchanged. `shared/scripts/ai-tutorial.sh` and `tests/test_tutorial_covers_features.sh` are updated so `skills/board/SKILL.md` resolves against `shared/board/skill/SKILL.md` and `kit:dashboard` resolves against `$KIT_GLOBAL/dashboard` / `shared/scripts/dashboard_cli.py`.
+1. **M1 — Shared local board, CLI, skill, and installer skill-sweep isolation**
+2. **M2 — Cross-runtime supervision decoupling (Schema v3)**
+3. **M3 — Opt-in local operator dashboard (`127.0.0.1`)**
+4. **M4 — Installer/uninstaller integration, real client trials, and documentation closure**
 
-## M1 — Layer 1: Shared local board, CLI, skill, and installer integration
+Dependencies: M1 stands alone; M2 depends on M1 only for read-only `veto` checks
+in `control.admit()` when a task links `board_project` (or `harness.repo`); M3
+integrates read-only views and controlled actions across `recall`
+(`shared/memory/`), M1 (`shared/board/`), and M2 (`shared/supervision/`); M4
+completes installer/uninstaller integration, executes real-environment trials,
+and closes all documentation and release gates.
 
-- **Dependencies**: Approved brief (`2026-12-16-shared-board-and-dashboard.md`); `shared/memory/paths.py`, `install.sh`, `uninstall.sh`, `shared/tutorial.md`, `shared/scripts/ai-tutorial.sh`, `tests/test_tutorial_covers_features.sh`.
-- **Ownership**:
-  - Create `shared/board/__init__.py` and `shared/board/store.py`:
-    - Private dir `${XDG_STATE_HOME:-$HOME/.local/state}/mrcall-ai-kit/board/` (`0700` on `board/` only, never chmodding `mrcall-ai-kit/`), `board.sqlite3` (`0600`), symlink/hardlink checks, `MRCALL_KIT_BOARD_HOME` override.
-    - `BoardStore(board_dir=None, read_only=False)`: when `read_only=True`, creates nothing and opens existing DBs with `mode=ro` URI.
-    - Schema v1 (`entries` table with `BEFORE UPDATE`/`BEFORE DELETE` append-only triggers).
-    - Unified runtimes `('claude', 'codex', 'opencode', 'agy', 'muse', 'dashboard', 'operator')`, printable 1–128 char `session_id` validation, `detect_actor()` (`CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID` → `env`; explicit flags → `self-declared`).
-    - Operations: `post`, `claim` (conflict refusal unless `--force` with reason), `release`, `handoff`, `hold` (advisory), `veto` (hard supervision gate), `lift` (lifts active `hold`/`veto` by ID with reason), `question`, `reply`, plus deterministic read queries `feed`, `active_claims`, `active_markers`, `open_questions`, `status`.
-  - Create `shared/scripts/board_cli.py` (executable CLI installed as `$KIT_GLOBAL/board`) reusing `shared/memory/paths.py`'s `project_root()` when present and matching `git rev-parse` worktree-root fallback when `memory` is absent.
-  - Create `shared/board/skill/SKILL.md` (kept outside `shared/skills/` so `--features doc-harness` never sweeps it automatically).
-  - Update `install.sh`, `uninstall.sh`, `shared/tutorial.md`, `shared/scripts/ai-tutorial.sh`, and `tests/test_tutorial_covers_features.sh` to add opt-in `--features board` (dormant, installs `$KIT_GLOBAL/board`, `$KIT_GLOBAL/board_store`, and `board` skill into `~/.claude/skills/board`, `~/.agents/skills/board` for Codex/`agy`/`muse`, `~/.config/opencode/skills/board`; `uninstall.sh` preserves `~/.local/state/mrcall-ai-kit/board/`).
-  - Add `tests/test_board.py` and `tests/test_board_install.py`.
-- **Verification**:
-  - `python3 -m unittest tests/test_board.py tests/test_board_install.py`
-  - `bash tests/test_help_is_complete.sh && bash tests/test_tutorial_covers_features.sh`
-  - Real CLI smoke run in an isolated `HOME` (`copy` and `symlink` modes) exercising `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, and explicit `--runtime opencode|agy|muse` posts, claim conflict + `--force`, handoff, `hold`, `veto`, `lift`, `question`/`reply`, `0700`/`0600` modes, append-only trigger rejection, read-only zero-file check, `ai-tutorial.sh board` shown when installed and omitted when absent, and `uninstall.sh` state preservation.
-  - Fresh reviewer milestone review (`APPROVED`) before starting M2a.
-- **Rollback**: Remove `shared/board/`, `shared/scripts/board_cli.py`, `tests/test_board*.py`; revert `install.sh`, `uninstall.sh`, `shared/tutorial.md`, `shared/scripts/ai-tutorial.sh`, and `tests/test_tutorial_covers_features.sh`.
+Ownership: the lead owns orientation, brief/plan/milestone/final review gates,
+`doc-end` Phase 2–3 consolidation, and release execution; fresh high-tier
+reviewers judge each gate read-only (`brief`, `plan`, `M1`–`M4`, `doc-critic`,
+`final-review`).
 
-## M2a — Layer 2a: Supervision schema-3 store, authority, and backward compatibility
+## M1 — Shared local board, CLI, skill, and installer skill-sweep isolation
 
-- **Dependencies**: M1 complete and milestone-reviewed (`APPROVED`). All testing MUST use disposable `--state-dir` roots so reverting M2a leaves no incompatible schema-3 production roots behind.
-- **Ownership**:
-  - `shared/supervision/store.py`:
-    - Bump `SCHEMA_VERSION = 3`, record `self.schema_version = version`, change legacy check to `elif version < 2: self.legacy = True`, and return `self.schema_version` in `status()['schema_version']`.
-    - Create `binding_participants` in `_schema()` (schema 3 only); guard all `binding_participants` reads/writes on `self.schema_version >= 3`.
-    - Add `binding_runtime_for(binding, session_id)` falling back to `binding['runtime']` on schema-2 roots.
-    - Extend `bind()` to accept `target_runtimes` / `targets` across `claude` and `codex`, refusing cross-runtime bindings on schema-2 roots with a new `--state-dir` diagnostic.
-    - Extend `_task_payload()` with `operator_channel` (`{"kind": "session", "runtime": ..., "session_id": ...}` or `{"kind": "dashboard"}`, permitting `operator_session_id = None` for `dashboard`, refusing cross-runtime/dashboard on schema-2), optional `board_project`, and mixed-runtime spend enforcement (`tokens` allowed; `allowance_percent` and flat `currency` refused).
-    - Update `update_task()` `allowed` set to include `'operator_channel'` and `'board_project'`.
-    - Add `record_dashboard_message(task_id, body, park_id=None, actor='dashboard')` supporting `task_id=None` (mandate recording before `task-create`) and parked `task_id` reactivation (`origin='operator'`, `rule='dashboard'`, `session_id='dashboard'`).
-    - Update `measured()` for `operator_session_id is None`.
-  - `shared/supervision/ledger.py`: add `'board'` to `KINDS`.
-  - Add `tests/test_supervision_schema3.py` (tests-only verification of schema-1 `legacy=True`, schema-2 `schema_version==2` active single-runtime + cross-runtime/dashboard refusal, schema-3 `binding_participants`, mixed-runtime spend refusal/allowance, `update_task`, `record_dashboard_message` with `task_id=None` and parked `task_id`).
-- **Verification**:
-  - `python3 -m unittest discover -s tests -p 'test_supervision_*.py'` (including `test_supervision_schema3.py`, `test_supervision_contract.py`, `test_supervision_store.py`).
-  - Fresh reviewer milestone review (`APPROVED`) before starting M2b.
-- **Rollback**: Revert `shared/supervision/store.py` and `shared/supervision/ledger.py`; remove `tests/test_supervision_schema3.py`. (Note: any schema-3 roots created during testing in disposable `--state-dir` paths are refused by v2 helpers under `version > SCHEMA_VERSION` and discarded.)
+Deliverables:
+- `shared/board/__init__.py`, `shared/board/store.py`, `shared/board/cli.py`
+- `shared/scripts/board.py` (installed to `$KIT_GLOBAL/board`, with `sys.dont_write_bytecode = True`)
+- `shared/skills/board/SKILL.md`
+- `install.sh` change replacing the blind `add_dir "$SCRIPT_DIR/shared/skills"` sweep
+  and `list_entries "$SCRIPT_DIR/shared/skills"` help output with explicit `doc-harness`
+  skill adds (`doc-critic`, `kit-role-rules`, `test-prune`, `ai-update-features`
+  for Claude Code/OpenCode; preserving Codex's 3-skill set `doc-critic`,
+  `test-prune`, `ai-update-features` without `kit-role-rules`) so `shared/skills/board`
+  never leaks into default `doc-harness` installs across M1–M3
+- `tests/test_board_core.py`
 
-## M2b — Layer 2b: Cross-runtime dispatch, board veto gate, and Claude↔Codex trial
+Package layout & standalone project resolution:
+- `$KIT_GLOBAL/board` (`shared/scripts/board.py`, setting `sys.dont_write_bytecode = True`)
+  resolves `$KIT_GLOBAL/board_app/` (installed mode) or `shared/board/` (source
+  tree), avoiding collision with `$KIT_GLOBAL/memory` and `$KIT_GLOBAL/supervision`.
+- Canonical project root uses `shared/memory/paths.py:project_root()` (from
+  `$KIT_GLOBAL/memory/paths.py` when `memory` is installed or source tree), with
+  an identical `git rev-parse --show-toplevel` / `--absolute-git-dir` /
+  `--git-common-dir` fallback when `memory` is absent.
 
-- **Dependencies**: M2a complete and milestone-reviewed (`APPROVED`). Existing `shared/supervision/` module set preserved (`uninstall.sh:134`).
-- **Ownership**:
-  - `shared/supervision/observe.py`: add `task_participants()`, filter `None` in `task_sessions()`, dispatch per-session runtime transport while remaining backward-compatible with existing 1-arg `transport_for(binding)` test lambdas.
-  - `shared/supervision/scheduler.py`: dispatch `_observe()`, `_interrupt()`, `_question()` (`dashboard:` park marker vs cross-runtime operator send), and `review.deliver()` per participant runtime; check `getattr(transport, 'supports_interrupt', True)` in `_interrupt()`.
-  - `shared/supervision/control.py`: enforce active board `veto` check in `admit()` (using read-only `BoardStore` from `shared/board/store.py` or `$KIT_GLOBAL/board_store/store.py`; absent DB → no veto; existing unreadable/locked DB → fail-closed `StoreError`), and dispatch `intervene`, `session_read`, and `notice` via target/participant runtime transport.
-  - `shared/supervision/cron.py`: resolve and include `--codex-path` and/or `--claude-path` (plus `CLAUDE_CONFIG_DIR`) across all participant runtimes in `activate()` (preserving 1-arg `transport` callers) while preserving `_owned_state()` and `deactivate-owned`.
-  - `shared/supervision/cli.py`: runtime-aware `transport_for(binding, runtime=None)` across `create_task`, `registry_scan`, `activate`, `intervene`, `session_read`, `notice`, skipping `transport.metadata()` when `operator_channel` is `dashboard`.
-  - Add `tests/test_supervision_cross_runtime.py`.
-- **Verification**:
-  - `python3 -m unittest discover -s tests -p 'test_supervision_*.py'` (all existing + schema3 + cross-runtime tests).
-  - `tests/test_supervision_cross_runtime.py` covers: Claude↔Codex dual-fixture lifecycle (both directions), dual-runtime cron `activate`/`deactivate-owned`, `supports_interrupt = False` fixture, board `VETO` cases (absent board DB passes, active veto refuses `intervene`, lifted veto passes, corrupt/unreadable board DB refuses fail-closed), and dashboard `operator_channel` park/reply/reactivate.
-  - Bounded real-client Claude Code ↔ Codex observation/wake probe on this machine in a disposable temp state directory (without touching user cron or unrelated sessions).
-  - Fresh reviewer milestone review (`APPROVED`) before starting M3a.
-- **Rollback**: Revert M2b edits in `observe.py`, `scheduler.py`, `control.py`, `cron.py`, `cli.py`; remove `tests/test_supervision_cross_runtime.py`.
+Design & invariants:
+- Dedicated private directory `${XDG_STATE_HOME:-$HOME/.local/state}/mrcall-ai-kit/board/`
+  (overridable via `MRCALL_KIT_BOARD_HOME`, `--board-home` optional): `0700` on
+  `board/` only (never `chmod`ding the shared parent directory), `board.sqlite3`
+  mode `0600`, symlink and hardlink checks matching `shared/supervision/ledger.py`,
+  WAL mode, `busy_timeout=10000`.
+- Unified runtime vocabulary: client runtimes `claude`, `codex`, `opencode`,
+  `agy`, `muse`; operator/UI actors `dashboard`, `operator`. Board `session_id`
+  validates non-empty printable ASCII/Unicode without whitespace or control
+  characters (`1..128` chars).
+- Explicit attribution `(runtime, session_id, attribution_source)`:
+  - Auto-detects `CLAUDE_CODE_SESSION_ID` (`claude`) or `CODEX_THREAD_ID` (`codex`)
+    with `attribution_source='env'` when explicit flags are omitted.
+  - Otherwise requires explicit `--runtime` and `--session-id` for write
+    subcommands with `attribution_source='self-declared'`.
+- Single append-only SQLite `entries` table (`BEFORE UPDATE` and `BEFORE DELETE`
+  triggers raising `ABORT`):
+  `entries(sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+  project_root TEXT NOT NULL, runtime TEXT NOT NULL, session_id TEXT NOT NULL,
+  attribution_source TEXT NOT NULL, kind TEXT NOT NULL, scope_key TEXT,
+  ref_id TEXT, body TEXT NOT NULL, metadata_json TEXT NOT NULL, created_at REAL NOT NULL)`
+  with kinds `message`, `claim`, `release`, `handoff`, `hold`, `veto`, `lift`,
+  `question`, `reply`.
+- Semantics derived from `entries`:
+  - `claim`/`release`: scope-key soft lock; an active `claim` by a different
+    `(runtime, session_id)` refuses unless `--force` with a logged `--reason`.
+  - `hold` (advisory pause marker) and `veto` (hard supervision gate read by
+    `control.admit()`): lifted explicitly by ID via `lift` with a `--reason`.
+  - `question`/`reply`: board-level Q&A, distinct from supervision `parks`.
+  - Provide read-only `active_vetoes(board_home, project_root)` opening
+    `board.sqlite3` with `mode=ro` URI (returning `[]` when absent).
+- CLI subcommands (`--json`): `post`, `claim`, `release`, `handoff`, `hold`,
+  `veto`, `lift`, `question`, `reply`, `feed`, `status`.
 
-## M3a — Layer 3a: Dashboard read-only readers, HTTP security shell, board UI/API, and installer
+Verification & rollback:
+- `python3 -m pytest -q tests/test_board_core.py`
+- Fresh M1 milestone review (`APPROVED`).
+- Rollback: revert M1 files; user state under `~/.local/state/mrcall-ai-kit/board/`
+  is isolated and leaves existing features untouched.
 
-- **Dependencies**: M1 and M2b complete and milestone-reviewed (`APPROVED`).
-- **Ownership**:
-  - Create `shared/dashboard/__init__.py`, `shared/dashboard/readers.py` (strictly `mode=ro` SQLite URI readers across `recall` projects, `board.sqlite3`, and discovered supervision roots via default dir, sibling `*/state.sqlite3`, `ledger.sqlite3`, and `--supervision-state-dir`, creating zero files/dirs), `shared/dashboard/server.py` (stdlib `ThreadingHTTPServer` bound strictly to `127.0.0.1`, ephemeral 256-bit RAM-only token printed once to stdout, `Host` / `Origin` / `Sec-Fetch-Site` / `HttpOnly; SameSite=Strict` cookie + `X-PA2S-CSRF` or `Bearer` auth, rejecting `?token=` query strings, CSP + `nosniff` + `no-referrer` + `no-store`, `/api/overview`, `/api/projects`, `/api/board`, `/api/board/entries`, `/api/supervision`), and `shared/dashboard/static/{index.html,app.js,style.css}` (zero `innerHTML`, strict `textContent` DOM construction, truthful `agy`/`muse` no-`recall`-reader labeling).
-  - Create `shared/scripts/dashboard_cli.py` (`start`, `status`, `stop`, single-instance PID + `/proc/<pid>/stat` lock in `~/.local/state/mrcall-ai-kit/dashboard/server.json` without token).
-  - Update `install.sh`, `uninstall.sh` (runs `dashboard stop --if-running` on owned helper before removal, preserves user state), `shared/tutorial.md` (`proof: kit:dashboard`), `shared/scripts/ai-tutorial.sh`, and `tests/test_tutorial_covers_features.sh`.
-  - Add `tests/test_dashboard.py` and `tests/test_dashboard_install.py`.
-- **Verification**:
-  - `python3 -m unittest tests/test_dashboard.py tests/test_dashboard_install.py` (zero-file creation on `GET`, `403`/`401`/`400` negative security checks, XSS escaping + zero `innerHTML` static check, single-instance `start`/`status`/`stop`, `server.json` token-free check, `uninstall.sh` stops running server cleanly).
-  - `bash tests/test_help_is_complete.sh && bash tests/test_tutorial_covers_features.sh && bash tests/test_get_install.sh`.
-  - Fresh reviewer milestone review (`APPROVED`) before starting M3b.
-- **Rollback**: Remove `shared/dashboard/`, `shared/scripts/dashboard_cli.py`, `tests/test_dashboard*.py`; revert M3a installer/tutorial/uninstaller edits.
+## M2 — Cross-runtime supervision decoupling (Schema v3)
 
-## M3b — Layer 3b: Dashboard supervision park-reply, live-session launcher, and real HTTP smoke check
+Deliverables:
+- Modified `shared/supervision/`: `store.py`, `authority.py`, `observe.py`,
+  `scheduler.py`, `control.py`, `cli.py`, `cron.py`, `review.py`, `ledger.py`
+- Modified `codex/supervision/transport.py` and `claude/supervision/transport.py`
+- `tests/test_supervision_cross_runtime.py`
 
-- **Dependencies**: M3a complete and milestone-reviewed (`APPROVED`).
-- **Ownership**:
-  - Extend `shared/dashboard/server.py` and `shared/dashboard/static/{index.html,app.js}` with:
-    - `POST /api/supervision/parks/<park_id>/reply` (calls `Store(state_dir).record_dashboard_message(...)` to record `op-...` registry entry and reactivate parked task).
-    - `POST /api/supervision/launch` (invokes `$KIT_GLOBAL/supervision/runtime.py run` or repo `cli.py`, verifies live Claude/Codex root sessions via `metadata`, records dashboard operator mandate in registry first, binds/activates sessions and creates schema-3 task with `operator_channel={'kind': 'dashboard'}` or session channel; never spawns client binaries or daemons).
-    - UI panels for Supervision Parks (distinct from Board Questions) and Cross-Runtime Launcher.
-  - Extend `tests/test_dashboard.py` with end-to-end tests for park reply + reactivation, live-session launcher (including refusal of non-live/subagent IDs and missing supervision feature), and unauthenticated/CSRF rejection on these mutating routes.
-- **Verification**:
-  - `python3 -m unittest tests/test_dashboard.py tests/test_dashboard_install.py`
-  - Real HTTP smoke test (`start` → login → `GET /api/overview` → `POST /api/board/entries` → `stop`) against the installed `dashboard` CLI in an isolated `HOME` via `curl` / Python HTTP client.
-  - Fresh reviewer milestone review (`APPROVED`) before starting M4.
-- **Rollback**: Revert M3b edits to `shared/dashboard/`, `tests/test_dashboard.py`.
+Schema v3 & backward compatibility (preserving `docs/supervision.md` no-migration rule):
+- Bump `SCHEMA_VERSION = 3` in `shared/supervision/store.py` and record
+  `self.schema_version` from `PRAGMA user_version` (`1`, `2`, or `3`).
+- **Schema-1 roots** (`schema_version < 2`): `self.legacy = True` (read/stop-only;
+  refuses `activate`, `task-create`, `task-update`, `resume`, `intervene`, etc.).
+- **Schema-2 roots** (`schema_version == 2`): **never migrated**; `self.legacy = False`
+  and **remain fully active** for single-runtime bindings and `contract == 2` tasks
+  (preserving `self.ledger_path`, `ledger.claims`, `tick`, `observe`, `intervene`,
+  etc.), while explicitly refusing cross-runtime bindings or `operator_channel:
+  {"kind": "dashboard"}` (and `board_project`) with a clear diagnostic naming a
+  new `--state-dir`. Older v2 helpers continue refusing schema-3 roots cleanly
+  (`version > SCHEMA_VERSION`).
+- **Schema-3 roots** (`schema_version == 3`):
+  - Keep `bindings` columns `(id, runtime, session_id, target_ids, status, generation, created_at, updated_at)`
+    (so `ledger._read_state_root()` works identically across schema-2 and schema-3
+    roots) AND add `binding_participants(binding_id TEXT NOT NULL REFERENCES bindings(id),
+    session_id TEXT NOT NULL, runtime TEXT NOT NULL, role TEXT NOT NULL,
+    PRIMARY KEY(binding_id, session_id))` (`role` in `('supervisor', 'target')`).
+  - Key `sessions` by `PRIMARY KEY(runtime, session_id)` (plus index on `session_id`);
+    `Store.session(session_id, runtime=None)` handles schema-1/2 and schema-3 tables.
+  - Accept tasks with `contract in (2, 3)` cleanly across `store.py`, `scheduler.py`,
+    `cli.py`, `observe.py`, and `control.py` (`Store.status()` reports
+    `'schema_version': self.schema_version`).
+  - `ledger.py`: keeps existing `messages`/`claims` SQLite schema for full
+    schema-2 compatibility, adding `'board'` to `ledger.KINDS`.
 
-## M4 — Documentation closure, `doc-critic`, final review, and baseline advancement
+Cross-runtime participant routing, capabilities, limits, and dashboard channel:
+- `Store.normalize_binding_input(data)` accepts both legacy single-runtime JSON
+  (`{"id", "runtime", "session_id", "target_ids"}`) and cross-runtime JSON
+  (`{"id", "supervisor": {"runtime", "session_id"}, "targets": [{"runtime", "session_id"}]}`
+  or `target_runtimes: {sid: runtime}`), validating every runtime in `('codex', 'claude')`
+  and every `session_id` via `identity()` (exact canonical UUID).
+- Per-participant dispatch across `observe.py`, `scheduler.py`, `control.py`,
+  `cli.py`, `cron.py`, and `review.py`:
+  - `review.py:launch()` continues running fresh-context reviews on the
+    supervisor's runtime (`binding['runtime']`) unless `MRCALL_SUPERVISION_REVIEW_COMMAND`
+    is set; `Scheduler._reviews()` resolves the target participant's own runtime
+    transport for `review.deliver()` (by reading `pending['target']`'s runtime
+    from the binding/store).
+  - `cli.py` resolves transport by the addressed participant's runtime for
+    `intervene`, `session-read`, `notice`, `transport-read`, `execution-reconcile`,
+    `intervention-reconcile`, `registry-scan`, and `create_task`.
+  - `cron.py` (`activate()`, `command()`, `_owned_state()`) verifies each
+    participant via its own runtime transport and passes `--codex-path` whenever
+    `'codex'` participates and `--claude-path` (+ `CLAUDE_CONFIG_DIR` when set)
+    whenever `'claude'` participates, keeping `deactivate-owned` exact verification intact.
+- Both `codex/supervision/transport.py` and `claude/supervision/transport.py`
+  declare `supports_interrupt = True` on `NativeTransport`. `Scheduler._interrupt()`
+  checks `getattr(transport, 'supports_interrupt', True)` and records
+  `status = 'continues'` with an explicit unsupported reason in `observations`
+  and `audit` when `False`.
+- Mixed-runtime spend limits:
+  - Allow `unit = 'tokens'` (summing across participants and their workers).
+  - Explicitly refuse `allowance_percent` and `currency` on mixed-runtime
+    completion tasks with clear diagnostics (and in `_measurable()`, also fix
+    `not any(...)` so `allowance_percent` on any task requires **every** spender
+    participant to report an allowance window).
+- Layer 1 read-only `veto` gate in `control.admit()`:
+  - When `task` carries `board_project` (or `harness['repo']`), `control.admit()`
+    opens the Layer 1 board store strictly read-only (`mode=ro` URI, no write
+    lock, returning no vetoes if `board.sqlite3` does not exist) and refuses
+    `intervene` if an active (un-lifted) `veto` exists for that project.
+- `operator_channel` (`{"kind": "session", "runtime": ..., "session_id": UUID}`
+  or `{"kind": "dashboard"}`):
+  - `observe.task_sessions()` excludes `operator_session_id = 'dashboard'` from
+    native transport polling; `ledger.claims` applies only to native UUID targets.
+  - `Scheduler._question(park)` sets `parks.question_id = 'dashboard:' + park['id']`
+    without sending a native session message or writing onto the board.
+  - `Store.record_dashboard_operator_reply(task_id, park_id, body)` and
+    `Store.record_dashboard_mandate_message(session_id_ignored_or_dashboard, body)`
+    insert `origin='operator'` (`session_id='dashboard'`, `turn_id=None`,
+    `client_id=None`, deterministic `op-<10hex>` ref) into `messages` and log
+    `observations` (`rule='dashboard'`). For park replies, `record_dashboard_operator_reply`
+    also calls `operator_spoke()`, `reactivate()`, and `trigger(task_id, 'operator-message', ...)`
+    so the next tick dispatches a wake, and audits `'dashboard-park-reply'`. No
+    CLI subcommand exposes this method for forging park replies.
 
-- **Dependencies**: M1–M3b implemented, verified, and milestone-reviewed (`APPROVED`).
-- **Ownership**:
-  - Create `docs/board-and-dashboard.md` (durable contract for Layer 1 board and Layer 3 dashboard, security containment, CLI usage, installer features, measured support and limits).
-  - Update `docs/supervision.md`, `shared/supervision/COMMANDS.md`, `docs/platforms.md`, `docs/README.md`, `AGENTS.md` (keeping `AGENTS.md` <= 200 lines), `docs/active-context.md` (archiving displaced prose verbatim to `docs/active-context-archive.md` if needed), and `CHANGELOG.md` (`## Unreleased`).
-  - Run full verification suites and `python3 shared/scripts/doc-check.py --repo .`.
-  - Execute `doc-end` workflow: lead reconciliation, mechanical gate, explicit `doc-critic` invocation (resolve via `skill-path.py`) over all affected docs and `docs/active-context.md` shape, separate fresh final review (`APPROVED`) through the final-user path, `doc-check.py --completion check` and `--completion finalize`, commit reconciled docs/code by explicit path (never touching `2026-12-16-unified-role-model-selection.md`), and cut release if `CHANGELOG.md` `## Unreleased` is non-empty and release prerequisites pass.
-- **Verification**:
-  - `python3 -m unittest tests/test_board.py tests/test_board_install.py tests/test_dashboard.py tests/test_dashboard_install.py tests/test_supervision_schema3.py tests/test_supervision_cross_runtime.py`
-  - `python3 -m unittest discover -s tests -p 'test_supervision_*.py'`
-  - `python3 -m unittest discover -s tests -p 'test_memory_*.py'`
-  - `bash tests/test_help_is_complete.sh && bash tests/test_tutorial_covers_features.sh && bash tests/test_get_install.sh`
-  - `python3 shared/scripts/doc-check.py --repo .`
-  - Explicit `doc-critic` clean (zero `STALE`), separate fresh final review `APPROVED`, `doc-check.py --completion finalize` pass.
-- **Rollback**: Revert documentation/code commits on `main` prior to release push.
+Verification & rollback:
+- `python3 -m pytest -q tests/test_supervision_*.py` (all existing schema-1/2
+  suites passing without migration + new `tests/test_supervision_cross_runtime.py`).
+- Fresh M2 milestone review (`APPROVED`).
+- Rollback: revert `shared/supervision/` and transport capability edits;
+  existing schema-1/2 state roots remain untouched.
+
+## M3 — Opt-in local operator dashboard (`127.0.0.1`)
+
+Deliverables:
+- `shared/dashboard/__init__.py`, `shared/dashboard/data.py`,
+  `shared/dashboard/server.py`, `shared/dashboard/ui.py`
+- `shared/scripts/dashboard.py` (installed to `$KIT_GLOBAL/dashboard`, `sys.dont_write_bytecode = True`)
+- `tests/test_dashboard_server.py`
+
+Package layout & CLI lifecycle:
+- `$KIT_GLOBAL/dashboard` (`shared/scripts/dashboard.py`) resolves
+  `$KIT_GLOBAL/dashboard_app/` (installed mode) or `shared/dashboard/` (source
+  tree), with graceful degradation when any of `board_app`, `memory`, or
+  `supervision` is absent.
+- CLI subcommands:
+  - `start [--port 8765] [--host 127.0.0.1] [--supervision-state-dir DIR ...] [--board-home DIR] [--daemonize]`:
+    strictly refuses non-`127.0.0.1` `--host`; generates a 256-bit ephemeral
+    `secrets.token_urlsafe(32)` token held **strictly in server RAM** (never
+    written to disk, never accepted via CLI argv or URL query string); prints
+    the startup URL `http://127.0.0.1:<port>/` and one-time token to terminal
+    stdout on `start`; writes single-instance metadata (PID, `/proc/<pid>/stat`
+    start time, and port — **never** the token) to
+    `${XDG_STATE_HOME:-$HOME/.local/state}/mrcall-ai-kit/dashboard/server.json`
+    (`0700`/`0600` non-symlink/single-link).
+  - `status`: inspects `server.json` and verifies live PID + `/proc/<pid>/stat`
+    start time (reporting stopped/stale if gone).
+  - `stop`: verifies owned PID + `/proc/<pid>/stat` start time from `server.json`,
+    sends `SIGTERM` (waiting cleanly for exit), and removes `server.json`.
+
+Read-only `GET` & discovery:
+- Every `GET` path opens SQLite stores (`recall` under `paths.store_root()/projects/*.sqlite`,
+  board under `default_board_dir()`, and supervision roots from default
+  `supervision/state.sqlite3`, sibling `*/state.sqlite3` under
+  `~/.local/state/mrcall-ai-kit/`, `ledger.sqlite3` references, and repeatable
+  `--supervision-state-dir` flags) strictly using `file:...?mode=ro` URIs —
+  never calling `Store()`, `BoardStore()`, or `open_project_db()` on `GET`,
+  creating zero files/dirs and taking zero write locks.
+- Labels `agy` and `muse` truthfully as lacking a `recall` reader on `main`.
+
+Browser containment & HTTP/security contract:
+- Reject any query-string token (`?token=...` etc.) with HTTP `400`.
+- `Host` validation (`127.0.0.1:<port>` / `localhost:<port>`, else `403`).
+- `POST /login` validates token in constant time (`hmac.compare_digest`),
+  issues `Set-Cookie: pa2s_dash=<session_token>; HttpOnly; SameSite=Strict; Path=/`
+  plus a per-session CSRF token returned for `X-PA2S-CSRF` header (API clients
+  may alternatively send `Authorization: Bearer <token>`).
+- Unauthenticated API/mutation calls return `401`.
+- Every `POST` validates `Origin` and `Sec-Fetch-Site` (`same-origin` or
+  absent for non-browser CLI; cross-site -> `403`) AND requires valid `X-PA2S-CSRF`
+  (with cookie) or `Authorization: Bearer` -> missing/invalid CSRF returns `403`.
+- Served HTML/JS (`GET /` and `GET /static/app.js`) uses strict `textContent`
+  DOM construction (zero `innerHTML`, zero HTML concatenation) and emits:
+  - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: no-referrer`
+  - `Cache-Control: no-store`
+
+Operator capabilities & mutations:
+- Per-project view of `recall` sessions + latest valid `## Hand-off` blocks,
+  live board feed (`message`/`claim`/`release`/`handoff`/`hold`/`veto`/`lift`/`question`/`reply`),
+  and supervision spend/tasks/parks.
+- Non-spawning cross-runtime supervision launcher over **already-running** Claude
+  Code and Codex root sessions: records dashboard-submitted operator mandate in
+  supervision's `messages` registry (`origin='operator'`, `op-...`) so task
+  citations stay valid, previews `task-create --dry-run` authority text, and
+  activates binding/creates task without spawning client binaries or daemons.
+- Browser replies to supervision `parks` (calling `record_dashboard_operator_reply`)
+  and separate replies to board `questions` (`POST /api/board/reply`), plus
+  board `post` and `lift` (`POST /api/board/post`, `POST /api/board/lift`).
+- Any native session send triggered through supervision uses ledger-first
+  recording so `observe.classify()` classifies it as `kit`, never `operator`.
+
+Verification & rollback:
+- `python3 -m pytest -q tests/test_dashboard_server.py` (including all AC3
+  positive flows and negative security checks: invalid `Host` -> `403`,
+  cross-site `Origin` -> `403`, missing CSRF -> `403`, unauthenticated -> `401`,
+  query-string token -> `400`, XSS payloads escaped via `textContent`, zero
+  `innerHTML`, zero files/dirs created on `GET` when stores absent, zero tokens
+  on disk/argv).
+- Fresh M3 milestone review (`APPROVED`).
+- Rollback: remove `shared/dashboard/`, `shared/scripts/dashboard.py`, and
+  `tests/test_dashboard_server.py`.
+
+## M4 — Installer/uninstaller integration, real trials, and documentation closure
+
+Deliverables:
+- Modified `install.sh`:
+  - Add opt-in `--features board` (`$KIT_GLOBAL/board`, `$KIT_GLOBAL/board_app/`,
+    and `shared/skills/board` -> `$CC_DIR/skills/board`, `$CODEX_SKILLS_DIR/board`
+    for Codex/`agy`/`muse`, `$OC_DIR/skills/board`) and `--features dashboard`
+    (`$KIT_GLOBAL/dashboard`, `$KIT_GLOBAL/dashboard_app/`), each documented in
+    `--help` (matching `tests/test_help_is_complete.sh`) and dormant by default
+    (zero state files, zero cron entries, zero running processes).
+  - Sync `shared/supervision/` asset list (lines 527–528) if any new supervision
+    file is added (none beyond existing modules unless needed; keep synced with
+    `uninstall.sh`).
+- Modified `uninstall.sh`:
+  - Sync `SUPERVISION_CLI` module ownership list (lines 134–140).
+  - Before removing manifest-owned files, if `$KIT_GLOBAL/dashboard` and
+    `$KIT_GLOBAL/dashboard_app` are owned by the manifest, invoke
+    `PYTHONDONTWRITEBYTECODE=1 python3 "$KIT_GLOBAL/dashboard" stop` to cleanly
+    stop any owned running dashboard server, preserving all user state under
+    `~/.local/state/mrcall-ai-kit/`.
+- Modified `get.sh`: keep default `FEATURES="doc-harness,memory"` unchanged; add
+  verification checks when `--features board` or `--features dashboard` is passed.
+- Modified `shared/scripts/ai-help.sh`, `shared/scripts/ai-tutorial.sh`, and
+  `shared/tutorial.md`:
+  - Add `board` (`proof: skills/board/SKILL.md`, `covers: board`) and `dashboard`
+    (`proof: scripts/dashboard.py`, `covers: dashboard`) sections to `shared/tutorial.md`
+    and teach `ai-tutorial.sh:have()` to check `$KIT_GLOBAL/dashboard` when `proof`
+    is `scripts/dashboard.py` so both `test_tutorial_covers_features.sh` and
+    `ai-tutorial.sh` pass across installed/uninstalled combinations.
+- `tests/test_board_dashboard_install.py`
+- Durable & living documentation: new `docs/board-and-dashboard.md`, updated
+  `docs/supervision.md`, `shared/supervision/COMMANDS.md`, `docs/platforms.md`,
+  `docs/user-guide.md`, `README.md`, `AGENTS.md` (must remain <= 200 lines),
+  `docs/README.md`, `docs/active-context.md`, `CHANGELOG.md`
+
+Verification & real-user trials:
+- `python3 -m pytest -q tests shared/scripts/tests`
+- All `tests/test_*.sh` shell checks (`test_help_is_complete.sh`,
+  `test_tutorial_covers_features.sh`, `test_get_install.sh`, etc.)
+- `python3 shared/scripts/doc-check.py --repo .`
+- Real-environment trials in isolated temporary homes/state dirs:
+  1. Installed `$KIT_GLOBAL/board` CLI (`copy` and `symlink` modes) in a real
+     Git repo + linked worktree across `claude`/`codex` env vars and explicit
+     `opencode`/`agy`/`muse` flags.
+  2. Installed `$KIT_GLOBAL/dashboard` (`start`/`status`/`stop`) on `127.0.0.1`
+     exercising `mode=ro` absence, `POST /login` cookie+CSRF auth, rendered
+     handoffs/board/spend, authority preview, browser `park` reply + board
+     `question`/`reply`, negative security responses, and `uninstall.sh` shutdown.
+  3. Bounded real-client Claude Code ↔ Codex observation/wake probe against
+     locally installed binaries in isolated state (recording exact observed wire
+     behavior and honest limits).
+- Fresh M4 milestone review (`APPROVED`), `doc-critic` (`APPROVED`), and separate
+  fresh final review (`APPROVED`) before `--completion finalize` and release
+  `v9.16.0` via `shared/scripts/release.sh`.
+
+Rollback:
+- `uninstall.sh` stops owned dashboard server and removes all manifest-owned
+  files while preserving local stores; git revert restores prior installer/doc
+  state if needed prior to tagging.
