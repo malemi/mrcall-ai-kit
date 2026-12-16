@@ -8,46 +8,53 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
-- Harden `board` SQLite isolation and CLI ergonomics: use WAL-safe
-  `mode=ro`/`mode=ro&immutable=1` with `urllib.parse.quote()` on read-only
-  opens (preventing `-wal`/`-shm` side-file creation and `#`/`?`/`%` path failures),
-  enforce `PRAGMA recursive_triggers=ON` so `INSERT OR REPLACE` cannot bypass
-  append-only triggers, validate `.lock` ownership/type/`st_nlink` before
-  `fchmod`, and allow `lift`/`reply` globally outside Git repos while enforcing
-  explicit `--project` matches.
+- Harden `board` SQLite isolation and CLI ergonomics (`shared/board/`): use
+  WAL-safe `mode=ro`/`mode=ro&immutable=1` with `urllib.parse.quote()` on
+  read-only opens (preventing `-wal`/`-shm` side-file creation and `#`/`?`/`%`
+  path failures), enforce `PRAGMA recursive_triggers=ON` so `INSERT OR REPLACE`
+  cannot bypass append-only triggers, validate `.lock`
+  ownership/type/`st_nlink` before `fchmod`, and allow `lift`/`reply` globally
+  outside Git repos while enforcing explicit `--project` matches.
 - Harden cross-runtime `supervision` (`shared/supervision/`): extend the
-  read-only board `veto` gate and observation-mode refusal to convergence-review
-  interventions (`review.deliver()`), preserve `XDG_STATE_HOME` and
-  `MRCALL_KIT_BOARD_HOME` in generated cron commands, refuse schema-2
-  cross-runtime bindings in `cron.activate(..., dry_run=True)`, isolate UUID
-  collisions across runtimes (`Store.bind` + `observe.refresh` `key_by_runtime`),
-  fix worker spend attribution, `task-update` baselines, `_measurable()` on
-  observation tasks, and stale `allowance` clearing, make target claim
-  replacement atomic (`Ledger.replace_claims`), and enforce dashboard
-  `operator_channel` boundaries, `'challenging'` park reply refusal, fresh
-  repeated dashboard `question_id`, and one-shot task reactivation.
-- Harden local `dashboard` (`shared/dashboard/`): use supervision's private venv
-  (`runtime.python_interpreter` / `site_packages_dir`) for Codex launches and
-  cron, isolate `POST /api/supervision/preview` via online SQLite `backup()` and
-  a temporary ledger, require strict booleans for `activate_cron` and reject HTTP
-  executable path overrides, compute returned `authority` from the persisted
-  mandate and roll back failed cron launches cleanly, serve `read_board()` in
-  pure stdlib `?mode=ro` without `board_app` and degrade per section on `GET
-  /api/overview`, render full park requests safely via `textContent` with an
-  optional binding ID input, preserve symlink install roots across `start_daemon`,
-  enforce single-instance `fcntl.flock` + race-safe `stop_dashboard`, and handle
-  non-ASCII tokens cleanly with HTTP `401`.
-- Reconcile documentation (`README.md`, `docs/platforms.md`, `docs/user-guide.md`,
-  `docs/commands.md`, `docs/pa2s.md`, `docs/board-and-dashboard.md`,
-  `docs/supervision.md`, `shared/supervision/COMMANDS.md`,
-  `shared/skills/pa2s-tutorial/TUTORIAL.md`, `shared/skills/board/SKILL.md`,
-  `docs/active-context.md`) to match `main` code reality (shared-skills coverage
-  for `agy`/`muse`, offline `/ai-budget` behavior, `--features dashboard`, exact
-  `POST /api/supervision/park-reply` and `veto` scope, and RFC 6265 loopback
-  cookie boundaries).
-- Rebrand public installer URLs (`get.sh`, `PA2S_REPO=malemi/pa2s`) and user
-  documentation to `pa2s`, and add the GitHub Pages landing page (`docs/index.html`)
-  with pop-editorial SVG visuals (`docs/assets/`).
+  read-only board `veto` gate, observation-mode refusal, and generation/target
+  validation to convergence-review interventions (`review.deliver()` + `_fence()`),
+  preserve `XDG_STATE_HOME` and `MRCALL_KIT_BOARD_HOME` in cron commands and
+  keep preexisting active bindings/tasks untouched on cron failure, refuse
+  schema-2 cross-runtime bindings in `cron.activate(..., dry_run=True)` and
+  target UUID collisions in `Store.bind()`, isolate message keys and
+  `observe.refresh(..., key_by_runtime=True)` across colliding runtimes, preserve
+  accumulated spend across target replacement (`retired_spend`) and validate
+  `task-update`/`task-create` targets before observing sessions, require fresh
+  non-stale `allowance` readings in `observe_session`/`_measurable()`, order
+  `Ledger.replace_claims` after SQLite audit validation, and enforce dashboard
+  `operator_channel` CLI resume refusal, fresh repeated `question_id`, and
+  one-shot task reactivation.
+- Harden local `dashboard` (`shared/dashboard/`, `shared/scripts/dashboard.py`):
+  use supervision's private venv (`runtime.python_interpreter` /
+  `site_packages_dir`, evicting older non-venv `websockets` modules and handling
+  `ModuleNotFoundError`) for Codex launches and cron, propagate explicit
+  `--board-home` into cron launch environments, isolate `POST
+  /api/supervision/preview` via online SQLite `backup()` and a temp ledger,
+  validate `task.supervisor_id` / `task.target_ids` before session probes,
+  activate cron before task creation so failures stay retryable and
+  non-destructive, require strict boolean `activate_cron`, compute returned
+  `authority` from the persisted mandate, include `retired_spend` in read-only
+  spend summaries, serve `read_board()` in pure stdlib `?mode=ro` and degrade
+  independently across `recall`, `board`, and `supervision` on `GET
+  /api/overview`, render `park.request` (`completed`, `item`, `cites`,
+  `questions`, `recommendation`) safely via `textContent`, preserve symlink
+  install roots across `start_daemon`, enforce single-instance `fcntl.flock` +
+  race-safe `stop_dashboard`, and return HTTP `401` cleanly for non-ASCII
+  tokens.
+- Reconcile documentation, landing site, SVG visuals, and work trace
+  (`README.md`, `docs/`, `docs/index.html`, `docs/assets/`, `shared/skills/`,
+  `docs/briefs/2026-12-16-v9161-hardening-and-docs.md`,
+  `docs/execution-plans/2026-12-16-v9161-hardening-and-docs.md`) to match
+  `main` code reality (`pa2s` repo/installer URLs, token-only mixed-runtime
+  limits, native continuity scope across Claude Code / Codex / OpenCode,
+  `agy`/`muse` shared-skills coverage, offline `/ai-budget`, and `--features
+  dashboard`), and add the GitHub Pages landing site (`docs/index.html`,
+  `docs/assets/`).
 
 ## v9.16.0 — 2026-12-16
 

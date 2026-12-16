@@ -33,14 +33,18 @@ keeping `memory` dormant by default); client capabilities live in
 
 The supervision controller, debugger role, opt-in shared `board`, and opt-in
 local `dashboard` (`board-and-dashboard.md`,
-[delivery plan](execution-plans/2026-12-16-shared-board-and-dashboard.md)) are
+[delivery plan](execution-plans/2026-12-16-shared-board-and-dashboard.md),
+[v9.16.1 hardening plan](execution-plans/2026-12-16-v9161-hardening-and-docs.md)) are
 shipped on `main`. Python observes Codex and Claude Code across
 same-runtime or mixed schema-3 bindings (`target_runtimes`), checks active board
 `veto` markers read-only before `intervene` and convergence-review interventions
-(`review.deliver()`), supports `operator_channel: {"kind": "dashboard"}` via
-`POST /api/supervision/park-reply`, keeps a trigger clock, measures closures and
-spend (`tokens`-only across mixed runtimes; atomic `replace_claims` and
-`task-update` baselines), records every kit message in the account ledger, and
+(`review.deliver()`), enforces `operator_channel: {"kind": "dashboard"}` via
+`POST /api/supervision/park-reply` (blocking CLI `task-state` resume on parked
+dashboard tasks), keeps a trigger clock, preserves `retired_spend` across target
+replacements, measures closures and `tokens`-only spend across mixed runtimes,
+validates targets/bindings before session reads and claims atomically
+(`replace_claims`), requires current non-stale `allowance` snapshots for
+`allowance_percent`, records every kit message in the account ledger, and
 refuses unsupported results, sends, or parks; `supervision.md` states what it
 enforces and what a model judges. Schema 1 (read/stop-only) and Schema 2
 (single-runtime) state roots stay active without migration. Opt-in `board`
@@ -48,10 +52,12 @@ isolates peer SQLite (`0700`/`0600`, `fcntl.flock` WAL init, `recursive_triggers
 append-only enforcement, WAL-safe `mode=ro`/`immutable=1` reads, canonical repo
 resolution across worktrees) from `doc-harness`; opt-in `dashboard` binds
 `127.0.0.1` with ephemeral bearer auth, `HttpOnly; SameSite=Strict` and
-`X-PA2S-CSRF`, strict CSP with `textContent` rendering, standalone zero-file
-`?mode=ro` SQLite reads, isolated temp-ledger preview and non-spawning supervision
-launch (using supervision's private venv for Codex), single-instance flock,
-and `uninstall.sh` shutdown. Deterministic CLI/HTTP/install suites, isolated XDG
+`X-PA2S-CSRF`, strict CSP with `textContent` rendering (including park `item`,
+`cites`, `completed`, `questions`, and `positions`), standalone zero-file
+`?mode=ro` SQLite reads with per-section `/api/overview` error degradation,
+isolated temp-ledger preview and non-spawning supervision launch (propagating
+`--board-home` and loading supervision's private `websockets==16.1` venv before
+system packages), single-instance flock, and `uninstall.sh` shutdown. Deterministic CLI/HTTP/install suites, isolated XDG
 install/board/dashboard/uninstall trials, local supervision replays, passive
 Codex 0.169.0 reads, a Claude 2.1.323 adapter probe, and non-spawning CLI probes
 (`claude` 2.1.323 and `codex` 0.177.4 `supports_interrupt`, `codex app-server`

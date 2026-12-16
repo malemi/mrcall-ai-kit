@@ -38,21 +38,23 @@ def log(store, session_id, kind, data, now):
     store.conn.execute('INSERT INTO observations(at,session_id,kind,data) VALUES(?,?,?,?)', (now, session_id, kind, json.dumps(data, allow_nan=False)))
 
 
-def store_messages(store, session_id, messages, now):
+def store_messages(store, session_id, messages, now, runtime=None):
     """Record user messages not yet stored, each with its origin; return the new ones."""
     ledger = store.ledger()
     known = ledger.known([message['client_id'] for message in messages if message.get('client_id')])
     epoch = ledger.epoch()
     fresh = []
+    prefix = f'{runtime}:' if (runtime and runtime != 'codex') else ''
     for message in messages:
-        if store.conn.execute('SELECT 1 FROM messages WHERE session_id=? AND id=?', (session_id, message['id'])).fetchone():
+        stored_id = prefix + message['id']
+        if store.conn.execute('SELECT 1 FROM messages WHERE session_id=? AND id=?', (session_id, stored_id)).fetchone():
             continue
         origin, rule = classify(message, known, epoch)
-        ref = reference(session_id, message['id']) if origin == 'operator' else None
+        ref = reference(session_id, stored_id) if origin == 'operator' else None
         store.conn.execute('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?)',
-                           (session_id, message['id'], message.get('turn_id'), message.get('client_id'), message.get('at'), origin, ref, message['text'], now))
-        log(store, session_id, 'message', {'id': message['id'], 'origin': origin, 'rule': rule, 'ref': ref}, now)
-        fresh.append({'id': message['id'], 'origin': origin, 'rule': rule, 'ref': ref, 'at': message.get('at'), 'turn_id': message.get('turn_id')})
+                           (session_id, stored_id, message.get('turn_id'), message.get('client_id'), message.get('at'), origin, ref, message['text'], now))
+        log(store, session_id, 'message', {'id': message['id'], 'stored_id': stored_id, 'origin': origin, 'rule': rule, 'ref': ref}, now)
+        fresh.append({'id': message['id'], 'stored_id': stored_id, 'origin': origin, 'rule': rule, 'ref': ref, 'at': message.get('at'), 'turn_id': message.get('turn_id')})
     return fresh
 
 
@@ -94,11 +96,12 @@ def observe_session(store, transport, session_id, runtime, now, workers_since=No
         snapshot['running_turn'] = None
     if ended:
         snapshot['last_turn'] = {'id': ended[-1]['id'], 'status': ended[-1]['status'], 'completed_at': ended[-1].get('completed_at')}
-    for key in ('usage', 'allowance'):
-        if seen.get(key):
-            snapshot[key] = seen[key]
-    if 'allowance' in unknown:
+    if seen.get('usage'):
+        snapshot['usage'] = seen['usage']
+    if 'allowance' in unknown or not seen.get('allowance'):
         snapshot.pop('allowance', None)
+    else:
+        snapshot['allowance'] = seen['allowance']
     workers = dict(previous.get('workers') or {})
     for worker in seen.get('workers') or []:
         workers[worker['id']] = {'usage': worker.get('usage') or (workers.get(worker['id']) or {}).get('usage'), 'created_at': worker.get('created_at')}
@@ -106,7 +109,7 @@ def observe_session(store, transport, session_id, runtime, now, workers_since=No
     after = session_state(snapshot)
     changed = []
     with store.transaction():
-        fresh = store_messages(store, session_id, [] if 'messages' in unknown else (seen.get('messages') or []), now)
+        fresh = store_messages(store, session_id, [] if 'messages' in unknown else (seen.get('messages') or []), now, runtime=runtime)
         if row is not None:
             for turn in running:
                 if not held or held['id'] != turn['id']:
@@ -403,10 +406,10 @@ def baseline(store, transport, binding, data, now):
     return usage
 
 
-def scan_history(store, transport, session_id, history_turns, now):
+def scan_history(store, transport, session_id, history_turns, now, runtime=None):
     """Read further back than the stored cursor, to bring an older operator message into the registry."""
     seen = transport.observe(session_id, cursor=None, history_turns=history_turns)
     if 'messages' in (seen.get('unknown') or []):
         raise StoreError('the history of ' + session_id + ' could not be read; nothing was added to the registry')
     with store.transaction():
-        return store_messages(store, session_id, seen.get('messages') or [], now)
+        return store_messages(store, session_id, seen.get('messages') or [], now, runtime=runtime)

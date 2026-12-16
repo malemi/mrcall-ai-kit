@@ -8,14 +8,14 @@ import time
 sys.dont_write_bytecode = True
 
 if __package__:
-    from .store import CURRENT_CONTRACTS, Store, StoreError, default_state_dir, identity, number, text
+    from .store import CURRENT_CONTRACTS, TERMINAL, Store, StoreError, default_state_dir, identity, number, object_value, strings, text
     from .scheduler import Scheduler, native_transport, execution_read, transport_read, reconcile_execution
     from .cron import activate, deactivate, deactivate_owned
     from .harness import inspect as harness_inspect
     from .control import intervene, intervention_status, session_read, reconcile_intervention, current_execution, notice
     from . import authority, ledger as ledger_module, observe
 else:
-    from store import CURRENT_CONTRACTS, Store, StoreError, default_state_dir, identity, number, text
+    from store import CURRENT_CONTRACTS, TERMINAL, Store, StoreError, default_state_dir, identity, number, object_value, strings, text
     from scheduler import Scheduler, native_transport, execution_read, transport_read, reconcile_execution
     from cron import activate, deactivate, deactivate_owned
     from harness import inspect as harness_inspect
@@ -41,6 +41,12 @@ def create_task(store, transport_for, data, dry_run=False):
     binding = store.binding(text(data.get('supervisor_id'), 'supervisor_id'))
     if binding['status'] != 'active':
         raise StoreError('binding is detached')
+    mode = data.get('mode')
+    if mode not in ('completion', 'observation'):
+        raise StoreError('mode must be completion or observation')
+    targets = [identity(x, 'target_id') for x in strings(data.get('target_ids', []), 'target_ids', nonempty=mode == 'completion')]
+    if not set(targets).issubset(binding['target_ids']):
+        raise StoreError('task target is outside the exact binding')
     op_sid, op_ch = store._operator_channel(data, binding)
     if data.get('board_project') is not None and store.schema_version < 3:
         raise StoreError('this state root uses schema 2 and does not support board_project: use a new state root (--state-dir)')
@@ -67,16 +73,31 @@ def create_task(store, transport_for, data, dry_run=False):
 
 
 def update_task_cli(store, transport_for, data):
-    """Observe newly added targets before updating a task so spend baselines stay complete."""
+    """Validate target changes, observe old + newly added targets, and update the task."""
     store.current()
     task_id = text(data.get('id'), 'id')
-    changes = data.get('changes')
+    revision = number(data.get('revision'), 'revision')
+    changes = object_value(data.get('changes'), 'changes')
+    allowed = {'instruction', 'target_ids', 'acceptance', 'scope', 'limits', 'harness', 'interval_seconds', 'next_run_at',
+               'operator_session_id', 'operator_channel', 'board_project', 'ask_first', 'statements'}
+    if not changes or set(changes) - allowed:
+        raise StoreError('unknown or empty task changes')
+    old = store.task(task_id)
+    if old['revision'] != revision:
+        raise StoreError('revision conflict')
+    if old['status'] in TERMINAL:
+        raise StoreError('terminal task cannot be updated')
+    if old.get('contract') not in CURRENT_CONTRACTS:
+        raise StoreError('unsupported task contract')
+    binding = store.binding(old['supervisor_id'])
+    if binding['status'] != 'active':
+        raise StoreError('binding is detached')
     baseline = None
-    if isinstance(changes, dict) and 'target_ids' in changes:
-        old = store.task(task_id)
-        binding = store.binding(old['supervisor_id'])
-        new_targets = [x for x in changes.get('target_ids') or [] if isinstance(x, str)]
-        merged = dict(old, target_ids=new_targets)
+    if 'target_ids' in changes:
+        new_targets = [identity(x, 'target_id') for x in strings(changes.get('target_ids'), 'target_ids', nonempty=old['mode'] == 'completion')]
+        if not set(new_targets).issubset(binding['target_ids']):
+            raise StoreError('task target is outside the exact binding')
+        merged = dict(old, target_ids=list(dict.fromkeys([*old['target_ids'], *new_targets])))
         baseline = observe.baseline(store, transport_for, binding, merged, time.time())
     return store.update_task(data, baseline=baseline)
 
@@ -103,7 +124,7 @@ def registry_scan(store, transport_for, data):
     if data.get('history_turns') is not None:
         turns = number(data['history_turns'], 'history_turns')
         for session_id in sessions:
-            added[session_id] = len(observe.scan_history(store, extra_map[session_id][1], session_id, turns, now))
+            added[session_id] = len(observe.scan_history(store, extra_map[session_id][1], session_id, turns, now, runtime=extra_map[session_id][0]))
     return {'sessions': {session_id: {'state': result['state'], 'failed': result.get('failed'), 'unknown': result['snapshot'].get('unknown', [])}
                          for session_id, result in seen.items()},
             'older_messages_added': added, 'registry': store.registry(), 'ledger': store.ledger_path}

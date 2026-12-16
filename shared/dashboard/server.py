@@ -430,6 +430,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         allowed_roots=launch_allowed,
                         transport_for=self.state.transport_for,
                         env=self.state.env,
+                        board_home=self.state.board_home,
                     )
                 else:
                     return self._send_json(404, {'ok': False, 'error': f'unknown endpoint: {path}'})

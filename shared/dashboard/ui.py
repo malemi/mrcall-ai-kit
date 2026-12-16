@@ -266,6 +266,10 @@ APP_JS = """(function () {
   function renderRecall(recall) {
     var container = document.getElementById('recall-list');
     clear(container);
+    if (recall.error) {
+      container.appendChild(el('div', 'err', 'Recall unavailable: ' + recall.error));
+      return;
+    }
     if (!recall.projects.length) {
       container.appendChild(el('p', 'muted', 'No recall project stores discovered.'));
       return;
@@ -290,6 +294,10 @@ APP_JS = """(function () {
   function renderBoard(board) {
     var container = document.getElementById('board-feed');
     clear(container);
+    if (board.error) {
+      container.appendChild(el('div', 'err', 'Board unavailable: ' + board.error));
+      return;
+    }
     if (!board.exists) {
       container.appendChild(el('p', 'muted', 'Board database not initialized yet.'));
       return;
@@ -352,6 +360,10 @@ APP_JS = """(function () {
   function renderSupervision(sup) {
     var container = document.getElementById('supervision-list');
     clear(container);
+    if (sup.error) {
+      container.appendChild(el('div', 'err', 'Supervision unavailable: ' + sup.error));
+      return;
+    }
     if (!sup.roots.length) {
       container.appendChild(el('p', 'muted', 'No supervision state roots discovered.'));
       return;
@@ -377,6 +389,12 @@ APP_JS = """(function () {
         var req = park.request || {};
         if (req.completed) {
           prow.appendChild(el('div', 'muted', 'State: ' + req.completed));
+        }
+        if (req.item) {
+          prow.appendChild(el('div', 'muted', 'Ask-first item: ' + req.item));
+        }
+        if ((req.cites || []).length) {
+          prow.appendChild(el('div', 'muted', 'Cites: ' + req.cites.join(', ')));
         }
         (req.questions || []).forEach(function (q, qidx) {
           var qbox = el('div', 'entry');

@@ -983,6 +983,215 @@ class SupervisionCrossRuntimeTests(unittest.TestCase):
         finally:
             dash_root.close()
 
+    def test_v9161_review_remediation_invariants(self):
+        import cli as sup_cli
+        import cron as cron_mod
+        import observe as observe_module
+
+        SUP_A = '77777777-7777-4777-8777-777777777777'
+        TGT_A = '88888888-8888-4888-8888-888888888888'
+        TGT_B = '99999999-9999-4999-8999-999999999999'
+        EXT_SID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        EXT_SUP = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        now = time.time()
+
+        # Findings 1–5 + 7 in one isolated store
+        root1 = Path(self.tmp.name) / 's3-remed-1'
+        board1 = Path(self.tmp.name) / 'board-remed-1'
+        repo1 = Path(self.tmp.name) / 'repo-remed-1'
+        repo1.mkdir()
+        subprocess.run(['git', 'init', '-q', str(repo1)], check=True)
+        store = Store(root1)
+        try:
+            t_cc = FakeTransport('claude', {SUP_A, EXT_SUP})
+            t_cx = FakeTransport('codex', {TGT_A, TGT_B, EXT_SID})
+            transports = {'claude': t_cc, 'codex': t_cx}
+            b_def = {'id': 'b-rem', 'supervisor': {'runtime': 'claude', 'session_id': SUP_A},
+                     'targets': [{'runtime': 'codex', 'session_id': TGT_A}, {'runtime': 'codex', 'session_id': TGT_B}]}
+            store.bind(b_def)
+            op = store.record_dashboard_mandate_message('Complete within 50000 tokens.')
+            t_cc.states[SUP_A]['usage'] = dict(ZERO_USAGE)
+            t_cx.states[TGT_A]['usage'] = {'total': 0, 'input': 0, 'cached_input': 0, 'output': 0}
+            t_cx.states[TGT_B]['usage'] = {'total': 0, 'input': 0, 'cached_input': 0, 'output': 0}
+            task = store.create_task({
+                'id': 't-rem', 'supervisor_id': 'b-rem', 'mode': 'completion',
+                'target_ids': [TGT_A], 'operator_channel': {'kind': 'dashboard'},
+                'operator_session_id': 'dashboard', 'instruction': 'Remediate', 'scope': 'Repo',
+                'board_project': str(repo1),
+                'acceptance': [{'text': 'Done', 'owner': TGT_A}],
+                'statements': [op['ref']],
+                'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000, 'cites': [op['ref']]}},
+            }, baseline={SUP_A: ZERO_USAGE, TGT_A: ZERO_USAGE})
+
+            # Finding 1: cron.activate() failure on an already-active binding keeps preexisting binding/task active
+            def failing_cron_runner(cmd, **kw):
+                if '-l' in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                return subprocess.CompletedProcess(cmd, 1, '', 'crontab write failed')
+
+            bad_cron = cron_mod.Cron(root1, runner=failing_cron_runner)
+            with self.assertRaisesRegex(StoreError, 'cannot install crontab'):
+                cron_mod.activate(store, lambda rt: transports[rt], b_def, cron=bad_cron, claude_path='/bin/sh')
+            self.assertEqual(store.binding('b-rem')['status'], 'active')
+            self.assertEqual(store.task('t-rem')['status'], 'active')
+            self.assertEqual(store.ledger().holder(TGT_A)['task_id'], 't-rem')
+
+            # Finding 2: actor="" error inside update_task leaves existing TGT_A claim untouched
+            with self.assertRaisesRegex(StoreError, 'actor'):
+                store.update_task({
+                    'id': 't-rem', 'revision': store.task('t-rem')['revision'],
+                    'actor': '',
+                    'changes': {'target_ids': [TGT_B], 'acceptance': [{'text': 'Done B', 'owner': TGT_B}]},
+                }, baseline={TGT_B: ZERO_USAGE})
+            self.assertEqual(store.ledger().holder(TGT_A)['task_id'], 't-rem')
+
+            # Finding 4 + 3 setup: TGT_A spends 49,999 tokens + pending vetoed review -> replace TGT_A with TGT_B
+            with SharedBoardStore(board1) as bstore:
+                veto_entry = bstore.veto(str(repo1.resolve()), 'codex', TGT_A, 'Hold A review')
+            with store.transaction():
+                store._state('t-rem', review_message={'review_id': 'rev-a', 'target': TGT_A, 'text': 'Stale A', 'generation': store.task('t-rem')['generation']})
+            with mock.patch.dict(os.environ, {'MRCALL_KIT_BOARD_HOME': str(board1)}):
+                self.assertIsNone(review.deliver(store, lambda rt: transports[rt], store.task('t-rem'), now=now))
+
+            t_cx.states[TGT_A]['usage'] = {'total': 49999, 'input': 49999, 'cached_input': 0, 'output': 0}
+            observe_module.observe_session(store, t_cx, TGT_A, 'codex', now + 1)
+
+            # Finding 7: cli.update_task_cli rejects foreign target BEFORE observing EXT_SID
+            t_cx.states[EXT_SID]['messages'] = [{'id': 'leak-m1', 'turn_id': 't1', 'at': now + 2, 'text': 'Do not observe me'}]
+            with self.assertRaisesRegex(StoreError, 'outside the exact binding'):
+                sup_cli.update_task_cli(store, lambda b: transports[b['runtime']], {
+                    'id': 't-rem', 'revision': store.task('t-rem')['revision'],
+                    'changes': {'target_ids': [EXT_SID], 'acceptance': [{'text': 'Leak', 'owner': EXT_SID}]},
+                })
+            self.assertEqual(store.conn.execute('SELECT count(*) FROM messages WHERE session_id=?', (EXT_SID,)).fetchone()[0], 0)
+
+            # Valid replacement of TGT_A -> TGT_B retires 49,999 and clears review_message
+            updated = sup_cli.update_task_cli(store, lambda b: transports[b['runtime']], {
+                'id': 't-rem', 'revision': store.task('t-rem')['revision'],
+                'changes': {'target_ids': [TGT_B], 'acceptance': [{'text': 'Done B', 'owner': TGT_B}]},
+            })
+            self.assertIsNone(store.counters('t-rem')['state'].get('review_message'))
+
+            # Lift veto + inject stale review_message targeting removed TGT_A -> review.deliver refuses
+            with SharedBoardStore(board1) as bstore:
+                bstore.lift('operator', 'op-1', veto_entry['id'], 'Lifted')
+            with store.transaction():
+                store._state('t-rem', review_message={'review_id': 'rev-a2', 'target': TGT_A, 'text': 'Should refuse', 'generation': updated['generation']})
+            with mock.patch.dict(os.environ, {'MRCALL_KIT_BOARD_HOME': str(board1)}):
+                self.assertEqual(review.deliver(store, lambda rt: transports[rt], store.task('t-rem'), now=now + 3), 'not-delivered')
+            self.assertFalse(any(c[:3] == ('send', 'codex', TGT_A) for c in t_cx.calls))
+
+            # Post-removal spending on TGT_A (+5000) is NOT counted, while TGT_B (+10) reaches 50009 >= 50000 ceiling
+            t_cx.states[TGT_A]['usage'] = {'total': 54999, 'input': 54999, 'cached_input': 0, 'output': 0}
+            t_cx.states[TGT_B]['usage'] = {'total': 10, 'input': 10, 'cached_input': 0, 'output': 0}
+            observe_module.observe_session(store, t_cx, TGT_A, 'codex', now + 4)
+            observe_module.observe_session(store, t_cx, TGT_B, 'codex', now + 4)
+            spend_now = store.spend(store.task('t-rem'))
+            self.assertEqual(spend_now['lower_bound'], 50009)
+            self.assertTrue(any(l['limit'] == 'spend' for l in store.limits_reached(store.task('t-rem'), now + 4)))
+
+            # Finding 5: CLI task-state resume is refused for dashboard parks (both challenging & parked)
+            t_cc.states[SUP_A]['messages'] = [{'id': 'cli-r1', 'turn_id': 't1', 'at': now + 5, 'text': 'Resume via CLI'}]
+            observe_module.observe_session(store, t_cc, SUP_A, 'claude', now + 5)
+            cli_ref = store.registry(SUP_A)[0]['ref']
+            with store.transaction():
+                pk_id = store._park_insert(
+                    store.task('t-rem'),
+                    {'reason': 'operator-input', 'request': {'questions': [{'matter': 'Choose?', 'options': ['A', 'B'], 'recommendation': 'A'}], 'completed': 'Done', 'cites': []}},
+                    None,
+                    'supervisor',
+                )
+            with self.assertRaisesRegex(StoreError, 'POST /api/supervision/park-reply'):
+                store.task_state({'id': 't-rem', 'revision': store.task('t-rem')['revision'], 'action': 'resume', 'reason': 'cli bypass', 'cites': [cli_ref]})
+            with store.transaction():
+                store.conn.execute("UPDATE parks SET status='parked' WHERE id=?", (pk_id,))
+            with self.assertRaisesRegex(StoreError, 'POST /api/supervision/park-reply'):
+                store.task_state({'id': 't-rem', 'revision': store.task('t-rem')['revision'], 'action': 'resume', 'reason': 'cli bypass', 'cites': [cli_ref]})
+
+            store.task_state({'id': 't-rem', 'revision': store.task('t-rem')['revision'], 'action': 'cancel', 'reason': 'cleanup'})
+        finally:
+            store.close()
+
+        # Finding 6: schema-2 target UUID collision rejected on bind() + runtime-scoped message persistence on colliding UUID
+        s2_root = Path(self.tmp.name) / 's2-col-target'
+        _make_schema2_root(s2_root)
+        s2_store = Store(s2_root)
+        try:
+            s2_store.bind({'id': 'b-s2-cc', 'runtime': 'claude', 'session_id': SUP_A, 'target_ids': [TGT_A]})
+            with self.assertRaisesRegex(StoreError, 'already bound under runtime claude'):
+                s2_store.bind({'id': 'b-s2-cx', 'runtime': 'codex', 'session_id': TGT_B, 'target_ids': [TGT_A]})
+        finally:
+            s2_store.close()
+
+        msg_root = Path(self.tmp.name) / 's3-msg-iso'
+        m_store = Store(msg_root)
+        try:
+            m_cc = FakeTransport('claude', {SUP_A})
+            m_cx = FakeTransport('codex', {SUP_A})
+            m_cc.states[SUP_A]['messages'] = [{'id': 'same-id', 'turn_id': 't1', 'at': now + 10, 'text': 'From claude'}]
+            m_cx.states[SUP_A]['messages'] = [{'id': 'same-id', 'turn_id': 't1', 'at': now + 10, 'text': 'From codex'}]
+            m_cc.states[SUP_A]['usage'] = ZERO_USAGE
+            m_cx.states[SUP_A]['usage'] = {'total': 77, 'input': 77, 'cached_input': 0, 'output': 0}
+            observe_module.refresh(
+                m_store,
+                lambda b: {'claude': m_cc, 'codex': m_cx}[b['runtime']],
+                [SUP_A],
+                now + 10,
+                extra_runtime={SUP_A: ('claude', m_cc, None)},
+                key_by_runtime=True,
+            )
+            observe_module.refresh(
+                m_store,
+                lambda b: {'claude': m_cc, 'codex': m_cx}[b['runtime']],
+                [SUP_A],
+                now + 11,
+                extra_runtime={SUP_A: ('codex', m_cx, None)},
+                key_by_runtime=True,
+            )
+            rows = m_store.conn.execute('SELECT id, text FROM messages WHERE session_id=? ORDER BY id', (SUP_A,)).fetchall()
+            self.assertEqual([(r['id'], r['text']) for r in rows], [('claude:same-id', 'From claude'), ('same-id', 'From codex')])
+            self.assertEqual(m_store.session(SUP_A, runtime='claude')['usage']['total'], 0)
+            self.assertEqual(m_store.session(SUP_A, runtime='codex')['usage']['total'], 77)
+        finally:
+            m_store.close()
+
+        # Finding 8: stale/missing allowance snapshots refused by _measurable()
+        allow_root = Path(self.tmp.name) / 's3-allow-stale'
+        a_store = Store(allow_root)
+        try:
+            a_cx = FakeTransport('codex', {SUP_A, TGT_A})
+            a_cx.states[SUP_A]['usage'] = ZERO_USAGE
+            a_cx.states[TGT_A]['usage'] = ZERO_USAGE
+            a_store.bind({'id': 'b-alw', 'runtime': 'codex', 'session_id': SUP_A, 'target_ids': [TGT_A]})
+            observe_module.refresh(a_store, lambda b: a_cx, [SUP_A, TGT_A], now + 20, extra_runtime=('codex', a_cx, None))
+            # Clear allowance without marking unknown -> stale prior allowance is cleared cleanly and _measurable refuses
+            a_cx.states[TGT_A]['allowance'] = None
+            observe_module.refresh(a_store, lambda b: a_cx, [SUP_A, TGT_A], now + 21, extra_runtime=('codex', a_cx, None))
+            mop = a_store.record_dashboard_mandate_message('10 percent')
+            with self.assertRaisesRegex(StoreError, 'allowance window'):
+                a_store.create_task({
+                    'id': 't-alw1', 'supervisor_id': 'b-alw', 'mode': 'observation', 'target_ids': [TGT_A],
+                    'operator_channel': {'kind': 'dashboard'}, 'operator_session_id': 'dashboard',
+                    'instruction': 'Observe', 'scope': 'Repo', 'acceptance': [{'text': 'Observe'}],
+                    'statements': [mop['ref']],
+                    'limits': {'spend': {'unit': 'allowance_percent', 'target': 5, 'ceiling': 10, 'cites': [mop['ref']]}},
+                })
+            # Restore allowance then fail a read (stale_since set) -> _measurable still refuses
+            a_cx.states[TGT_A]['allowance'] = {'used_percent': 10, 'resets_at': now + 3600, 'at': now + 22}
+            observe_module.refresh(a_store, lambda b: a_cx, [SUP_A, TGT_A], now + 22, extra_runtime=('codex', a_cx, None))
+            a_cx.root_ids.remove(TGT_A)
+            observe_module.refresh(a_store, lambda b: a_cx, [SUP_A, TGT_A], now + 23, extra_runtime=('codex', a_cx, None))
+            with self.assertRaisesRegex(StoreError, 'allowance window'):
+                a_store.create_task({
+                    'id': 't-alw2', 'supervisor_id': 'b-alw', 'mode': 'observation', 'target_ids': [TGT_A],
+                    'operator_channel': {'kind': 'dashboard'}, 'operator_session_id': 'dashboard',
+                    'instruction': 'Observe', 'scope': 'Repo', 'acceptance': [{'text': 'Observe'}],
+                    'statements': [mop['ref']],
+                    'limits': {'spend': {'unit': 'allowance_percent', 'target': 5, 'ceiling': 10, 'cites': [mop['ref']]}},
+                })
+        finally:
+            a_store.close()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -157,11 +157,14 @@ def activate(store, transport, data, cron=None, dry_run=False, codex_path=None, 
     preview = cron.apply(True, dry_run=True, **paths)
     if dry_run:
         return preview
+    prev_row = store.conn.execute('SELECT status FROM bindings WHERE id=?', (norm['id'],)).fetchone()
+    was_active = bool(prev_row and prev_row['status'] == 'active')
     binding = store.bind(data)
     try:
         installed = cron.apply(True, **paths)
     except Exception:
-        store.detach({'id': binding['id'], 'reason': 'cron activation failed'})
+        if not was_active:
+            store.detach({'id': binding['id'], 'reason': 'cron activation failed'})
         raise
     return {'binding': binding, 'cron': installed}
 

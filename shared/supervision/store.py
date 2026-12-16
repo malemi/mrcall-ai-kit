@@ -387,8 +387,11 @@ class Store:
         now = time.time()
         with self.transaction():
             existing_by_sid = {}
-            for brow in self.conn.execute('SELECT id, runtime, session_id FROM bindings WHERE id!=?', (binding_id,)).fetchall():
+            for brow in self.conn.execute('SELECT id, runtime, session_id, target_ids FROM bindings WHERE id!=?', (binding_id,)).fetchall():
                 existing_by_sid[brow['session_id']] = brow['runtime']
+                if self.schema_version < 3:
+                    for tid in json.loads(brow['target_ids']):
+                        existing_by_sid[tid] = brow['runtime']
             if self.schema_version >= 3:
                 for prow in self.conn.execute('SELECT session_id, runtime FROM binding_participants WHERE binding_id!=?', (binding_id,)).fetchall():
                     existing_by_sid[prow['session_id']] = prow['runtime']
@@ -653,7 +656,8 @@ class Store:
         runtimes = {by_sid.get(s, binding['runtime']) for s in spenders}
         if len(runtimes) > 1 or 'claude' in runtimes:
             raise StoreError('no allowance window is shared across mixed or Claude runtimes, so allowance_percent is refused: give the spend limit in tokens')
-        if not all((self.session(session, runtime=by_sid.get(session, binding['runtime'])) or {}).get('allowance') for session in spenders):
+        if not all((snap := (self.session(session, runtime=by_sid.get(session, binding['runtime'])) or {})).get('allowance')
+                   and not snap.get('stale_since') and 'allowance' not in snap.get('unknown', []) for session in spenders):
             raise StoreError('every spending session of this task must report an allowance window for allowance_percent; give the spend limit in tokens')
 
     def preview_task(self, data):
@@ -668,6 +672,7 @@ class Store:
         self.current()
         task_id = text(data.get('id'), 'id')
         binding_id = text(data.get('supervisor_id'), 'supervisor_id')
+        actor = text(data.get('actor', 'operator'), 'actor')
         interval = data.get('interval_seconds', 600)
         if interval is not None:
             number(interval, 'interval_seconds')
@@ -693,7 +698,7 @@ class Store:
                 if usage:
                     self.conn.execute('INSERT INTO baselines VALUES(?,?,?)', (task_id, session, json.dumps(usage)))
             self.trigger(task_id, 'activated', {})
-            self.audit('task-create', task_id, payload, data.get('actor', 'operator'))
+            self.audit('task-create', task_id, payload, actor)
             self._claim(task_id, payload)
         return self.task(task_id)
 
@@ -703,7 +708,7 @@ class Store:
         if not self.legacy:
             # Triggers a fenced assessment held go back to pending: the observation is still owed a judgment.
             self.conn.execute("UPDATE triggers SET execution_id=NULL WHERE task_id=? AND execution_id IN (SELECT id FROM executions WHERE task_id=? AND status IN ('pending','claimed','running','delivered','sending','uncertain','not-delivered','unhealthy'))", (task_id, task_id))
-            self._state(task_id, limit_grace=None)
+            self._state(task_id, limit_grace=None, review_message=None)
         self.conn.execute("UPDATE executions SET status='invalidated', finished_at=? WHERE task_id=? AND status IN ('pending','claimed','running','delivered','sending','uncertain','not-delivered','unhealthy')", (time.time(), task_id))
 
     def update_task(self, data, baseline=None):
@@ -711,6 +716,7 @@ class Store:
         task_id = text(data.get('id'), 'id')
         revision = number(data.get('revision'), 'revision')
         changes = object_value(data.get('changes'), 'changes')
+        actor = text(data.get('actor', 'operator'), 'actor')
         allowed = {'instruction', 'target_ids', 'acceptance', 'scope', 'limits', 'harness', 'interval_seconds', 'next_run_at',
                    'operator_session_id', 'operator_channel', 'board_project', 'ask_first', 'statements'}
         if not changes or set(changes) - allowed:
@@ -738,6 +744,34 @@ class Store:
                 payload.pop('board_project', None)
             self._measurable(payload, binding)
             by_sid = binding.get('participant_runtimes', {})
+            retired_spend = {key: (payload.get('retired_spend') or {}).get(key, 0) for key in USAGE}
+            retired_by_session = dict(payload.get('retired_by_session') or {})
+            retired_unknown = list(payload.get('retired_unknown') or [])
+            removed_targets = [sid for sid in old['target_ids'] if sid not in payload['target_ids'] and sid != binding['session_id']]
+            for sid in removed_targets:
+                rt = by_sid.get(sid, binding['runtime'])
+                snap = self.session(sid, runtime=rt) or {}
+                unreadable = bool(snap.get('stale_since')) or 'usage' in snap.get('unknown', [])
+
+                def retire_unit(ident, unit_usage, unit_unreadable):
+                    brow = self.conn.execute('SELECT usage FROM baselines WHERE task_id=? AND session_id=?', (task_id, ident)).fetchone()
+                    base = json.loads(brow['usage']) if brow else None
+                    if (unit_unreadable or not unit_usage or base is None) and ident not in retired_unknown:
+                        retired_unknown.append(ident)
+                    if unit_usage and base is not None:
+                        delta = {key: max(0, unit_usage[key] - base[key]) for key in USAGE}
+                        for key in USAGE:
+                            retired_spend[key] += delta[key]
+                        retired_by_session[ident] = retired_by_session.get(ident, 0) + delta['total']
+                    self.conn.execute('DELETE FROM baselines WHERE task_id=? AND session_id=?', (task_id, ident))
+
+                retire_unit(sid, snap.get('usage'), unreadable)
+                for wid, wrec in (snap.get('workers') or {}).items():
+                    retire_unit(wid, (wrec or {}).get('usage'), unreadable or 'workers' in snap.get('unknown', []))
+            if any(retired_spend.values()) or retired_by_session or retired_unknown:
+                payload['retired_spend'] = retired_spend
+                payload['retired_by_session'] = retired_by_session
+                payload['retired_unknown'] = retired_unknown
             baseline_map = dict(baseline or {})
             missing_spenders = []
             for sid in dict.fromkeys([binding['session_id'], *payload['target_ids']]):
@@ -767,9 +801,10 @@ class Store:
                               (due, interval, json.dumps(payload), time.time(), task_id))
             self._sync_items(task_id, payload['acceptance'])
             if old['status'] in ('active', 'blocked'):
-                self._claim(task_id, payload)
                 self.trigger(task_id, 'task-updated', {'changes': sorted(changes)})
-            self.audit('task-update', task_id, changes, data.get('actor', 'operator'))
+            self.audit('task-update', task_id, changes, actor)
+            if old['status'] in ('active', 'blocked'):
+                self._claim(task_id, payload)
         return self.task(task_id)
 
     def task_state(self, data):
@@ -780,6 +815,7 @@ class Store:
         if action not in states:
             raise StoreError('invalid task state action')
         reason = text(data.get('reason'), 'reason')
+        actor = text(data.get('actor', 'operator'), 'actor')
         evidence = strings(data.get('evidence', []), 'evidence')
         remaining = strings(data.get('remaining', []), 'remaining')
         if action == 'complete' and (not evidence or remaining):
@@ -802,8 +838,11 @@ class Store:
             payload = json.loads(self.conn.execute('SELECT payload FROM tasks WHERE id=?', (task_id,)).fetchone()[0])
             payload.update(reason=reason, evidence=evidence, remaining=remaining)
             park = None
-            parked = self.conn.execute("SELECT id,created_at FROM parks WHERE task_id=? AND status IN ('challenging','parked') ORDER BY created_at DESC", (task_id,)).fetchone() if current else None
+            parked = self.conn.execute("SELECT id,status,created_at FROM parks WHERE task_id=? AND status IN ('challenging','parked') ORDER BY created_at DESC", (task_id,)).fetchone() if current else None
+            is_dashboard = (payload.get('operator_channel') or {}).get('kind') == 'dashboard' or payload.get('operator_session_id') == 'dashboard'
             if parked and action == 'resume':
+                if is_dashboard:
+                    raise StoreError('dashboard-channel parks resume only via POST /api/supervision/park-reply once parked')
                 # A park ends with the operator's words: an operator message newer than the park, read by the tick or cited here.
                 authority, _ = modules()
                 cited = authority.cites(data.get('cites'), 'cites', self.registered, required=False)
@@ -829,23 +868,26 @@ class Store:
                               (states[action], json.dumps(payload), time.time(), task_id))
             if current:
                 if action == 'block':
-                    self._park_insert(self.task(task_id), park, None, data.get('actor', 'operator'), blocked=True)
+                    self._park_insert(self.task(task_id), park, None, actor, blocked=True)
                 elif action == 'resume':
                     if parked:
                         self.conn.execute("UPDATE parks SET status='resumed' WHERE task_id=? AND status IN ('challenging','parked')", (task_id,))
                         self.operator_spoke(task_id)
                         self.conn.execute('UPDATE counters SET abandoned=0 WHERE task_id=?', (task_id,))
                         self._state(task_id, reactivated_park=parked['id'], limit_grace=True, reactivation_results=0)
-                    self._claim(task_id, payload)
                     self.trigger(task_id, 'activated', {'resumed': True})
-                else:
+            self.audit('task-' + action, task_id, payload, actor)
+            if current:
+                if action == 'resume':
+                    self._claim(task_id, payload)
+                elif action != 'block':
                     self._release(task_id)
-            self.audit('task-' + action, task_id, payload, data.get('actor', 'operator'))
         return self.task(task_id)
 
     def detach(self, data):
         binding_id = text(data.get('id'), 'id')
         reason = text(data.get('reason'), 'reason')
+        actor = text(data.get('actor', 'operator'), 'actor')
         with self.transaction():
             binding = self.binding(binding_id)
             if binding['status'] == 'detached':
@@ -855,8 +897,9 @@ class Store:
             for row in ids:
                 self._fence(row['id'])
                 self.conn.execute("UPDATE tasks SET status='paused',revision=revision+1,generation=generation+1,updated_at=? WHERE id=?", (time.time(), row['id']))
+            self.audit('detach', binding_id, {'reason': reason, 'underlying_sessions_cancelled': False}, actor)
+            for row in ids:
                 self._release(row['id'])
-            self.audit('detach', binding_id, {'reason': reason, 'underlying_sessions_cancelled': False}, data.get('actor', 'operator'))
         return self.binding(binding_id)
 
     # ---- memory ----
@@ -963,17 +1006,18 @@ class Store:
         unit = limit['unit'] if limit else 'tokens'
         binding = self.binding(task['supervisor_id'])
         bases = {row['session_id']: json.loads(row['usage']) for row in self.conn.execute('SELECT * FROM baselines WHERE task_id=?', (task['id'],))}
-        total = dict.fromkeys(USAGE, 0)
-        by_session, unknown = {}, []
+        total = {key: (task.get('retired_spend') or {}).get(key, 0) for key in USAGE}
+        by_session = dict(task.get('retired_by_session') or {})
+        unknown = list(task.get('retired_unknown') or [])
 
         def add(ident, usage, unreadable):
             base = bases.get(ident)
-            if unreadable or not usage or base is None:
+            if (unreadable or not usage or base is None) and ident not in unknown:
                 unknown.append(ident)
             if not usage or base is None:
                 return
             delta = {key: max(0, usage[key] - base[key]) for key in USAGE}
-            by_session[ident] = delta['total']
+            by_session[ident] = by_session.get(ident, 0) + delta['total']
             for key in USAGE:
                 total[key] += delta[key]
 

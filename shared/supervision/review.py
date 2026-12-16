@@ -273,7 +273,7 @@ def apply_convergence(store, review, task, verdict, now=None):
             owner = store.conn.execute("SELECT owner FROM items WHERE task_id=? AND status='open' AND owner IS NOT NULL ORDER BY id", (task['id'],)).fetchone()
             target = owner[0] if owner else task['target_ids'][0]
         text = body + '\nShortest path: ' + verdict['shortest_path'] + ('\nCut: ' + '; '.join(verdict['cut']) if verdict['cut'] else '')
-        store._state(task['id'], review_message={'review_id': review['id'], 'target': target, 'text': text})
+        store._state(task['id'], review_message={'review_id': review['id'], 'target': target, 'text': text, 'generation': task['generation']})
         return {'effect': 'intervention', 'target': target}
 
 
@@ -288,6 +288,14 @@ def deliver(store, transport, task, now=None):
             store._state(task['id'], review_message=None)
             store.audit('review-message-refused', pending['review_id'],
                         {'task_id': task['id'], 'error': 'observation tasks receive no intervention'}, 'scheduler')
+        return 'not-delivered'
+    if pending.get('target') not in task['target_ids'] or (
+        pending.get('generation') is not None and pending['generation'] != task['generation']
+    ):
+        with store.transaction():
+            store._state(task['id'], review_message=None)
+            store.audit('review-message-refused', pending['review_id'],
+                        {'task_id': task['id'], 'error': 'stale review message or target removed from task'}, 'scheduler')
         return 'not-delivered'
     try:
         control.check_board_veto(task)

@@ -527,19 +527,19 @@ def _ro_task_spend(conn, schema_version, task_id, payload, binding):
     if schema_version < 2:
         return {'unit': unit, 'value': None, 'lower_bound': None, 'ceiling': limit.get('ceiling'), 'target': limit.get('target'), 'unknown': []}
 
-    total = dict.fromkeys(_USAGE_KEYS, 0)
-    by_session = {}
-    unknown = []
+    total = {key: (payload.get('retired_spend') or {}).get(key, 0) for key in _USAGE_KEYS}
+    by_session = dict(payload.get('retired_by_session') or {})
+    unknown = list(payload.get('retired_unknown') or [])
     bases = {row['session_id']: json.loads(row['usage']) for row in conn.execute('SELECT session_id, usage FROM baselines WHERE task_id=?', (task_id,)).fetchall()}
 
     def add(ident, usage, unreadable):
         base = bases.get(ident)
-        if unreadable or not usage or base is None:
+        if (unreadable or not usage or base is None) and ident not in unknown:
             unknown.append(ident)
         if not usage or base is None:
             return
         delta = {key: max(0, (usage.get(key) or 0) - (base.get(key) or 0)) for key in _USAGE_KEYS}
-        by_session[ident] = delta['total']
+        by_session[ident] = by_session.get(ident, 0) + delta['total']
         for key in _USAGE_KEYS:
             total[key] += delta[key]
 
@@ -695,10 +695,13 @@ def read_supervision(extra_dirs=None, project=None, env=None):
 
 def overview(supervision_state_dirs=None, board_home=None, project=None, env=None):
     """Combined read-only PA²S overview across recall, board, and supervision."""
-    recall = read_recall(project=project, env=env)
+    try:
+        recall = read_recall(project=project, env=env)
+    except (DashboardError, sqlite3.Error) as error:
+        recall = {'memory_home': str(default_memory_home(env)), 'project': project, 'projects': [], 'error': str(error)}
     try:
         board = read_board(board_home=board_home, project=project, env=env)
-    except DashboardError as error:
+    except (DashboardError, sqlite3.Error) as error:
         base = default_board_home(env) if board_home is None else _abs_no_follow(board_home)
         board = {
             'path': str(base / 'board.sqlite3'),
@@ -715,7 +718,10 @@ def overview(supervision_state_dirs=None, board_home=None, project=None, env=Non
             'recent_entries': [],
             'error': str(error),
         }
-    supervision = read_supervision(extra_dirs=supervision_state_dirs, project=project, env=env)
+    try:
+        supervision = read_supervision(extra_dirs=supervision_state_dirs, project=project, env=env)
+    except (DashboardError, sqlite3.Error) as error:
+        supervision = {'roots': [], 'open_parks': [], 'error': str(error)}
     project_set = set()
     for p in recall['projects']:
         project_set.add(p['project_root'])
@@ -837,7 +843,9 @@ def supervision_park_reply(payload, allowed_roots=None, env=None):
 
 def _prepare_task_spec(task_data, binding_id, ref):
     spec = dict(task_data)
-    spec.setdefault('supervisor_id', binding_id)
+    if 'supervisor_id' in spec and spec['supervisor_id'] != binding_id:
+        raise DashboardError(f'task.supervisor_id ({spec["supervisor_id"]!r}) does not match binding.id ({binding_id!r})')
+    spec['supervisor_id'] = binding_id
     if 'operator_channel' not in spec:
         spec['operator_channel'] = {'kind': 'dashboard'}
         spec['operator_session_id'] = 'dashboard'
@@ -872,7 +880,7 @@ def _backup_sqlite_ro(src_path, dst_path):
         ro_conn.close()
 
 
-def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None, cron_factory=None):
+def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None, cron_factory=None, board_home=None):
     """Launch or dry-run preview cross-runtime supervision over live root sessions (never spawns clients)."""
     mods = _load_supervision_package(env)
     store_mod = mods['store']
@@ -882,7 +890,9 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
     cli_mod = mods['cli']
     ledger_mod = mods.get('ledger')
     runtime_mod = mods.get('runtime')
-    env_map = os.environ if env is None else env
+    env_map = dict(os.environ if env is None else env)
+    if board_home is not None:
+        env_map['MRCALL_KIT_BOARD_HOME'] = str(assert_no_symlinks(board_home))
 
     raw_state = _nonempty_str(payload.get('state_dir'), 'state_dir')
     target_state = assert_no_symlinks(raw_state)
@@ -913,20 +923,34 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
     except store_mod.StoreError as error:
         raise DashboardError(str(error)) from None
 
-    runtime_root = env_map.get('MRCALL_SUPERVISION_RUNTIME') or str(_kit_state_base(env) / 'supervision/runtime')
+    if 'supervisor_id' in task_data and task_data['supervisor_id'] != norm['id']:
+        raise DashboardError(f'task.supervisor_id ({task_data["supervisor_id"]!r}) does not match binding.id ({norm["id"]!r})')
+    if 'target_ids' in task_data:
+        raw_tids = task_data['target_ids']
+        if not isinstance(raw_tids, list) or not set(raw_tids).issubset(norm['target_ids']):
+            raise DashboardError('task target is outside the exact binding')
+
+    runtime_root = env_map.get('MRCALL_SUPERVISION_RUNTIME') or str(_kit_state_base(env_map) / 'supervision/runtime')
     if transport_for is None and 'codex' in norm['runtimes']:
+        sp = runtime_mod.site_packages_dir(runtime_root) if (runtime_mod and hasattr(runtime_mod, 'site_packages_dir')) else None
+        if sp:
+            sp_real = str(Path(sp).resolve())
+            if sp in sys.path:
+                sys.path.remove(sp)
+            sys.path.insert(0, sp)
+            for mod_name in [k for k in list(sys.modules) if k == 'websockets' or k.startswith('websockets.')]:
+                mod_obj = sys.modules.get(mod_name)
+                mod_file = getattr(mod_obj, '__file__', None)
+                if not mod_file or not str(Path(mod_file).resolve()).startswith(sp_real + os.sep):
+                    sys.modules.pop(mod_name, None)
+            importlib.invalidate_caches()
         has_ws = False
         try:
             has_ws = importlib.util.find_spec('websockets.sync.client') is not None
         except ModuleNotFoundError:
             has_ws = False
         if not has_ws:
-            sp = runtime_mod.site_packages_dir(runtime_root) if (runtime_mod and hasattr(runtime_mod, 'site_packages_dir')) else None
-            if sp:
-                if sp not in sys.path:
-                    sys.path.insert(0, sp)
-            else:
-                raise DashboardError('supervision runtime is not prepared (websockets==16.1 missing); run runtime.py setup')
+            raise DashboardError('supervision runtime is not prepared (websockets==16.1 missing); run runtime.py setup')
 
     tr_fn = transport_for or (lambda rt: sched_mod.native_transport(runtime=rt))
 
@@ -1027,13 +1051,6 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
     ledger_override = env_map.get('MRCALL_SUPERVISION_LEDGER') if not existing_db.is_file() else None
     store = store_mod.Store(target_state, ledger_path=ledger_override)
     try:
-        existed_binding = store.conn.execute('SELECT 1 FROM bindings WHERE id=?', (norm['id'],)).fetchone() is not None
-        binding = store.bind(binding_data)
-        mandate = store.record_dashboard_mandate_message(mandate_text)
-        task_spec = _prepare_task_spec(task_data, binding['id'], mandate['ref'])
-        baseline = observe_mod.baseline(store, lambda b: tr_fn(b['runtime']), binding, task_spec, time.time())
-        task = store.create_task(task_spec, baseline=baseline)
-        authority_text = cli_mod.shown(store, task)
         cron_res = None
         if activate_cron:
             try:
@@ -1047,20 +1064,17 @@ def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None
                     claude_path=payload.get('claude_path'),
                 )
             except Exception as error:
-                try:
-                    store.task_state({
-                        'id': task['id'],
-                        'revision': task['revision'],
-                        'action': 'cancel',
-                        'reason': 'cron activation failed',
-                    })
-                    if not existed_binding:
-                        store.detach({'id': binding['id'], 'reason': 'cron activation failed'})
-                except Exception:
-                    pass
                 if isinstance(error, store_mod.StoreError):
                     raise DashboardError(str(error)) from None
                 raise DashboardError('cron activation failed: ' + str(error)) from None
+            binding = store.bind(binding_data) if raw_cron_dry_run else cron_res['binding']
+        else:
+            binding = store.bind(binding_data)
+        mandate = store.record_dashboard_mandate_message(mandate_text)
+        task_spec = _prepare_task_spec(task_data, binding['id'], mandate['ref'])
+        baseline = observe_mod.baseline(store, lambda b: tr_fn(b['runtime']), binding, task_spec, time.time())
+        task = store.create_task(task_spec, baseline=baseline)
+        authority_text = cli_mod.shown(store, task)
         return {'binding': binding, 'mandate': mandate, 'task': task, 'authority': authority_text, 'cron': cron_res}
     except (store_mod.StoreError, sqlite3.Error) as error:
         raise DashboardError(str(error)) from None

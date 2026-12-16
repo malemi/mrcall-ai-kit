@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -690,6 +691,249 @@ class DashboardSecurityAndServerTests(unittest.TestCase):
                     },
                     env={'XDG_STATE_HOME': str(self.xdg_state)},
                 )
+
+    def test_v9161_review_remediation_dashboard(self):
+        # Covers Findings 1, 3, 7, 9, 10, and 11 from gpt-6.3-astra review
+        class _FakeTr:
+            def __init__(self, rt, usages):
+                self.rt = rt
+                self.usages = dict(usages)
+
+            def metadata(self, sid):
+                return {'id': sid, 'parentThreadId': None, 'canAcceptDirectInput': True}
+
+            def observe(self, sid, cursor=None, **kw):
+                return {
+                    'status': 'idle', 'flags': [], 'can_accept_input': True, 'queue': [], 'turns': [],
+                    'usage': self.usages.get(sid, {'total': 0, 'input': 0, 'cached_input': 0, 'output': 0}),
+                    'messages': [], 'unknown': [], 'workers': [], 'cursor': cursor or {},
+                }
+
+        TGT2 = '44444444-4444-4444-8444-444444444444'
+        sup_dir = Path(self.tmp.name) / 'sup-remed'
+        sup_dir.mkdir(mode=0o700)
+        custom_board = Path(self.tmp.name) / 'custom-board-home'
+        custom_board.mkdir(mode=0o700)
+        with _board_mod.BoardStore(custom_board) as bstore:
+            bstore.post(str(ROOT), 'claude', SUP_SID, 'note', 'Custom board note')
+
+        tr_cc = _FakeTr('claude', {SUP_SID: {'total': 0, 'input': 0, 'cached_input': 0, 'output': 0}})
+        tr_cx = _FakeTr('codex', {
+            TGT_SID: {'total': 0, 'input': 0, 'cached_input': 0, 'output': 0},
+            TGT2: {'total': 0, 'input': 0, 'cached_input': 0, 'output': 0},
+        })
+        srv = self._start_threaded_server(
+            supervision_state_dirs=[str(sup_dir)],
+            board_home=custom_board,
+            transport_for=lambda rt: {'claude': tr_cc, 'codex': tr_cx}[rt],
+        )
+        hdrs = {'Authorization': f'Bearer {srv.state.auth_token}', 'Content-Type': 'application/json'}
+        binding = {
+            'id': 'b-remed',
+            'supervisor': {'runtime': 'claude', 'session_id': SUP_SID},
+            'targets': [{'runtime': 'codex', 'session_id': TGT_SID}, {'runtime': 'codex', 'session_id': TGT2}],
+        }
+        task_req = {
+            'id': 't-pre',
+            'mode': 'completion',
+            'target_ids': [TGT_SID],
+            'instruction': 'Preexisting active task',
+            'scope': 'Repo',
+            'acceptance': [{'text': 'Done', 'owner': TGT_SID}],
+            'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000}},
+        }
+        st, _, res_pre = _raw_http(srv.actual_port, 'POST', '/api/supervision/launch', headers=hdrs, body=json.dumps({
+            'state_dir': str(sup_dir), 'mandate_text': 'Finish t-pre in 50000.', 'binding': binding, 'task': task_req, 'activate_cron': False,
+        }))
+        self.assertEqual(st, 200, res_pre)
+
+        # Finding 7: mismatched task.supervisor_id or out-of-binding target_ids rejected before session probes
+        bad_tr_calls = []
+        with mock.patch.object(tr_cx, 'metadata', side_effect=lambda sid: (bad_tr_calls.append(sid), tr_cx.metadata(sid))[1]):
+            st, _, bad_sup = _raw_http(srv.actual_port, 'POST', '/api/supervision/preview', headers=hdrs, body=json.dumps({
+                'state_dir': str(sup_dir), 'mandate_text': 'Bad sup',
+                'binding': binding, 'task': dict(task_req, id='t-bad', supervisor_id='other-binding'),
+            }))
+            self.assertEqual(st, 400, bad_sup)
+            self.assertEqual(bad_tr_calls, [])
+
+        # Finding 1: failed cron launch on existing active binding keeps t-pre active & claimed, and retries cleanly with same task.id
+        fake_crontab = Path(self.tmp.name) / 'fake-crontab.txt'
+        fake_crontab.write_text('')
+        cron_fail = {'fail': True}
+
+        def cron_runner(cmd, **kw):
+            if '-l' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, fake_crontab.read_text(), '')
+            if cron_fail['fail']:
+                return subprocess.CompletedProcess(cmd, 1, '', 'denied')
+            fake_crontab.write_text(kw.get('input', ''))
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        mods = dash_data._load_supervision_package(srv.state.env)
+        sup_cron_mod = mods['cron']
+        sup_store_mod = mods['store']
+        sup_cli_mod = mods['cli']
+        t2_req = {
+            'id': 't-retry', 'mode': 'completion', 'target_ids': [TGT2],
+            'instruction': 'Retry task', 'scope': 'Repo',
+            'acceptance': [{'text': 'Done 2', 'owner': TGT2}],
+            'limits': {'spend': {'unit': 'tokens', 'target': 40000, 'ceiling': 50000}},
+        }
+        with self.assertRaisesRegex(dash_data.DashboardError, 'cannot install crontab'):
+            dash_data.launch_supervision(
+                {'state_dir': str(sup_dir), 'mandate_text': 'Finish t-retry.', 'binding': binding, 'task': t2_req, 'activate_cron': True},
+                allowed_roots=[str(sup_dir)],
+                transport_for=srv.state.transport_for,
+                env=srv.state.env,
+                board_home=custom_board,
+                cron_factory=lambda s, interp: sup_cron_mod.Cron(s, cli_path=str(SUP_DIR / 'cli.py'), interpreter=interp, runner=cron_runner, env=dict(srv.state.env, MRCALL_KIT_BOARD_HOME=str(custom_board))),
+            )
+        st_chk = sup_store_mod.Store(sup_dir)
+        try:
+            self.assertEqual(st_chk.task('t-pre')['status'], 'active')
+            self.assertEqual(st_chk.ledger().holder(TGT_SID)['task_id'], 't-pre')
+        finally:
+            st_chk.close()
+
+        # Retry exact same t-retry with cron succeeding -> succeeds AND propagates MRCALL_KIT_BOARD_HOME (Finding 9)
+        cron_fail['fail'] = False
+        orig_cron_cls = sup_cron_mod.Cron
+        with mock.patch.object(mods['runtime'], 'python_interpreter', return_value=sys.executable):
+            with mock.patch.object(sup_cron_mod, 'Cron', side_effect=lambda *a, **kw: orig_cron_cls(*a, runner=cron_runner, **{k: v for k, v in kw.items() if k != 'runner'})):
+                st_ok, _, l_retry = _raw_http(srv.actual_port, 'POST', '/api/supervision/launch', headers=hdrs, body=json.dumps({
+                    'state_dir': str(sup_dir), 'mandate_text': 'Finish t-retry.', 'binding': binding, 'task': t2_req,
+                    'activate_cron': True, 'cron_dry_run': True,
+                }))
+        self.assertEqual(st_ok, 200, l_retry)
+        crontab_text = json.loads(l_retry)['result']['cron']['crontab']
+        self.assertIn(f'MRCALL_KIT_BOARD_HOME={custom_board}', crontab_text)
+
+        # Finding 3: read-only _ro_task_spend includes retired_spend after replacing target TGT_SID -> idle target
+        st_upd = sup_store_mod.Store(sup_dir)
+        try:
+            st_upd.task_state({'id': 't-retry', 'revision': 1, 'action': 'cancel', 'reason': 'free TGT2'})
+            tr_cx.usages[TGT_SID] = {'total': 49999, 'input': 49999, 'cached_input': 0, 'output': 0}
+            mods['observe'].observe_session(st_upd, tr_cx, TGT_SID, 'codex', 9999999999.0)
+            sup_cli_mod.update_task_cli(st_upd, lambda b: tr_cx, {
+                'id': 't-pre', 'revision': st_upd.task('t-pre')['revision'],
+                'changes': {'target_ids': [TGT2], 'acceptance': [{'text': 'Done 2', 'owner': TGT2}]},
+            })
+            tr_cx.usages[TGT2] = {'total': 10, 'input': 10, 'cached_input': 0, 'output': 0}
+            mods['observe'].observe_session(st_upd, tr_cx, TGT2, 'codex', 9999999999.0)
+        finally:
+            st_upd.close()
+        st, _, ov_raw = _raw_http(srv.actual_port, 'GET', '/api/overview', headers={'Authorization': f'Bearer {srv.state.auth_token}'})
+        self.assertEqual(st, 200, ov_raw)
+        ov_tasks = {t['id']: t for r in json.loads(ov_raw)['result']['supervision']['roots'] for t in r['tasks']}
+        self.assertEqual(ov_tasks['t-pre']['spend']['lower_bound'], 50009)
+
+        # Finding 10: pre-imported legacy global websockets in sys.modules is evicted when private venv provides websockets.sync.client
+        fake_sp = Path(self.tmp.name) / 'fake-venv-sp'
+        (fake_sp / 'websockets' / 'sync').mkdir(parents=True)
+        (fake_sp / 'websockets' / '__init__.py').write_text('')
+        (fake_sp / 'websockets' / 'sync' / '__init__.py').write_text('')
+        (fake_sp / 'websockets' / 'sync' / 'client.py').write_text('def unix_connect(*a, **k): pass\n')
+        sup_dir_ws = Path(self.tmp.name) / 'sup-ws-venv'
+        sup_dir_ws.mkdir(mode=0o700)
+        fake_global = types.ModuleType('websockets')
+        fake_global.__file__ = '/nonexistent/old/websockets/__init__.py'
+        with mock.patch('sys.path', list(sys.path)), mock.patch.dict(sys.modules, {'websockets': fake_global}):
+            with mock.patch.object(mods['runtime'], 'site_packages_dir', return_value=str(fake_sp)):
+                with mock.patch.object(mods['scheduler'], 'native_transport', return_value=tr_cx):
+                    out_ws = dash_data.launch_supervision(
+                        {
+                            'state_dir': str(sup_dir_ws),
+                            'mandate_text': 'Test venv precedence.',
+                            'binding': {'id': 'b-ws', 'supervisor': {'runtime': 'codex', 'session_id': SUP_SID}, 'targets': [{'runtime': 'codex', 'session_id': TGT_SID}]},
+                            'task': {'id': 't-ws', 'mode': 'observation', 'target_ids': [TGT_SID], 'instruction': 'Obs', 'scope': 'Repo', 'acceptance': [{'text': 'Ok'}]},
+                            'dry_run': True,
+                        },
+                        env=srv.state.env,
+                    )
+                    self.assertTrue(out_ws['dry_run'])
+                    self.assertIn(str(fake_sp), sys.modules['websockets'].__file__)
+        for k in [m for m in list(sys.modules) if m == 'websockets' or m.startswith('websockets.')]:
+            if str(fake_sp) in (getattr(sys.modules[k], '__file__', None) or ''):
+                sys.modules.pop(k, None)
+
+        # Finding 11a: overview() degrades per-section across recall, board, and supervision on HTTP GET /api/overview
+        bad_mem = Path(self.tmp.name) / 'sym-mem'
+        bad_mem.symlink_to('/tmp')
+        with mock.patch.dict(srv.state.env, {'MRCALL_KIT_MEMORY_HOME': str(bad_mem)}):
+            st, _, deg_raw = _raw_http(srv.actual_port, 'GET', '/api/overview', headers={'Authorization': f'Bearer {srv.state.auth_token}'})
+        self.assertEqual(st, 200, deg_raw)
+        deg = json.loads(deg_raw)['result']
+        self.assertIn('error', deg['recall'])
+        self.assertEqual(deg['board']['total_entries'], 1)
+        self.assertEqual(len(deg['supervision']['roots']), 1)
+
+        bad_board_dir = Path(self.tmp.name) / 'bad-board-dir'
+        bad_board_dir.mkdir(mode=0o700)
+        (bad_board_dir / 'board.sqlite3').symlink_to('/tmp/nonexistent-board.sqlite3')
+        srv_bad_board = self._start_threaded_server(supervision_state_dirs=[str(sup_dir)], board_home=bad_board_dir, transport_for=srv.state.transport_for)
+        st, _, deg_b_raw = _raw_http(srv_bad_board.actual_port, 'GET', '/api/overview', headers={'Authorization': f'Bearer {srv_bad_board.state.auth_token}'})
+        self.assertEqual(st, 200, deg_b_raw)
+        self.assertIn('error', json.loads(deg_b_raw)['result']['board'])
+
+        with mock.patch.object(dash_data, 'read_supervision', side_effect=dash_data.DashboardError('sup unavailable')):
+            st, _, deg_s_raw = _raw_http(srv.actual_port, 'GET', '/api/overview', headers={'Authorization': f'Bearer {srv.state.auth_token}'})
+        self.assertEqual(st, 200, deg_s_raw)
+        self.assertEqual(json.loads(deg_s_raw)['result']['supervision']['error'], 'sup unavailable')
+
+        # Finding 11b: real node execution of APP_JS renders request.item, request.cites, completed, questions, positions, and section errors
+        node_bin = shutil.which('node')
+        self.assertIsNotNone(node_bin)
+        fake_overview = {
+            'client_coverage': {'note': 'coverage'},
+            'trust_boundary': 'loopback',
+            'recall': {'projects': [], 'error': 'Recall symlink refused'},
+            'board': {'exists': False, 'active_claims': [], 'active_holds': [], 'active_vetoes': [], 'open_questions': [], 'recent_entries': []},
+            'supervision': {
+                'roots': [{
+                    'state_dir': str(sup_dir),
+                    'schema_version': 3,
+                    'tasks': [],
+                    'open_parks': [{
+                        'id': 'p1', 'state_dir': str(sup_dir), 'task_id': 't1', 'status': 'parked', 'reason': 'ask-first',
+                        'request': {
+                            'completed': 'Blocked waiting for choice',
+                            'item': 'make a payment',
+                            'cites': ['op-abc123'],
+                            'questions': [{'matter': 'Proceed with charge?', 'options': ['Yes', 'No'], 'recommendation': 'Yes'}],
+                        },
+                        'positions': ['challenge note 1'],
+                    }],
+                }],
+            },
+        }
+        node_driver = (
+            "const appJs = " + json.dumps(dash_ui.APP_JS) + ";\n"
+            "const ov = " + json.dumps(fake_overview) + ";\n"
+            "function makeNode(tag) {\n"
+            "  const n = {tag, className: '', textContent: '', children: [], value: '', firstChild: null,\n"
+            "    classList: {toggle(){}, add(){}, remove(){}},\n"
+            "    appendChild(c){ this.children.push(c); if (!this.firstChild) this.firstChild = c; },\n"
+            "    removeChild(c){ this.children = this.children.filter(x => x !== c); this.firstChild = this.children[0] || null; },\n"
+            "    addEventListener(){}\n"
+            "  };\n"
+            "  return n;\n"
+            "}\n"
+            "const ids = {};\n"
+            "['global-error','login-panel','app-panel','auth-controls','login-form','token-input','logout-btn','project-filter','refresh-btn','board-post-form','board-project','board-kind','board-scope','board-body','preview-btn','launch-form','launch-state-dir','launch-binding-id','launch-sup-rt','launch-sup-sid','launch-tgt-rt','launch-tgt-sid','launch-task-id','launch-mandate','launch-tokens','launch-result','launch-authority','recall-list','board-feed','supervision-list'].forEach(id => { ids[id] = makeNode('div'); });\n"
+            "global.document = { getElementById: (id) => ids[id] || makeNode('div'), createElement: makeNode };\n"
+            "global.fetch = async (url) => ({ ok: true, json: async () => url.startsWith('/api/session') ? {ok: true, authenticated: true, csrf_token: 't'} : {ok: true, result: ov} });\n"
+            "function collectText(n) { return (n.textContent || '') + ' ' + n.children.map(collectText).join(' '); }\n"
+            "eval(appJs);\n"
+            "setTimeout(() => {\n"
+            "  console.log('RECALL:' + collectText(ids['recall-list']));\n"
+            "  console.log('SUP:' + collectText(ids['supervision-list']));\n"
+            "}, 20);\n"
+        )
+        node_run = subprocess.run([node_bin, '-e', node_driver], capture_output=True, text=True, check=True)
+        self.assertIn('Recall unavailable: Recall symlink refused', node_run.stdout)
+        for expected in ('Blocked waiting for choice', 'Ask-first item: make a payment', 'Cites: op-abc123', 'Proceed with charge?', 'Recommendation: Yes', 'challenge note 1'):
+            self.assertIn(expected, node_run.stdout)
 
 
 if __name__ == '__main__':
