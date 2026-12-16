@@ -1,0 +1,895 @@
+"""Read-only data aggregation and authenticated mutation helpers for PA²S dashboard."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import quote
+
+
+class DashboardError(ValueError):
+    """Client-safe validation or state error mapped to HTTP 400/404/409."""
+
+
+CLIENT_COVERAGE_NOTE = {
+    'supported_recall_readers': ['claude', 'codex', 'opencode'],
+    'missing_recall_readers': ['agy', 'muse'],
+    'note': 'agy and muse currently lack recall session readers on main; coordinate those sessions via the shared board CLI.',
+}
+
+TRUST_BOUNDARY_NOTE = (
+    'Local same-UID trust boundary: the ephemeral token and 0600 state files protect against remote, '
+    'cross-site, and unauthenticated browser-tab access; processes running under the same Linux UID share OS privileges.'
+)
+
+_USAGE_KEYS = ('total', 'input', 'cached_input', 'output')
+_HANDOFF_FIELDS = ('Goal', 'Constraints', 'Decided', 'Rejected', 'State', 'Next', 'Ask')
+_PLACEHOLDER_NORMS = {'', '...', '…', '.', '-', '–', '—', 'tbd'}
+_TEMPLATE_NORMS = {
+    'Goal': 'what we are trying to accomplish or verify',
+    'Constraints': 'hard requirements, operator limits, things we must not touch',
+    'Decided': 'settled choices so far',
+    'Rejected': 'alternatives considered and dropped, briefly why',
+    'State': 'what is done, in progress, or blocked right now (with exact paths or test state)',
+    'Next': 'immediate next concrete step',
+    'Ask': 'open questions requiring the operator (or "none")',
+}
+
+
+def _here():
+    return Path(__file__).resolve()
+
+
+def _abs_no_follow(raw_path):
+    """Normalize a path cleanly without dereferencing symlinks."""
+    return Path(os.path.abspath(os.path.expanduser(str(raw_path))))
+
+
+def assert_no_symlinks(path):
+    """Reject if path or any of its existing ancestors is a symlink."""
+    p = _abs_no_follow(path)
+    for part in [p, *p.parents]:
+        if part.is_symlink():
+            raise DashboardError(f'symlink path refused: {part}')
+    return p
+
+
+def _kit_state_base(env=None):
+    env = os.environ if env is None else env
+    xdg = env.get('XDG_STATE_HOME')
+    base = _abs_no_follow(xdg) if xdg else _abs_no_follow(Path.home() / '.local/state')
+    return base / 'mrcall-ai-kit'
+
+
+def default_dashboard_home(env=None):
+    env = os.environ if env is None else env
+    explicit = env.get('MRCALL_KIT_DASHBOARD_HOME')
+    if explicit:
+        return _abs_no_follow(explicit)
+    return _kit_state_base(env) / 'dashboard'
+
+
+def default_memory_home(env=None):
+    env = os.environ if env is None else env
+    explicit = env.get('MRCALL_KIT_MEMORY_HOME')
+    if explicit:
+        return _abs_no_follow(explicit)
+    return _kit_state_base(env) / 'memory'
+
+
+def default_board_home(env=None):
+    env = os.environ if env is None else env
+    explicit = env.get('MRCALL_KIT_BOARD_HOME')
+    if explicit:
+        return _abs_no_follow(explicit)
+    return _kit_state_base(env) / 'board'
+
+
+def _load_package(pkg_name, pkg_dir, submodules):
+    """Load sibling modules as a single Python package so relative imports share class identities."""
+    init_file = pkg_dir / '__init__.py'
+    if pkg_name not in sys.modules:
+        if init_file.is_file():
+            spec = importlib.util.spec_from_file_location(pkg_name, init_file, submodule_search_locations=[str(pkg_dir)])
+            pkg = importlib.util.module_from_spec(spec)
+            sys.modules[pkg_name] = pkg
+            spec.loader.exec_module(pkg)
+        else:
+            import types
+            pkg = types.ModuleType(pkg_name)
+            pkg.__path__ = [str(pkg_dir)]
+            pkg.__package__ = pkg_name
+            sys.modules[pkg_name] = pkg
+    mods = {}
+    for sub in submodules:
+        mod_file = pkg_dir / f'{sub}.py'
+        if not mod_file.is_file():
+            continue
+        full_name = f'{pkg_name}.{sub}'
+        if full_name in sys.modules:
+            mods[sub] = sys.modules[full_name]
+            continue
+        spec = importlib.util.spec_from_file_location(full_name, mod_file)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[full_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(full_name, None)
+            raise
+        mods[sub] = mod
+    return mods
+
+
+def _load_board_store(env=None):
+    env = os.environ if env is None else env
+    here = _here()
+    dirs = []
+    kit_home = env.get('MRCALL_KIT_HOME')
+    if kit_home:
+        dirs.append(Path(kit_home) / 'board_app')
+    dirs.extend([here.parents[1] / 'board_app', here.parents[1] / 'board'])
+    for d in dirs:
+        if (d / 'store.py').is_file():
+            return _load_package('pa2s_board_pkg', d, ('store',))['store']
+    return None
+
+
+def _load_memory_pkg(env=None):
+    env = os.environ if env is None else env
+    here = _here()
+    dirs = []
+    kit_home = env.get('MRCALL_KIT_HOME')
+    if kit_home:
+        dirs.append(Path(kit_home) / 'memory')
+    dirs.append(here.parents[1] / 'memory')
+    for d in dirs:
+        if (d / 'checkpoint.py').is_file():
+            return _load_package('pa2s_mem_pkg', d, ('paths', 'checkpoint'))
+    return {}
+
+
+def _load_supervision_package(env=None):
+    env = os.environ if env is None else env
+    here = _here()
+    dirs = []
+    kit_home = env.get('MRCALL_KIT_HOME')
+    if kit_home:
+        dirs.append(Path(kit_home) / 'supervision')
+    dirs.append(here.parents[1] / 'supervision')
+    for d in dirs:
+        if (d / 'store.py').is_file():
+            mods = _load_package(
+                'pa2s_sup_pkg',
+                d,
+                ('ledger', 'authority', 'store', 'observe', 'scheduler', 'cron', 'cli', 'runtime'),
+            )
+            mods['_dir'] = d
+            return mods
+    raise DashboardError('supervision package unavailable')
+
+
+def _canonical_project(project, env=None):
+    if not project:
+        return None
+    mod = _load_board_store(env)
+    if mod is not None and hasattr(mod, 'canonical_project'):
+        return mod.canonical_project(project)
+    resolved = Path(project).expanduser().resolve()
+    if not resolved.exists():
+        return str(resolved)
+    try:
+        top = subprocess.run(['git', '-C', str(resolved), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=10)
+        if top.returncode != 0:
+            return str(resolved)
+        toplevel = str(Path(top.stdout.strip()).resolve())
+        dirs = subprocess.run(
+            ['git', '-C', str(resolved), 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'],
+            capture_output=True, text=True, timeout=10,
+        )
+        lines = dirs.stdout.splitlines() if dirs.returncode == 0 else []
+        if len(lines) == 2:
+            git_dir, common_dir = Path(lines[0]), Path(lines[1])
+            if git_dir != common_dir and common_dir.name == '.git':
+                return str(common_dir.parent.resolve())
+        return toplevel
+    except (OSError, subprocess.SubprocessError):
+        return str(resolved)
+
+
+def _is_valid_handoff(body, mem_mods=None):
+    if not isinstance(body, str) or not body.strip():
+        return False
+    cp_mod = (mem_mods or {}).get('checkpoint')
+    if cp_mod is not None and hasattr(cp_mod, 'is_valid_checkpoint'):
+        return bool(cp_mod.is_valid_checkpoint(body))
+    lines = body.splitlines()
+    for field in _HANDOFF_FIELDS:
+        prefix = f'- {field}:'
+        matched = None
+        for idx, line in enumerate(lines):
+            stripped = line.lstrip()
+            if stripped.startswith(prefix):
+                val = stripped[len(prefix):].strip()
+                cont = []
+                for nxt in lines[idx + 1:]:
+                    if nxt.startswith('  ') or nxt.startswith('\t'):
+                        cont.append(nxt.strip())
+                    else:
+                        break
+                matched = ' '.join(x for x in [val, *cont] if x).strip()
+                break
+        if matched is None:
+            return False
+        norm = re.sub(r'\s+', ' ', matched.strip().lower())
+        if norm in _PLACEHOLDER_NORMS or norm == _TEMPLATE_NORMS.get(field):
+            return False
+    return True
+
+
+def _open_ro(path):
+    """Strictly open an existing non-symlink SQLite database using mode=ro URI."""
+    p = assert_no_symlinks(path)
+    if not p.is_file():
+        return None
+    conn = sqlite3.connect(f'file:{quote(str(p))}?mode=ro', uri=True, timeout=2.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _table_columns(conn, table):
+    rows = conn.execute(f'PRAGMA table_info({table})').fetchall()
+    return {row['name'] for row in rows}
+
+
+def _existing_tables(conn):
+    return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+
+def read_recall(project=None, env=None):
+    """Strictly read-only view of recall project stores and latest valid Hand-off blocks."""
+    mem_root = assert_no_symlinks(default_memory_home(env))
+    projects_dir = mem_root / 'projects'
+    catalog_path = mem_root / 'catalog.sqlite'
+    mem_mods = _load_memory_pkg(env)
+    target_proj = _canonical_project(project, env=env) if project else None
+    root_map = {}
+
+    if catalog_path.exists() or catalog_path.is_symlink():
+        try:
+            conn = _open_ro(catalog_path)
+            if conn is not None:
+                try:
+                    if 'projects' in _existing_tables(conn):
+                        for row in conn.execute('SELECT root, db_path, activated_at FROM projects').fetchall():
+                            root_map[str(_abs_no_follow(row['db_path']))] = {
+                                'root': row['root'],
+                                'activated_at': row['activated_at'],
+                            }
+                finally:
+                    conn.close()
+        except (sqlite3.Error, DashboardError):
+            pass
+
+    projects = []
+    if projects_dir.is_dir() and not projects_dir.is_symlink():
+        for db_file in sorted(projects_dir.glob('*.sqlite')):
+            if db_file.is_symlink():
+                continue
+            conn = None
+            try:
+                conn = _open_ro(db_file)
+                if conn is None:
+                    continue
+                tables = _existing_tables(conn)
+                if 'sessions' not in tables:
+                    continue
+                scols = _table_columns(conn, 'sessions')
+                sel_cols = [c for c in ('client', 'session_id', 'working_dir', 'front_end', 'model', 'first_at', 'last_at', 'name') if c in scols]
+                sessions_rows = conn.execute(f"SELECT {', '.join(sel_cols)} FROM sessions ORDER BY last_at DESC").fetchall()
+
+                latest_handoffs = {}
+                if 'checkpoints' in tables:
+                    ccols = _table_columns(conn, 'checkpoints')
+                    hcols = [c for c in ('client', 'session_id', 'at', 'text', 'state', 'turn_id') if c in ccols]
+                    for crow in conn.execute(f"SELECT {', '.join(hcols)} FROM checkpoints WHERE text IS NOT NULL ORDER BY at DESC").fetchall():
+                        key = (crow['client'], crow['session_id'])
+                        if key in latest_handoffs:
+                            continue
+                        if _is_valid_handoff(crow['text'], mem_mods):
+                            latest_handoffs[key] = dict(crow)
+
+                cat = root_map.get(str(_abs_no_follow(db_file)), {})
+                proj_root = cat.get('root')
+                if not proj_root:
+                    for srow in sessions_rows:
+                        if srow['working_dir']:
+                            proj_root = srow['working_dir']
+                            break
+                proj_root = proj_root or db_file.stem
+                if target_proj and _canonical_project(proj_root, env=env) != target_proj:
+                    continue
+
+                sessions = []
+                for srow in sessions_rows:
+                    item = dict(srow)
+                    item['latest_handoff'] = latest_handoffs.get((item['client'], item['session_id']))
+                    sessions.append(item)
+                projects.append({
+                    'project_root': proj_root,
+                    'db_path': str(db_file),
+                    'activated_at': cat.get('activated_at'),
+                    'session_count': len(sessions),
+                    'sessions': sessions[:50],
+                })
+            except (sqlite3.Error, DashboardError) as error:
+                projects.append({
+                    'project_root': db_file.stem,
+                    'db_path': str(db_file),
+                    'error': str(error),
+                    'session_count': 0,
+                    'sessions': [],
+                })
+            finally:
+                if conn is not None:
+                    conn.close()
+
+    return {
+        'memory_home': str(mem_root),
+        'exists': mem_root.exists(),
+        'projects': projects,
+        'client_coverage': CLIENT_COVERAGE_NOTE,
+    }
+
+
+def read_board(board_home=None, project=None, recent_limit=30, env=None):
+    """Strictly read-only snapshot of the shared local board."""
+    base = assert_no_symlinks(default_board_home(env) if board_home is None else board_home)
+    db_path = base / 'board.sqlite3'
+    if db_path.is_symlink():
+        raise DashboardError(f'symlink board database refused: {db_path}')
+    if not db_path.exists():
+        return {
+            'path': str(db_path),
+            'board_home': str(base),
+            'exists': False,
+            'project': project,
+            'projects': [],
+            'total_entries': 0,
+            'active_claims': [],
+            'active_holds': [],
+            'active_vetoes': [],
+            'open_questions': [],
+            'all_questions': [],
+            'recent_entries': [],
+        }
+    mod = _load_board_store(env)
+    if mod is None:
+        raise DashboardError('board module unavailable')
+    try:
+        with mod.BoardStore(board_home=base, read_only=True, env=env) as store:
+            target_proj = mod.canonical_project(project) if project else None
+            return store.status(project=target_proj, recent_limit=recent_limit)
+    except mod.BoardError as error:
+        raise DashboardError(str(error)) from None
+
+
+def discover_supervision_roots(extra_dirs=None, env=None):
+    """Discover existing supervision state roots without creating any file or directory."""
+    env = os.environ if env is None else env
+    candidates = []
+    for item in extra_dirs or []:
+        if item:
+            candidates.append(_abs_no_follow(item))
+
+    state_base = _kit_state_base(env)
+    candidates.append(state_base / 'supervision')
+    if state_base.is_dir() and not state_base.is_symlink():
+        for child in sorted(state_base.iterdir()):
+            if not child.is_symlink() and child.is_dir() and (child / 'state.sqlite3').is_file():
+                candidates.append(child)
+
+    ledger_env = env.get('MRCALL_SUPERVISION_LEDGER')
+    ledger_path = _abs_no_follow(ledger_env) if ledger_env else state_base / 'ledger/ledger.sqlite3'
+    if ledger_path.is_file() and not ledger_path.is_symlink():
+        try:
+            conn = _open_ro(ledger_path)
+            if conn is not None:
+                try:
+                    tables = _existing_tables(conn)
+                    queries = []
+                    if 'claims' in tables:
+                        queries.append('SELECT DISTINCT state_root FROM claims')
+                    if 'messages' in tables:
+                        queries.append('SELECT DISTINCT state_root FROM messages')
+                    if queries:
+                        for row in conn.execute(' UNION '.join(queries)).fetchall():
+                            if row[0]:
+                                candidates.append(_abs_no_follow(row[0]))
+                finally:
+                    conn.close()
+        except (sqlite3.Error, DashboardError):
+            pass
+
+    roots = []
+    seen = set()
+    explicit_set = {str(_abs_no_follow(x)) for x in (extra_dirs or []) if x}
+    for path in candidates:
+        if path.is_symlink():
+            continue
+        norm = str(_abs_no_follow(path))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        if (Path(norm) / 'state.sqlite3').is_file() or norm in explicit_set:
+            roots.append(Path(norm))
+    return roots
+
+
+def _ro_task_spend(conn, schema_version, task_id, payload, binding):
+    limit = (payload.get('limits') or {}).get('spend') or {}
+    unit = limit.get('unit') or 'tokens'
+    if schema_version < 2:
+        return {'unit': unit, 'value': None, 'lower_bound': None, 'ceiling': limit.get('ceiling'), 'target': limit.get('target'), 'unknown': []}
+
+    total = dict.fromkeys(_USAGE_KEYS, 0)
+    by_session = {}
+    unknown = []
+    bases = {row['session_id']: json.loads(row['usage']) for row in conn.execute('SELECT session_id, usage FROM baselines WHERE task_id=?', (task_id,)).fetchall()}
+
+    def add(ident, usage, unreadable):
+        base = bases.get(ident)
+        if unreadable or not usage or base is None:
+            unknown.append(ident)
+        if not usage or base is None:
+            return
+        delta = {key: max(0, (usage.get(key) or 0) - (base.get(key) or 0)) for key in _USAGE_KEYS}
+        by_session[ident] = delta['total']
+        for key in _USAGE_KEYS:
+            total[key] += delta[key]
+
+    by_sid = binding.get('participant_runtimes', {})
+    for sid in dict.fromkeys([binding['session_id'], *(payload.get('target_ids') or [])]):
+        rt = by_sid.get(sid, binding['runtime'])
+        srow = conn.execute('SELECT snapshot, stale_since FROM sessions WHERE session_id=? AND runtime=?', (sid, rt)).fetchone()
+        if srow is None and schema_version < 3:
+            srow = conn.execute('SELECT snapshot, stale_since FROM sessions WHERE session_id=?', (sid,)).fetchone()
+        snap = json.loads(srow['snapshot']) if srow else {}
+        unreadable = not srow or bool(srow['stale_since']) or 'usage' in snap.get('unknown', [])
+        add(sid, snap.get('usage'), unreadable)
+        for worker, record in (snap.get('workers') or {}).items():
+            add(worker, (record or {}).get('usage'), unreadable or 'workers' in snap.get('unknown', []))
+
+    value = None
+    if not unknown:
+        if unit == 'tokens':
+            value = total['total']
+        elif unit == 'currency':
+            table = limit['prices']
+            value = ((total['input'] - total['cached_input']) * table['input'] + total['cached_input'] * table['cached_input']
+                     + total['output'] * table['output']) / 1_000_000
+    if unit == 'allowance_percent':
+        row = conn.execute('SELECT state FROM counters WHERE task_id=?', (task_id,)).fetchone()
+        tracker = json.loads(row['state']).get('allowance') if row and row['state'] else None
+        value = None if not tracker else tracker['carried'] + tracker['last'] - tracker['base']
+
+    bound = total['total'] if unit == 'tokens' else value
+    if unit == 'currency':
+        table = limit['prices']
+        bound = ((total['input'] - total['cached_input']) * table['input'] + total['cached_input'] * table['cached_input']
+                 + total['output'] * table['output']) / 1_000_000
+    if unknown and unit != 'allowance_percent':
+        value = None
+    return {
+        'unit': unit,
+        'value': value,
+        'lower_bound': bound,
+        'tokens': None if unknown else total['total'],
+        'ceiling': limit.get('ceiling'),
+        'target': limit.get('target'),
+        'unknown': unknown,
+        'by_session': by_session,
+    }
+
+
+def _read_supervision_root(root_path, project=None, env=None):
+    db_path = Path(root_path) / 'state.sqlite3'
+    if not db_path.exists() and not db_path.is_symlink():
+        return None
+    target_proj = _canonical_project(project, env=env) if project else None
+    conn = None
+    try:
+        conn = _open_ro(db_path)
+        if conn is None:
+            return None
+        version = conn.execute('PRAGMA user_version').fetchone()[0]
+        tables = _existing_tables(conn)
+        bindings = {}
+        for row in conn.execute('SELECT * FROM bindings ORDER BY id').fetchall():
+            b = dict(row)
+            b['target_ids'] = json.loads(b['target_ids'])
+            if version >= 3 and 'binding_participants' in tables:
+                prows = conn.execute(
+                    "SELECT session_id, runtime, role FROM binding_participants WHERE binding_id=? ORDER BY CASE WHEN role='supervisor' THEN 0 ELSE 1 END, rowid",
+                    (b['id'],),
+                ).fetchall()
+                participants = [dict(r) for r in prows]
+            else:
+                participants = (
+                    [{'session_id': b['session_id'], 'runtime': b['runtime'], 'role': 'supervisor'}]
+                    + [{'session_id': tid, 'runtime': b['runtime'], 'role': 'target'} for tid in b['target_ids']]
+                )
+            b['participants'] = participants
+            b['participant_runtimes'] = {p['session_id']: p['runtime'] for p in participants}
+            b['runtimes'] = sorted({p['runtime'] for p in participants})
+            bindings[b['id']] = b
+
+        tasks = []
+        open_parks = []
+        for trow in conn.execute('SELECT * FROM tasks ORDER BY updated_at DESC, id').fetchall():
+            payload = json.loads(trow['payload'])
+            proj = payload.get('board_project') or (payload.get('harness') or {}).get('repo')
+            if target_proj and (not proj or _canonical_project(proj, env=env) != target_proj):
+                continue
+            binding = bindings.get(trow['supervisor_id'], {'session_id': '', 'runtime': 'codex', 'participant_runtimes': {}})
+            spend = _ro_task_spend(conn, version, trow['id'], payload, binding)
+            items_counts = {'open': 0, 'closed': 0, 'dropped': 0}
+            if 'items' in tables:
+                for ic in conn.execute('SELECT status, count(*) AS cnt FROM items WHERE task_id=? GROUP BY status', (trow['id'],)).fetchall():
+                    if ic['status'] in items_counts:
+                        items_counts[ic['status']] = ic['cnt']
+            task_parks = []
+            if 'parks' in tables:
+                for prow in conn.execute('SELECT * FROM parks WHERE task_id=? ORDER BY created_at DESC', (trow['id'],)).fetchall():
+                    p = dict(prow)
+                    p['request'] = json.loads(p['request'])
+                    p['positions'] = json.loads(p['positions'])
+                    p['state_dir'] = str(root_path)
+                    task_parks.append(p)
+                    if p['status'] in ('challenging', 'parked'):
+                        open_parks.append(p)
+            tasks.append({
+                'id': trow['id'],
+                'supervisor_id': trow['supervisor_id'],
+                'status': trow['status'],
+                'revision': trow['revision'],
+                'generation': trow['generation'],
+                'mode': payload.get('mode'),
+                'instruction': payload.get('instruction'),
+                'scope': payload.get('scope'),
+                'contract': payload.get('contract'),
+                'operator_session_id': payload.get('operator_session_id'),
+                'operator_channel': payload.get('operator_channel'),
+                'board_project': payload.get('board_project'),
+                'harness': payload.get('harness'),
+                'target_ids': payload.get('target_ids', []),
+                'runtimes': binding.get('runtimes', []),
+                'spend': spend,
+                'items_counts': items_counts,
+                'parks': task_parks,
+                'updated_at': trow['updated_at'],
+            })
+        tick = conn.execute("SELECT at, details FROM audit WHERE action='tick' AND actor='scheduler' ORDER BY sequence DESC LIMIT 1").fetchone() if 'audit' in tables else None
+        return {
+            'state_dir': str(root_path),
+            'schema_version': version,
+            'legacy': version < 2,
+            'last_tick': None if tick is None else tick['at'],
+            'bindings': list(bindings.values()),
+            'tasks': tasks,
+            'open_parks': open_parks,
+        }
+    except (sqlite3.Error, DashboardError) as error:
+        return {'state_dir': str(root_path), 'error': str(error), 'bindings': [], 'tasks': [], 'open_parks': []}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def read_supervision(extra_dirs=None, project=None, env=None):
+    """Strictly read-only summary across all discovered supervision state roots."""
+    roots = []
+    open_parks = []
+    for root in discover_supervision_roots(extra_dirs=extra_dirs, env=env):
+        item = _read_supervision_root(root, project=project, env=env)
+        if item is not None:
+            roots.append(item)
+            open_parks.extend(item.get('open_parks', []))
+    return {'roots': roots, 'open_parks': open_parks}
+
+
+def overview(supervision_state_dirs=None, board_home=None, project=None, env=None):
+    """Combined read-only PA²S overview across recall, board, and supervision."""
+    recall = read_recall(project=project, env=env)
+    board = read_board(board_home=board_home, project=project, env=env)
+    supervision = read_supervision(extra_dirs=supervision_state_dirs, project=project, env=env)
+    project_set = set()
+    for p in recall['projects']:
+        project_set.add(p['project_root'])
+    for p in board.get('projects', []):
+        project_set.add(p)
+    for r in supervision['roots']:
+        for t in r.get('tasks', []):
+            proj = t.get('board_project') or (t.get('harness') or {}).get('repo')
+            if proj:
+                project_set.add(_canonical_project(proj, env=env))
+    return {
+        'recall': recall,
+        'board': board,
+        'supervision': supervision,
+        'projects': sorted(project_set),
+        'client_coverage': CLIENT_COVERAGE_NOTE,
+        'trust_boundary': TRUST_BOUNDARY_NOTE,
+        'read_only': True,
+    }
+
+
+def _nonempty_str(value, name):
+    if not isinstance(value, str) or not value.strip():
+        raise DashboardError(f'{name} must be a nonempty string')
+    return value.strip()
+
+
+def _board_base(board_home, env):
+    return assert_no_symlinks(default_board_home(env) if board_home is None else board_home)
+
+
+def board_post(payload, board_home=None, env=None):
+    mod = _load_board_store(env)
+    if mod is None:
+        raise DashboardError('board module unavailable')
+    kind = _nonempty_str(payload.get('kind', 'message'), 'kind')
+    project_root = mod.canonical_project(_nonempty_str(payload.get('project_root'), 'project_root'))
+    body = _nonempty_str(payload.get('body'), 'body')
+    scope_key = payload.get('scope_key')
+    base = _board_base(board_home, env)
+    try:
+        with mod.BoardStore(board_home=base, env=env) as store:
+            if kind == 'claim':
+                return store.claim(project_root, 'dashboard', 'dashboard', _nonempty_str(scope_key, 'scope_key'), body, attribution_source='dashboard')
+            if kind == 'release':
+                return store.release(project_root, 'dashboard', 'dashboard', scope_key, body, attribution_source='dashboard')
+            if kind == 'handoff':
+                return store.handoff(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, ref_id=payload.get('ref_id'), attribution_source='dashboard')
+            if kind == 'hold':
+                return store.hold(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, attribution_source='dashboard')
+            if kind == 'veto':
+                return store.veto(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, attribution_source='dashboard')
+            if kind == 'question':
+                return store.question(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, attribution_source='dashboard')
+            if kind == 'message':
+                return store.post(project_root, 'dashboard', 'dashboard', body, scope_key=scope_key, ref_id=payload.get('ref_id'), attribution_source='dashboard')
+            raise DashboardError(f'unsupported board post kind: {kind}')
+    except mod.BoardError as error:
+        raise DashboardError(str(error)) from None
+
+
+def board_lift(payload, board_home=None, env=None):
+    mod = _load_board_store(env)
+    if mod is None:
+        raise DashboardError('board module unavailable')
+    ref_id = _nonempty_str(payload.get('ref_id'), 'ref_id')
+    reason = _nonempty_str(payload.get('reason'), 'reason')
+    base = _board_base(board_home, env)
+    try:
+        with mod.BoardStore(board_home=base, env=env) as store:
+            return store.lift('dashboard', 'dashboard', ref_id, reason, attribution_source='dashboard')
+    except mod.BoardError as error:
+        raise DashboardError(str(error)) from None
+
+
+def board_reply(payload, board_home=None, env=None):
+    mod = _load_board_store(env)
+    if mod is None:
+        raise DashboardError('board module unavailable')
+    ref_id = _nonempty_str(payload.get('ref_id'), 'ref_id')
+    body = _nonempty_str(payload.get('body'), 'body')
+    base = _board_base(board_home, env)
+    try:
+        with mod.BoardStore(board_home=base, env=env) as store:
+            return store.reply('dashboard', 'dashboard', ref_id, body, attribution_source='dashboard')
+    except mod.BoardError as error:
+        raise DashboardError(str(error)) from None
+
+
+def supervision_park_reply(payload, allowed_roots=None, env=None):
+    mods = _load_supervision_package(env)
+    store_mod = mods['store']
+    state_dir = _nonempty_str(payload.get('state_dir'), 'state_dir')
+    task_id = _nonempty_str(payload.get('task_id'), 'task_id')
+    park_id = _nonempty_str(payload.get('park_id'), 'park_id')
+    body = _nonempty_str(payload.get('body'), 'body')
+    norm = assert_no_symlinks(state_dir)
+    if allowed_roots is not None:
+        allowed_set = {str(_abs_no_follow(r)) for r in allowed_roots}
+        if str(norm) not in allowed_set:
+            raise DashboardError(f'unknown or unauthorized supervision state_dir: {state_dir}')
+    if not (norm / 'state.sqlite3').is_file():
+        raise DashboardError(f'supervision root is not initialized: {state_dir}')
+    store = store_mod.Store(norm)
+    try:
+        return store.record_dashboard_operator_reply(task_id, park_id, body)
+    except store_mod.StoreError as error:
+        raise DashboardError(str(error)) from None
+    finally:
+        store.close()
+
+
+def _prepare_task_spec(task_data, binding_id, ref):
+    spec = dict(task_data)
+    spec.setdefault('supervisor_id', binding_id)
+    if 'operator_channel' not in spec:
+        spec['operator_channel'] = {'kind': 'dashboard'}
+        spec['operator_session_id'] = 'dashboard'
+    if 'statements' not in spec:
+        spec['statements'] = [ref]
+    elif ref not in spec['statements']:
+        spec['statements'] = [ref, *spec['statements']]
+    limits = dict(spec.get('limits') or {})
+    spend = dict(limits.get('spend') or {})
+    if spend and 'cites' not in spend:
+        spend['cites'] = [ref]
+        limits['spend'] = spend
+        spec['limits'] = limits
+    return spec
+
+
+def launch_supervision(payload, allowed_roots=None, transport_for=None, env=None, cron_factory=None):
+    """Launch or dry-run preview cross-runtime supervision over live root sessions (never spawns clients)."""
+    mods = _load_supervision_package(env)
+    store_mod = mods['store']
+    observe_mod = mods['observe']
+    sched_mod = mods['scheduler']
+    cron_mod = mods['cron']
+    cli_mod = mods['cli']
+    runtime_mod = mods.get('runtime')
+
+    raw_state = _nonempty_str(payload.get('state_dir'), 'state_dir')
+    target_state = assert_no_symlinks(raw_state)
+    if allowed_roots is not None:
+        allowed_set = {str(_abs_no_follow(r)) for r in allowed_roots}
+        if str(target_state) not in allowed_set:
+            raise DashboardError(f'unauthorized supervision state_dir: {raw_state}')
+
+    binding_data = payload.get('binding')
+    task_data = payload.get('task')
+    mandate_text = _nonempty_str(payload.get('mandate_text'), 'mandate_text')
+    dry_run = bool(payload.get('dry_run'))
+    if not isinstance(binding_data, dict) or not isinstance(task_data, dict):
+        raise DashboardError('binding and task must be JSON objects')
+
+    try:
+        norm = store_mod.normalize_binding_input(binding_data)
+    except store_mod.StoreError as error:
+        raise DashboardError(str(error)) from None
+
+    tr_fn = transport_for or (lambda rt: sched_mod.native_transport(runtime=rt))
+
+    # Non-spawning liveness check on each existing root session before any DB interaction
+    for participant in norm['participants']:
+        rt = participant['runtime']
+        sid = participant['session_id']
+        try:
+            meta = tr_fn(rt).metadata(sid)
+        except Exception as error:
+            raise DashboardError(f'live root session unavailable ({rt}:{sid}): {error}') from None
+        if meta.get('id') != sid or meta.get('parentThreadId') or meta.get('canAcceptDirectInput') is not True:
+            raise DashboardError(f'participant is not a live root session accepting direct input: {rt}:{sid}')
+
+    existing_db = target_state / 'state.sqlite3'
+    if existing_db.is_symlink():
+        raise DashboardError(f'symlink database refused: {existing_db}')
+    if existing_db.is_file():
+        ro_conn = _open_ro(existing_db)
+        try:
+            version = ro_conn.execute('PRAGMA user_version').fetchone()[0]
+            if version < 3:
+                raise DashboardError(
+                    'this state root uses schema 2 (or 1) and does not support cross-runtime or dashboard launch: '
+                    'use a new state root (--state-dir)'
+                )
+            tid = task_data.get('id')
+            if isinstance(tid, str) and ro_conn.execute('SELECT 1 FROM tasks WHERE id=?', (tid,)).fetchone():
+                raise DashboardError(f'task {tid} already exists')
+        finally:
+            ro_conn.close()
+
+    # Validate task spec, spend baseline, and authority rendering inside an isolated temp copy first
+    with tempfile.TemporaryDirectory(prefix='pa2s-launch-preview-') as tmpdir:
+        stage_dir = Path(tmpdir) / 'stage'
+        stage_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if existing_db.is_file():
+            shutil.copy2(existing_db, stage_dir / 'state.sqlite3')
+            (stage_dir / 'state.sqlite3').chmod(0o600)
+        stage_store = store_mod.Store(stage_dir)
+        try:
+            stage_binding = stage_store.bind(binding_data)
+            stage_mandate = stage_store.record_dashboard_mandate_message(mandate_text)
+            stage_spec = _prepare_task_spec(task_data, stage_binding['id'], stage_mandate['ref'])
+            stage_baseline = observe_mod.baseline(stage_store, lambda b: tr_fn(b['runtime']), stage_binding, stage_spec, time.time())
+            preview = stage_store.preview_task(stage_spec)
+            if preview['mode'] == 'completion':
+                unread = [s for s in [stage_binding['session_id'], *preview['target_ids']] if not stage_baseline.get(s)]
+                if unread:
+                    raise DashboardError('the token counter of ' + ', '.join(unread) + ' could not be read for spend measurement')
+                stage_store._measurable(preview, stage_binding)
+            authority_text = cli_mod.shown(stage_store, preview)
+            if dry_run:
+                return {
+                    'dry_run': True,
+                    'binding': stage_binding,
+                    'task': preview,
+                    'authority': authority_text,
+                    'operator_channel': preview.get('operator_channel'),
+                }
+        except store_mod.StoreError as error:
+            raise DashboardError(str(error)) from None
+        finally:
+            stage_store.close()
+
+    # Also validate cron activation preconditions cleanly BEFORE committing binding/task to real DB
+    interpreter = None
+    if runtime_mod is not None and hasattr(runtime_mod, 'python_interpreter'):
+        try:
+            interpreter = runtime_mod.python_interpreter(mods['_dir'])
+        except Exception:
+            interpreter = sys.executable
+    cron_obj = cron_factory(target_state, interpreter) if cron_factory else cron_mod.Cron(
+        target_state, cli_path=str(mods['_dir'] / 'cli.py'), interpreter=interpreter or sys.executable
+    )
+
+    if payload.get('activate_cron'):
+        if 'claude' in norm['runtimes'] and not (payload.get('claude_path') or shutil.which('claude')):
+            raise DashboardError('Claude executable unavailable for cron')
+        try:
+            old_env = os.environ.copy()
+            if env is not None:
+                os.environ.clear()
+                os.environ.update(env)
+            cron_obj.apply(True, dry_run=True, codex_path=payload.get('codex_path'), claude_path=payload.get('claude_path'))
+        except store_mod.StoreError as error:
+            raise DashboardError(str(error)) from None
+        finally:
+            if env is not None:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+    store = store_mod.Store(target_state)
+    try:
+        binding = store.bind(binding_data)
+        mandate = store.record_dashboard_mandate_message(mandate_text)
+        task_spec = _prepare_task_spec(task_data, binding['id'], mandate['ref'])
+        baseline = observe_mod.baseline(store, lambda b: tr_fn(b['runtime']), binding, task_spec, time.time())
+        task = store.create_task(task_spec, baseline=baseline)
+        cron_res = None
+        if payload.get('activate_cron'):
+            try:
+                old_env = os.environ.copy()
+                if env is not None:
+                    os.environ.clear()
+                    os.environ.update(env)
+                cron_res = cron_mod.activate(
+                    store,
+                    tr_fn,
+                    binding_data,
+                    cron=cron_obj,
+                    dry_run=bool(payload.get('cron_dry_run')),
+                    codex_path=payload.get('codex_path'),
+                    claude_path=payload.get('claude_path'),
+                )
+            finally:
+                if env is not None:
+                    os.environ.clear()
+                    os.environ.update(old_env)
+        return {'binding': binding, 'mandate': mandate, 'task': task, 'authority': authority_text, 'cron': cron_res}
+    except store_mod.StoreError as error:
+        raise DashboardError(str(error)) from None
+    finally:
+        store.close()

@@ -1,0 +1,701 @@
+"""Local-only stdlib HTTP server and lifecycle manager for PA²S operator dashboard."""
+import argparse
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+
+try:
+    from . import data as dash_data
+    from . import ui as dash_ui
+except ImportError:
+    import data as dash_data
+    import ui as dash_ui
+
+
+MAX_BODY_BYTES = 1024 * 1024  # 1 MiB cap for local POST payloads
+COOKIE_NAME = 'pa2s_dash'
+SENSITIVE_QUERY_KEYS = {'token', 'auth_token', 'access_token', 'bearer'}
+SECURITY_HEADERS = {
+    'Content-Security-Policy': (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+}
+
+
+def _proc_start_ticks(pid):
+    """Return process starttime ticks from /proc/<pid>/stat when alive and non-zombie, else None."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    stat_path = Path(f'/proc/{pid}/stat')
+    try:
+        raw = stat_path.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    idx = raw.rfind(')')
+    if idx == -1:
+        return None
+    rest = raw[idx + 1:].strip().split()
+    if len(rest) <= 19 or rest[0] == 'Z':
+        return None
+    try:
+        return int(rest[19])
+    except ValueError:
+        return None
+
+
+def _ensure_private_dir(path):
+    p = dash_data.assert_no_symlinks(path)
+    p.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = p.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise dash_data.DashboardError(f'unsafe directory ownership or type: {p}')
+    os.chmod(p, 0o700)
+    return p
+
+
+def _read_server_info(dash_home):
+    """Read server.json strictly without creating directories or following symlinks."""
+    home = dash_data.assert_no_symlinks(dash_home)
+    if home.exists():
+        hstat = home.lstat()
+        if not stat.S_ISDIR(hstat.st_mode) or hstat.st_uid != os.getuid() or (stat.S_IMODE(hstat.st_mode) & 0o077):
+            raise dash_data.DashboardError(f'unsafe dashboard directory ownership or permissions: {home}')
+    info_path = home / 'server.json'
+    if info_path.is_symlink():
+        raise dash_data.DashboardError(f'symlink server.json refused: {info_path}')
+    if not info_path.is_file():
+        return None
+    try:
+        st = info_path.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                or st.st_uid != os.getuid() or (stat.S_IMODE(st.st_mode) & 0o077)):
+            raise dash_data.DashboardError(f'unsafe server.json ownership, links or permissions: {info_path}')
+        return json.loads(info_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise dash_data.DashboardError(f'unreadable server.json: {error}') from None
+
+
+def _write_server_info(dash_home, payload):
+    home = _ensure_private_dir(dash_home)
+    info_path = home / 'server.json'
+    tmp_path = home / f'.server.json.{os.getpid()}.tmp'
+    if info_path.is_symlink() or tmp_path.is_symlink():
+        raise dash_data.DashboardError('symlink server.json refused')
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, info_path)
+        os.chmod(info_path, 0o600)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _is_live_server(info):
+    if not isinstance(info, dict):
+        return False
+    pid = info.get('pid')
+    expected_ticks = info.get('start_ticks')
+    if not isinstance(pid, int) or not isinstance(expected_ticks, int):
+        return False
+    return _proc_start_ticks(pid) == expected_ticks
+
+
+class DashboardState:
+    def __init__(self, *, auth_token, port, board_home=None, supervision_state_dirs=None, transport_for=None, env=None):
+        self.auth_token = auth_token
+        self.port = port
+        self.board_home = board_home
+        self.supervision_state_dirs = list(supervision_state_dirs or [])
+        self.transport_for = transport_for
+        self.env = env
+        self.sessions = {}
+        self.lock = threading.Lock()
+
+    def create_session(self):
+        sid = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(32)
+        with self.lock:
+            self.sessions[sid] = csrf
+        return sid, csrf
+
+    def get_csrf(self, sid):
+        if not sid:
+            return None
+        with self.lock:
+            return self.sessions.get(sid)
+
+    def delete_session(self, sid):
+        if not sid:
+            return
+        with self.lock:
+            self.sessions.pop(sid, None)
+
+
+class DashboardHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address, state):
+        host, _ = server_address
+        if host != '127.0.0.1':
+            raise dash_data.DashboardError(f'dashboard binds 127.0.0.1 only, refused {host!r}')
+        self.state = state
+        super().__init__(server_address, DashboardHandler)
+        self.actual_port = self.server_address[1]
+        self.state.port = self.actual_port
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    server_version = 'PA2S-Dashboard/1.0'
+    sys_version = ''
+
+    def log_message(self, format, *args):
+        return
+
+    @property
+    def state(self):
+        return self.server.state
+
+    def _allowed_hosts(self):
+        port = self.server.actual_port
+        return {f'127.0.0.1:{port}', f'localhost:{port}'}
+
+    def _allowed_origins(self):
+        port = self.server.actual_port
+        return {f'http://127.0.0.1:{port}', f'http://localhost:{port}'}
+
+    def _send_security_headers(self):
+        for key, value in SECURITY_HEADERS.items():
+            self.send_header(key, value)
+
+    def _send_json(self, code, payload, extra_headers=None):
+        raw = json.dumps(payload, allow_nan=False).encode('utf-8')
+        self.send_response(code)
+        self._send_security_headers()
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(raw)))
+        for k, v in (extra_headers or []):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_bytes(self, code, content_type, body_text):
+        raw = body_text.encode('utf-8')
+        self.send_response(code)
+        self._send_security_headers()
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _check_preflight(self, is_post=False):
+        hosts = self.headers.get_all('Host') or []
+        if len(hosts) != 1 or hosts[0].strip().lower() not in self._allowed_hosts():
+            self._send_json(403, {'ok': False, 'error': 'invalid Host header; local loopback host required'})
+            return None
+        parsed = urlsplit(self.path)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if any(k.lower() in SENSITIVE_QUERY_KEYS for k in query):
+            self._send_json(400, {'ok': False, 'error': 'tokens in URL query strings are refused'})
+            return None
+        if is_post:
+            origins = self.headers.get_all('Origin') or []
+            if len(origins) > 1:
+                self._send_json(403, {'ok': False, 'error': 'multiple Origin headers refused'})
+                return None
+            if len(origins) == 1 and origins[0].strip().lower() not in self._allowed_origins():
+                self._send_json(403, {'ok': False, 'error': 'cross-origin POST refused'})
+                return None
+            sec_sites = self.headers.get_all('Sec-Fetch-Site') or []
+            if any(val.strip().lower() not in ('same-origin', 'none') for val in sec_sites):
+                self._send_json(403, {'ok': False, 'error': 'cross-site Sec-Fetch-Site refused'})
+                return None
+        return parsed, query
+
+    def _cookie_sid(self):
+        raw = self.headers.get('Cookie')
+        if not raw:
+            return None
+        jar = cookies.SimpleCookie()
+        try:
+            jar.load(raw)
+        except cookies.CookieError:
+            return None
+        morsel = jar.get(COOKIE_NAME)
+        return morsel.value if morsel else None
+
+    def _authenticate(self, require_csrf=False):
+        auth = self.headers.get('Authorization', '')
+        if auth.startswith('Bearer '):
+            supplied = auth[len('Bearer '):].strip()
+            if hmac.compare_digest(supplied, self.state.auth_token):
+                return 'bearer', None
+            self._send_json(401, {'ok': False, 'error': 'invalid bearer token'})
+            return None
+        sid = self._cookie_sid()
+        expected_csrf = self.state.get_csrf(sid)
+        if not expected_csrf:
+            self._send_json(401, {'ok': False, 'error': 'authentication required'})
+            return None
+        if require_csrf:
+            supplied_csrf = self.headers.get('X-PA2S-CSRF', '').strip()
+            if not supplied_csrf or not hmac.compare_digest(supplied_csrf, expected_csrf):
+                self._send_json(403, {'ok': False, 'error': 'missing or invalid X-PA2S-CSRF header'})
+                return None
+        return 'cookie', sid
+
+    def _read_json_body(self):
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+        except ValueError:
+            raise dash_data.DashboardError('invalid Content-Length header') from None
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise dash_data.DashboardError('request body too large')
+        raw = self.rfile.read(length) if length else b'{}'
+        try:
+            data = json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            raise dash_data.DashboardError('body must be valid UTF-8 JSON') from None
+        if not isinstance(data, dict):
+            raise dash_data.DashboardError('JSON body must be an object')
+        return data
+
+    def do_GET(self):
+        pre = self._check_preflight(is_post=False)
+        if pre is None:
+            return
+        parsed, query = pre
+        path = parsed.path
+
+        if path == '/':
+            return self._send_bytes(200, 'text/html; charset=utf-8', dash_ui.INDEX_HTML)
+        if path == '/app.js':
+            return self._send_bytes(200, 'application/javascript; charset=utf-8', dash_ui.APP_JS)
+        if path == '/api/session':
+            sid = self._cookie_sid()
+            csrf = self.state.get_csrf(sid)
+            if csrf:
+                return self._send_json(200, {'ok': True, 'authenticated': True, 'csrf_token': csrf})
+            return self._send_json(200, {'ok': True, 'authenticated': False})
+
+        if path.startswith('/api/'):
+            if self._authenticate(require_csrf=False) is None:
+                return
+            project = (query.get('project') or [None])[0]
+            try:
+                if path == '/api/overview':
+                    result = dash_data.overview(
+                        supervision_state_dirs=self.state.supervision_state_dirs,
+                        board_home=self.state.board_home,
+                        project=project,
+                        env=self.state.env,
+                    )
+                elif path == '/api/recall':
+                    result = dash_data.read_recall(project=project, env=self.state.env)
+                elif path == '/api/board':
+                    result = dash_data.read_board(board_home=self.state.board_home, project=project, env=self.state.env)
+                elif path == '/api/supervision':
+                    result = dash_data.read_supervision(
+                        extra_dirs=self.state.supervision_state_dirs,
+                        project=project,
+                        env=self.state.env,
+                    )
+                else:
+                    return self._send_json(404, {'ok': False, 'error': f'unknown endpoint: {path}'})
+                return self._send_json(200, {'ok': True, 'result': result})
+            except dash_data.DashboardError as error:
+                return self._send_json(400, {'ok': False, 'error': str(error)})
+        return self._send_json(404, {'ok': False, 'error': f'not found: {path}'})
+
+    def do_POST(self):
+        pre = self._check_preflight(is_post=True)
+        if pre is None:
+            return
+        parsed, _ = pre
+        path = parsed.path
+
+        if path == '/login':
+            try:
+                body = self._read_json_body()
+            except dash_data.DashboardError as error:
+                return self._send_json(400, {'ok': False, 'error': str(error)})
+            token = body.get('token')
+            if not isinstance(token, str) or not hmac.compare_digest(token.strip(), self.state.auth_token):
+                return self._send_json(401, {'ok': False, 'error': 'invalid token'})
+            sid, csrf = self.state.create_session()
+            cookie_val = f'{COOKIE_NAME}={sid}; HttpOnly; SameSite=Strict; Path=/'
+            return self._send_json(200, {'ok': True, 'csrf_token': csrf}, extra_headers=[('Set-Cookie', cookie_val)])
+
+        if path == '/logout':
+            auth = self._authenticate(require_csrf=True)
+            if auth is None:
+                return
+            _, sid = auth
+            self.state.delete_session(sid)
+            return self._send_json(
+                200,
+                {'ok': True},
+                extra_headers=[('Set-Cookie', f'{COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')],
+            )
+
+        if path.startswith('/api/'):
+            if self._authenticate(require_csrf=True) is None:
+                return
+            try:
+                body = self._read_json_body()
+            except dash_data.DashboardError as error:
+                return self._send_json(400, {'ok': False, 'error': str(error)})
+            allowed = [str(r) for r in dash_data.discover_supervision_roots(
+                extra_dirs=self.state.supervision_state_dirs,
+                env=self.state.env,
+            )]
+            try:
+                if path == '/api/board/post':
+                    res = dash_data.board_post(body, board_home=self.state.board_home, env=self.state.env)
+                elif path == '/api/board/lift':
+                    res = dash_data.board_lift(body, board_home=self.state.board_home, env=self.state.env)
+                elif path == '/api/board/reply':
+                    res = dash_data.board_reply(body, board_home=self.state.board_home, env=self.state.env)
+                elif path == '/api/supervision/park-reply':
+                    res = dash_data.supervision_park_reply(body, allowed_roots=allowed, env=self.state.env)
+                elif path in ('/api/supervision/launch', '/api/supervision/preview'):
+                    req = dict(body)
+                    if path == '/api/supervision/preview':
+                        req['dry_run'] = True
+                    explicit = [str(dash_data._abs_no_follow(d)) for d in self.state.supervision_state_dirs]
+                    default_sup = str(dash_data._kit_state_base(self.state.env) / 'supervision')
+                    launch_allowed = sorted(set(allowed + explicit + [default_sup]))
+                    res = dash_data.launch_supervision(
+                        req,
+                        allowed_roots=launch_allowed,
+                        transport_for=self.state.transport_for,
+                        env=self.state.env,
+                    )
+                else:
+                    return self._send_json(404, {'ok': False, 'error': f'unknown endpoint: {path}'})
+                return self._send_json(200, {'ok': True, 'result': res})
+            except dash_data.DashboardError as error:
+                return self._send_json(400, {'ok': False, 'error': str(error)})
+        return self._send_json(404, {'ok': False, 'error': f'not found: {path}'})
+
+
+def create_server(*, host='127.0.0.1', port=0, auth_token=None, board_home=None, supervision_state_dirs=None, transport_for=None, env=None):
+    if host != '127.0.0.1':
+        raise dash_data.DashboardError(f'dashboard binds 127.0.0.1 only, refused {host!r}')
+    token = auth_token or secrets.token_urlsafe(32)
+    bhome = dash_data.assert_no_symlinks(board_home) if board_home is not None else None
+    state = DashboardState(
+        auth_token=token,
+        port=port,
+        board_home=bhome,
+        supervision_state_dirs=[dash_data.assert_no_symlinks(d) for d in (supervision_state_dirs or [])],
+        transport_for=transport_for,
+        env=env,
+    )
+    return DashboardHTTPServer(('127.0.0.1', port), state)
+
+
+def status_dashboard(*, dash_home=None, env=None):
+    home = dash_data.assert_no_symlinks(dash_data.default_dashboard_home(env) if dash_home is None else dash_home)
+    info = _read_server_info(home)
+    if info is None:
+        return {'running': False, 'stale': False, 'dashboard_home': str(home), 'server_json': str(home / 'server.json')}
+    if _is_live_server(info):
+        return {
+            'running': True,
+            'stale': False,
+            'pid': info['pid'],
+            'host': info['host'],
+            'port': info['port'],
+            'url': f"http://{info['host']}:{info['port']}/",
+            'started_at': info.get('started_at'),
+            'dashboard_home': str(home),
+            'server_json': str(home / 'server.json'),
+        }
+    return {
+        'running': False,
+        'stale': True,
+        'pid': info.get('pid'),
+        'dashboard_home': str(home),
+        'server_json': str(home / 'server.json'),
+    }
+
+
+def stop_dashboard(*, dash_home=None, timeout=5.0, env=None):
+    home = dash_data.assert_no_symlinks(dash_data.default_dashboard_home(env) if dash_home is None else dash_home)
+    info = _read_server_info(home)
+    info_path = home / 'server.json'
+    if info is None:
+        return {'stopped': False, 'already_stopped': True, 'stale_cleaned': False}
+    if not _is_live_server(info):
+        info_path.unlink(missing_ok=True)
+        return {'stopped': False, 'already_stopped': True, 'stale_cleaned': True}
+
+    pid = info['pid']
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        info_path.unlink(missing_ok=True)
+        return {'stopped': True, 'pid': pid, 'already_stopped': False}
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _is_live_server(info):
+            info_path.unlink(missing_ok=True)
+            return {'stopped': True, 'pid': pid}
+        time.sleep(0.05)
+    raise dash_data.DashboardError(f'dashboard process {pid} did not exit within {timeout}s')
+
+
+def _serve_foreground(*, host, port, dash_home, board_home=None, supervision_state_dirs=None, ready_fd=None, json_mode=False):
+    existing = _read_server_info(dash_home)
+    if _is_live_server(existing):
+        raise dash_data.DashboardError(
+            f"dashboard server is already running (pid {existing['pid']} at http://{existing['host']}:{existing['port']}/)"
+        )
+    if existing is not None:
+        (dash_home / 'server.json').unlink(missing_ok=True)
+
+    auth_token = secrets.token_urlsafe(32)
+    sdirs = [str(dash_data.assert_no_symlinks(d)) for d in (supervision_state_dirs or [])]
+    srv = create_server(host=host, port=port, auth_token=auth_token, board_home=board_home, supervision_state_dirs=sdirs)
+    pid = os.getpid()
+    ticks = _proc_start_ticks(pid)
+    info = {
+        'pid': pid,
+        'start_ticks': ticks,
+        'host': '127.0.0.1',
+        'port': srv.actual_port,
+        'started_at': time.time(),
+        'supervision_state_dirs': sdirs,
+    }
+    _write_server_info(dash_home, info)
+
+    ready_payload = {
+        'ok': True,
+        'pid': pid,
+        'host': '127.0.0.1',
+        'port': srv.actual_port,
+        'url': f'http://127.0.0.1:{srv.actual_port}/',
+        'token': auth_token,
+    }
+    if ready_fd is not None:
+        with os.fdopen(ready_fd, 'w', encoding='utf-8') as pipe:
+            pipe.write(json.dumps(ready_payload) + '\n')
+            pipe.flush()
+    else:
+        if json_mode:
+            print(json.dumps(ready_payload), flush=True)
+        else:
+            print(f"PA2S dashboard listening at {ready_payload['url']} (pid {pid})", flush=True)
+            print(f"Ephemeral token (in RAM only, printed once): {auth_token}", flush=True)
+
+    def _handle_term(_signum, _frame):
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_term)
+    signal.signal(signal.SIGINT, _handle_term)
+    try:
+        srv.serve_forever(poll_interval=0.2)
+    finally:
+        srv.server_close()
+        try:
+            current = _read_server_info(dash_home)
+            if current and current.get('pid') == pid and current.get('start_ticks') == ticks:
+                (dash_home / 'server.json').unlink(missing_ok=True)
+        except Exception:
+            pass
+    return 0
+
+
+def start_daemon(*, host='127.0.0.1', port=0, dash_home=None, board_home=None, supervision_state_dirs=None, json_mode=False):
+    if host != '127.0.0.1':
+        raise dash_data.DashboardError(f'dashboard binds 127.0.0.1 only, refused {host!r}')
+    home = dash_data.assert_no_symlinks(dash_data.default_dashboard_home() if dash_home is None else dash_home)
+    existing = _read_server_info(home)
+    if _is_live_server(existing):
+        raise dash_data.DashboardError(
+            f"dashboard server is already running (pid {existing['pid']} at http://{existing['host']}:{existing['port']}/)"
+        )
+
+    r_fd, w_fd = os.pipe()
+    entry = str(Path(__file__).resolve())
+    argv = [sys.executable, '-B', entry, '--dashboard-home', str(home), '--host', host, '--port', str(port)]
+    if board_home is not None:
+        argv += ['--board-home', str(dash_data.assert_no_symlinks(board_home))]
+    for sdir in (supervision_state_dirs or []):
+        argv += ['--supervision-state-dir', str(dash_data.assert_no_symlinks(sdir))]
+    argv += ['start', '--foreground', '--ready-fd', str(w_fd)]
+
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            pass_fds=(w_fd,),
+        )
+    except Exception:
+        os.close(r_fd)
+        os.close(w_fd)
+        raise
+    os.close(w_fd)
+
+    ready_line = ''
+    try:
+        readable, _, _ = select.select([r_fd], [], [], 10.0)
+        if readable:
+            chunks = []
+            while True:
+                data = os.read(r_fd, 4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b'\n' in data:
+                    break
+            ready_line = b''.join(chunks).decode('utf-8', errors='replace').splitlines()[0] if chunks else ''
+    finally:
+        os.close(r_fd)
+
+    if not ready_line:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2.0)
+        err = proc.stderr.read().decode('utf-8', errors='replace').strip() if proc.stderr else ''
+        if proc.stderr:
+            proc.stderr.close()
+        raise dash_data.DashboardError('dashboard failed to start: ' + (err or 'no readiness handshake'))
+
+    if proc.stderr:
+        proc.stderr.close()
+
+    info = json.loads(ready_line)
+    if json_mode:
+        print(json.dumps(info))
+    else:
+        print(f"PA2S dashboard listening at {info['url']} (pid {info['pid']})")
+        print(f"Ephemeral token (in RAM only, printed once): {info['token']}")
+    return 0
+
+
+def _build_common_parser():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--dashboard-home', default=argparse.SUPPRESS, help='Override dashboard state directory for server.json')
+    common.add_argument('--board-home', default=argparse.SUPPRESS, help='Override shared board state directory')
+    common.add_argument('--host', default=argparse.SUPPRESS, help='Bind host (must remain 127.0.0.1)')
+    common.add_argument('--port', type=int, default=argparse.SUPPRESS, help='TCP port on 127.0.0.1 (default: ephemeral)')
+    common.add_argument('--supervision-state-dir', action='append', default=argparse.SUPPRESS, help='Explicit supervision state root (repeatable)')
+    common.add_argument('--json', action='store_true', dest='json_mode', default=argparse.SUPPRESS, help='Emit machine-readable JSON output')
+    return common
+
+
+def main(argv=None):
+    common = _build_common_parser()
+    parser = argparse.ArgumentParser(description='PA2S local-only operator dashboard server', parents=[common])
+    sub = parser.add_subparsers(dest='command', required=True)
+    p_start = sub.add_parser('start', parents=[common], help='Start the local-only dashboard server on 127.0.0.1')
+    mode_grp = p_start.add_mutually_exclusive_group()
+    mode_grp.add_argument('--foreground', action='store_true', help='Run in foreground instead of detaching')
+    mode_grp.add_argument('--daemonize', action='store_true', help='Detach in background and print URL/token once (default)')
+    p_start.add_argument('--ready-fd', type=int, default=None, help=argparse.SUPPRESS)
+
+    sub.add_parser('status', parents=[common], help='Show dashboard server status without creating files')
+    sub.add_parser('stop', parents=[common], help='Stop the running dashboard server cleanly')
+
+    args = parser.parse_args(argv)
+    dash_home_arg = getattr(args, 'dashboard_home', None)
+    board_home_arg = getattr(args, 'board_home', None)
+    host_arg = getattr(args, 'host', '127.0.0.1')
+    port_arg = getattr(args, 'port', 0)
+    sup_dirs_arg = getattr(args, 'supervision_state_dir', [])
+    json_mode = getattr(args, 'json_mode', False)
+
+    try:
+        home = dash_data.assert_no_symlinks(dash_data.default_dashboard_home() if dash_home_arg is None else dash_home_arg)
+        board_home = dash_data.assert_no_symlinks(board_home_arg) if board_home_arg is not None else None
+        if args.command == 'start':
+            if host_arg != '127.0.0.1':
+                raise dash_data.DashboardError(f'dashboard binds 127.0.0.1 only, refused {host_arg!r}')
+            if port_arg < 0 or port_arg > 65535:
+                raise dash_data.DashboardError(f'invalid TCP port: {port_arg}')
+            if args.foreground:
+                return _serve_foreground(
+                    host=host_arg,
+                    port=port_arg,
+                    dash_home=home,
+                    board_home=board_home,
+                    supervision_state_dirs=sup_dirs_arg,
+                    ready_fd=args.ready_fd,
+                    json_mode=json_mode,
+                )
+            return start_daemon(
+                host=host_arg,
+                port=port_arg,
+                dash_home=home,
+                board_home=board_home,
+                supervision_state_dirs=sup_dirs_arg,
+                json_mode=json_mode,
+            )
+        if args.command == 'status':
+            st = status_dashboard(dash_home=home)
+            if json_mode:
+                print(json.dumps(st))
+            else:
+                if st['running']:
+                    print(f"running pid={st['pid']} url={st['url']}")
+                else:
+                    print('stopped' + (' (stale server.json detected)' if st.get('stale') else ''))
+            return 0
+        if args.command == 'stop':
+            res = stop_dashboard(dash_home=home)
+            if json_mode:
+                print(json.dumps(res))
+            else:
+                if res.get('stopped'):
+                    print(f"stopped pid={res.get('pid')}")
+                elif res.get('stale_cleaned'):
+                    print('cleaned stale server.json')
+                else:
+                    print('already stopped')
+            return 0
+    except (dash_data.DashboardError, OSError) as error:
+        if json_mode:
+            print(json.dumps({'ok': False, 'error': str(error)}))
+        else:
+            print(f'error: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
+    raise SystemExit(main())
