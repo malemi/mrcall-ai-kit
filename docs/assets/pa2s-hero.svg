@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-labelledby="pa2s-hero-title pa2s-hero-desc">
-  <title id="pa2s-hero-title">PA²S — Persistent Agents Across Sessions</title>
+  <title id="pa2s-hero-title">pa2s — Persistent Agents Across Sessions</title>
   <desc id="pa2s-hero-desc">Pop-editorial banner: Your agent forgot. We didn't. Handoffs, local session recall, shared board, and pinned role models across Claude Code, Codex, Antigravity (agy), OpenCode, and Muse Code.</desc>
   <defs>
     <pattern id="halftone" width="10" height="10" patternUnits="userSpaceOnUse">
@@ -17,7 +17,7 @@
   <!-- Editorial top bar -->
   <line x1="8" y1="54" x2="1192" y2="54" stroke="#131313" stroke-width="2.5" />
   <circle cx="34" cy="31" r="7" fill="#ed3426" stroke="#131313" stroke-width="2" />
-  <text x="52" y="36" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="2.2" fill="#131313">PA²S · PERSISTENT AGENTS ACROSS SESSIONS</text>
+  <text x="52" y="36" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="2.2" fill="#131313">pa2s · PERSISTENT AGENTS ACROSS SESSIONS</text>
   <text x="1166" y="36" text-anchor="end" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.8" fill="#575757">CLAUDE CODE · CODEX · AGY · OPENCODE</text>
 
   <!-- Left editorial headline & subtitle -->

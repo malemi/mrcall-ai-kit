@@ -2,9 +2,9 @@
 set -eu
 
 # PA²S (Persistent Agents Across Sessions) bootstrap installer.
-# Designed for: curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | sh
+# Designed for: curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | sh
 
-PA2S_REPO="${PA2S_REPO:-malemi/mrcall-ai-kit}"
+PA2S_REPO="${PA2S_REPO:-malemi/pa2s}"
 PA2S_REF="${PA2S_REF:-main}"
 PA2S_SOURCE_DIR="${PA2S_SOURCE_DIR:-}"
 PA2S_ARCHIVE_URL="${PA2S_ARCHIVE_URL:-}"
@@ -20,8 +20,8 @@ print_help() {
 PA²S (Persistent Agents Across Sessions) bootstrap installer.
 
 Usage:
-  curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | sh
-  curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | sh -s -- [OPTIONS]
+  curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | sh -s -- [OPTIONS]
 
 Options:
   --clients LIST          Comma-separated clients: claude, codex, opencode, both, all
@@ -36,7 +36,7 @@ Options:
   --help, -h              Show this help text
 
 Environment overrides:
-  PA2S_REPO               GitHub owner/repo (default: malemi/mrcall-ai-kit)
+  PA2S_REPO               GitHub owner/repo (default: malemi/pa2s)
   PA2S_REF                Default ref when --ref is omitted (default: main)
   PA2S_ARCHIVE_URL        Custom tarball URL to download instead of GitHub archive
   PA2S_SOURCE_DIR         Local checkout directory (skips download; useful offline/testing)

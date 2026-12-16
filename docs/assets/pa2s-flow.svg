@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-labelledby="pa2s-flow-title pa2s-flow-desc">
-  <title id="pa2s-flow-title">How PA²S carries work across sessions</title>
+  <title id="pa2s-flow-title">How pa2s carries work across sessions</title>
   <desc id="pa2s-flow-desc">Three steps: 01 Save a seven-field handoff with /ai-new or $ai-new; 02 Close one agent and open another across Claude Code, Codex, agy, and OpenCode; 03 Resume from Next with /ai-resume or $ai-resume.</desc>
 
   <rect x="0" y="0" width="1200" height="280" fill="#fffdf7" />

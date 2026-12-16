@@ -7,10 +7,10 @@ one real workflow inside the user's active coding agent.
 
 - **Lesson 0 — See what you have** (30s): check installed commands, skills, and client syntax.
 - **Lesson 1 — Beat compaction with a fresh session**: hand off a full-context discussion with `ai-new` and `ai-resume` (zero session IDs).
-- **Lesson 2 — Switch coding clients mid-task**: close Codex and pick up in `agy`, Claude Code, or OpenCode.
+- **Lesson 2 — Switch coding clients mid-task**: close Codex and pick up in Claude Code or OpenCode.
 - **Lesson 3 — Ask about past decisions (`recall`)**: search your local project history in plain language.
 - **Lesson 4 — Harness-style docs & team memory (`doc-*`)**: `doc-create`, `doc-start`, fast path vs. reviewed plans, `doc-end` + `doc-critic`.
-- **Lesson 5 — Dedicated roles & dynamic `/ai-budget`**: `execute`, `debugger`, `verify`, `plan`, `reviewer`, and OpenRouter-backed budgets.
+- **Lesson 5 — Dedicated roles & `/ai-budget`**: `execute`, `debugger`, `verify`, `plan`, `reviewer`, and offline budget tiers.
 - **Lesson 6 — Cross-runtime supervision, shared board & local dashboard**: one PM coordinating specialist harnesses (`board`, `dashboard`, `supervisor`, `/orchestrator`).
 
 ---
@@ -20,13 +20,13 @@ one real workflow inside the user's active coding agent.
 **Goal:** Know which commands and skills are live in your current client.
 
 **Try it now:**
-- On **Claude Code**, **Antigravity (`agy`)**, or **OpenCode**, run `/ai-help`.
-- On **Codex** or **Muse Code**, ask *"What PA²S skills are installed in `~/.agents/skills`?"* (or check `/ai-help` from a client that ships typed commands).
+- On **Claude Code** or **OpenCode**, run `/ai-help`.
+- On **Codex**, **Antigravity (`agy`)**, or **Muse Code**, ask *"What PA²S skills are installed in `~/.agents/skills`?"* (or run `/ai-help` from Claude Code or OpenCode).
 
 **What to remember:**
 - Codex invokes skills with `$name` (`$ai-new`, `$ai-resume`, `$doc-start`).
-- Claude Code, `agy`, and OpenCode use `/name` (`/ai-new`, `/ai-resume`, `/doc-start`).
-- Muse Code discovers shared skills from `~/.agents/skills/`.
+- Claude Code and OpenCode use `/name` (`/ai-new`, `/ai-resume`, `/doc-start`).
+- Antigravity (`agy`) and Muse Code discover shared skills from `~/.agents/skills/` (`pa2s-tutorial`, `board`, `doc-critic`, `test-prune`, `ai-update-features`).
 
 *Reply `next` (or `1`) for Lesson 1, or pick any lesson number.*
 
@@ -45,7 +45,7 @@ one real workflow inside the user's active coding agent.
 **Try it now:**
 1. Pick a real task or constraint you are thinking about (or ask the agent to summarize your current repo goal without editing files).
 2. Run `/ai-new` (or `$ai-new` in Codex) to capture the 7-field handoff.
-3. Open a fresh session (`/clear` in Claude Code, `/new` in Codex, or start a new session in `agy` / OpenCode).
+3. Open a fresh session (`/clear` in Claude Code, `/new` in Codex, or start a new session in OpenCode).
 4. Run `/ai-resume` (or `$ai-resume` in Codex) **with no session ID**.
 
 **What just happened:** PA²S found the project's latest other session automatically, loaded your handoff and verbatim closing exchange, and started building in a clean context straight from `Next`.
@@ -60,7 +60,7 @@ one real workflow inside the user's active coding agent.
 
 **Try it now:**
 1. In **Codex**, save your work with `$ai-new` and close Codex.
-2. Open **Antigravity (`agy`)**, **Claude Code**, or **OpenCode** in the **same Git repository**.
+2. Open **Claude Code** or **OpenCode** in the **same Git repository**.
 3. Run `/ai-resume` (no ID needed).
 
 **Why it works:**
@@ -107,7 +107,7 @@ Your agent uses `recall` to search your local history across enabled clients (pr
 
 ---
 
-## Lesson 5 — Dedicated roles & dynamic `/ai-budget`
+## Lesson 5 — Dedicated roles & `/ai-budget`
 
 **Goal:** Keep high-stakes judgment on top models instead of inheriting a lightweight session model.
 
@@ -119,10 +119,10 @@ Your agent uses `recall` to search your local history across enabled clients (pr
 - `reviewer` — judges briefs, plans, milestones, and final delivery.
 
 **Try it now:**
-- Run `/ai-budget` (`$ai-budget` in Codex) to inspect the active budget (`low`, `medium` default, or `high`), the 24-hour OpenRouter cache age, and each role's pinned model.
-- Switch budgets anytime with `/ai-budget low|medium|high`, or force a fresh OpenRouter pull with `/ai-budget refresh`.
+- On **Claude Code** or **OpenCode**, run `/ai-budget` to inspect the active budget (`low`, `medium` default, or `high`) and each role's pre-rendered model.
+- Switch budgets offline anytime with `/ai-budget low|medium|high` (Codex roles inherit the session model and are not switched by `/ai-budget`).
 
-**Why it matters:** High-stakes roles (`reviewer`, `verify`, `debugger`, `plan`, `orchestrate`) pin the strongest qualifying model under your budget instead of dropping to a cheap session model.
+**Why it matters:** High-stakes roles (`reviewer`, `verify`, `debugger`, plus `plan` and `orchestrator` on OpenCode) on Claude Code and OpenCode pin stronger pre-rendered models under your budget instead of dropping to a cheap session model.
 
 *Reply `next` for Lesson 6.*
 
@@ -132,7 +132,7 @@ Your agent uses `recall` to search your local history across enabled clients (pr
 
 **Goal:** Coordinate parallel specialist agents across your preferred harnesses under **one project-manager supervisor**, and monitor everything from one local control room.
 
-**The big picture:** Imagine working in **Antigravity (`agy`)** or **Codex** and bringing in an **Anthropic Claude** session for an independent review — or scaling multiple specialist agents across different harnesses, all supervised by one PM lead.
+**The big picture:** Imagine working in **Codex** and bringing in an **Anthropic Claude** session for an independent review under one PM lead, while **OpenCode**, **`agy`**, and **Muse Code** share coordination state via the local board.
 
 **Three building blocks:**
 1. **Shared local `board`** (opt-in feature `board`):
@@ -145,7 +145,7 @@ Your agent uses `recall` to search your local history across enabled clients (pr
 
 **If `board` or `dashboard` is not installed yet:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | \
+curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | \
   sh -s -- --features doc-harness,memory,board,dashboard --yes
 ```
 *(Add `,supervision` to `--features` to include the cross-runtime `supervisor`.)*

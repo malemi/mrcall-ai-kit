@@ -3,7 +3,7 @@
 <img src="docs/assets/pa2s-hero.svg" alt="PA²S — Persistent Agents Across Sessions: Your agent forgot. We didn't." width="100%" />
 
 <p>
-  <a href="https://malemi.github.io/mrcall-ai-kit/"><img src="https://img.shields.io/badge/LIVE_WEBSITE-PA²S_Site-153dee?style=for-the-badge" alt="Live Website" /></a>
+  <a href="https://malemi.github.io/pa2s/"><img src="https://img.shields.io/badge/LIVE_WEBSITE-pa2s_Site-153dee?style=for-the-badge" alt="Live Website" /></a>
   <a href="#install"><img src="https://img.shields.io/badge/install-curl_%7C_sh-ed3426?style=for-the-badge" alt="Install with curl | sh" /></a>
   <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Claude_Code-ready-153dee?style=for-the-badge" alt="Claude Code" /></a>
   <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Codex-ready-131313?style=for-the-badge" alt="Codex" /></a>
@@ -13,11 +13,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-131313?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
-**[Live Site ↗](https://malemi.github.io/mrcall-ai-kit/)** · **[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Supervision & Board](#cross-runtime-supervision--one-pm-any-harness)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)**
+**[Live Site ↗](https://malemi.github.io/pa2s/)** · **[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Supervision & Board](#cross-runtime-supervision--one-pm-any-harness)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)**
 
 </div>
 
-**PA²S (Persistent Agents Across Sessions)** is built on **three pillars** that turn standalone coding assistants into one continuous engineering system: **cross-session continuity** across tools (zero lost context across `compact`, `/clear`, `/new`, or switching clients), **harness-style living documentation** (briefs, reviewed execution plans, and code-verified docs), and **cross-runtime supervision, shared board & local dashboard** (coordinate specialist agents across your favorite harnesses under one project manager). Pin top-tier reviewer and debugger models under one budget, or ask your agent `"I want to do a pa2s tutorial"` to learn everything step by step.
+**pa2s (Persistent Agents Across Sessions)** is built on **three pillars** that turn standalone coding assistants into one continuous engineering system: **cross-session continuity** across tools (zero lost context across `compact`, `/clear`, `/new`, or switching clients), **harness-style living documentation** (briefs, reviewed execution plans, and code-verified docs), and **cross-runtime supervision, shared board & local dashboard** (coordinate specialist agents across your favorite harnesses under one project manager). Pin top-tier reviewer and debugger models under one budget, or ask your agent `"I want to do a pa2s tutorial"` to learn everything step by step.
 
 <div align="center">
   <img src="docs/assets/pa2s-pillars.svg" alt="PA²S Three Pillars: 01 Session Continuity, 02 Harness-Style Docs, 03 Cross-Runtime Supervision" width="100%" />
@@ -30,15 +30,15 @@
 Run one command in your terminal (no `sudo`, automatic backups of any replaced files):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | sh
+curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | sh
 ```
 
 The installer detects **Claude Code**, **Codex**, and **OpenCode** on your machine (and populates `~/.agents/skills/` where **Antigravity (`agy`)** and **Muse Code** discover shared skills), installs handoffs, workflows, and pre-rendered role definitions, and asks if you also want automatic turn-end hooks.
 
-- **Works immediately:** `/ai-new`, `/ai-resume`, `/recall`, `/doc-*`, `/ai-budget` (Claude Code / OpenCode), and `"I want to do a pa2s tutorial"` (`$` prefix in Codex) work out of the box with zero background daemons.
+- **Works immediately:** `/ai-new`, `/ai-resume`, `recall` (skill on Claude Code / Codex `$recall` / `/recall` on OpenCode), `/doc-*`, `/ai-budget` (Claude Code / OpenCode), and `"I want to do a pa2s tutorial"` (`$` prefix in Codex) work out of the box with zero background daemons.
 - **Optional automatic hooks:** keep your local project store updated on every turn, restore context after compaction, and request growth checkpoints automatically. *(Codex users trust registered hooks once in `/hooks`.)*
 
-> PA²S ships from the `mrcall-ai-kit` repository; kit files live under `~/.config/mrcall-ai-kit/`.
+> Installed kit files live under `~/.config/mrcall-ai-kit/` and local private state under `~/.local/state/mrcall-ai-kit/`.
 
 <details>
 <summary><strong>Flags, shared board &amp; dashboard, Git checkout, and uninstall</strong></summary>
@@ -47,15 +47,15 @@ Pass flags after `sh -s --`:
 
 ```bash
 # Non-interactive install across all detected clients with automatic hooks enabled
-curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | \
+curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | \
   sh -s -- --clients all --activate-memory --yes
 
 # Include the opt-in shared local board and 127.0.0.1 operator dashboard
-curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | \
+curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | \
   sh -s -- --features doc-harness,memory,board,dashboard --yes
 
 # Preview without writing anything
-curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | \
+curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/get.sh | \
   sh -s -- --dry-run
 ```
 
@@ -66,7 +66,7 @@ Useful flags: `--clients claude|codex|opencode|both|all`, `--features LIST` (def
 **Uninstall anytime:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/uninstall.sh | bash -s -- --yes
+curl -fsSL https://raw.githubusercontent.com/malemi/pa2s/main/uninstall.sh | bash -s -- --yes
 ```
 
 Pass `--dry-run` instead of `--yes` to preview what would be removed without deleting anything.
@@ -146,7 +146,7 @@ See [`docs/board-and-dashboard.md`](docs/board-and-dashboard.md) and [`docs/supe
 
 ---
 
-## What’s inside PA²S
+## What’s inside pa2s
 
 <table>
   <tr>
@@ -193,7 +193,7 @@ See the [**Complete Command & Skill Reference**](docs/commands.md) for exact per
 | Platform | Install target | Continuity & recall | Roles, board & orchestration |
 |---|---|---|---|
 | **Claude Code** | `get.sh --clients claude` | `/ai-new`, `/ai-resume`, `recall` skill, lifecycle hooks | `/doc-*`, `doc-critic`, `/ai-budget` pinned roles, `board`, `supervisor`, `/router` |
-| **Codex** | `get.sh --clients codex` | `$ai-new`, `$ai-resume`, `$recall`, hooks via `/hooks` trust | `$doc-*`, `$doc-critic`, `$ai-budget` pinned TOML roles, `board`, `supervisor` |
+| **Codex** | `get.sh --clients codex` | `$ai-new`, `$ai-resume`, `$recall`, hooks via `/hooks` trust | `$doc-*`, `$doc-critic`, session-inherited TOML roles, `board`, `supervisor` |
 | **Antigravity (`agy`)** | Discovers `~/.agents/skills` | — | Shared skills (`pa2s-tutorial`, `board`, `doc-critic`, `test-prune`, `ai-update-features`) |
 | **OpenCode** | `get.sh --clients opencode` | `/ai-new`, `/ai-resume`, `/recall`, `mrcall-memory.ts` plugin | `/doc-*`, `doc-critic`, `/ai-budget` roles, `board`, `/orchestrator`, `/migrate-check` |
 | **Muse Code (`muse`)** | Discovers `~/.agents/skills` | — | Shared skills (`pa2s-tutorial`, `board`, `doc-critic`, `test-prune`, `ai-update-features`) |
