@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 290" width="1200" height="290" role="img" aria-labelledby="pa2s-pillars-title pa2s-pillars-desc">
+  <title id="pa2s-pillars-title">PA²S Three Pillars</title>
+  <desc id="pa2s-pillars-desc">Three pillars: 01 Session Continuity before compact, 02 Harness-Style Living Docs audited by doc-critic, 03 Cross-Runtime Supervision across any harness.</desc>
+
+  <rect x="0" y="0" width="1200" height="290" fill="#fffdf7" />
+  <rect x="8" y="8" width="1184" height="274" fill="none" stroke="#131313" stroke-width="3" />
+
+  <!-- Pillar 01: Continuity (Yellow) -->
+  <g transform="translate(36 36)">
+    <rect x="7" y="7" width="352" height="214" fill="#131313" />
+    <rect x="0" y="0" width="352" height="214" fill="#ffe142" stroke="#131313" stroke-width="3" />
+    <text x="22" y="32" font-family="'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#131313">01 · SESSION CONTINUITY</text>
+    <text x="22" y="78" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="40" fill="#131313">BEAT COMPACT.</text>
+    <rect x="22" y="96" width="232" height="30" fill="#131313" />
+    <text x="34" y="116" font-family="'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#ffe142">/ai-new  →  /ai-resume</text>
+    <text x="22" y="156" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#131313">Save an hour of context before compact.</text>
+    <text x="22" y="179" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" font-weight="700" fill="#131313">Resume in any client with zero IDs.</text>
+  </g>
+
+  <!-- Pillar 02: Harness-Style Docs (Cobalt) -->
+  <g transform="translate(424 36)">
+    <rect x="7" y="7" width="352" height="214" fill="#131313" />
+    <rect x="0" y="0" width="352" height="214" fill="#153dee" stroke="#131313" stroke-width="3" />
+    <text x="22" y="32" font-family="'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#ffe142">02 · HARNESS-STYLE DOCS</text>
+    <text x="22" y="78" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="40" fill="#fffdf7">NO STALE DOCS.</text>
+    <rect x="22" y="96" width="222" height="30" fill="#fffdf7" stroke="#131313" stroke-width="2" />
+    <text x="34" y="116" font-family="'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#131313">/doc-start · /doc-end</text>
+    <text x="22" y="156" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#fffdf7">Thin index, reviewed briefs &amp; plans,</text>
+    <text x="22" y="179" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#e7ecff">audited against real code by doc-critic.</text>
+  </g>
+
+  <!-- Pillar 03: Cross-Runtime PM (Red) -->
+  <g transform="translate(812 36)">
+    <rect x="7" y="7" width="352" height="214" fill="#131313" />
+    <rect x="0" y="0" width="352" height="214" fill="#ed3426" stroke="#131313" stroke-width="3" />
+    <text x="22" y="32" font-family="'DejaVu Sans', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6" fill="#ffe142">03 · CROSS-RUNTIME PM</text>
+    <text x="22" y="78" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="40" fill="#fffdf7">ANY HARNESS.</text>
+    <rect x="22" y="96" width="278" height="30" fill="#131313" />
+    <text x="34" y="116" font-family="'DejaVu Sans Mono', monospace" font-size="13" font-weight="700" fill="#fffdf7">board · dashboard · supervisor</text>
+    <text x="22" y="156" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" fill="#fffdf7">Shared local board, 127.0.0.1 UI &amp;</text>
+    <text x="22" y="179" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" font-weight="700" fill="#ffe142">specialist sessions under one PM.</text>
+  </g>
+</svg>

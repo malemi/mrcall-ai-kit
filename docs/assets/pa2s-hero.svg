@@ -25,8 +25,8 @@
   <text x="44" y="218" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="78" letter-spacing="1" fill="#131313">FORGOT<tspan fill="#ed3426">.</tspan></text>
   <text x="44" y="296" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="78" letter-spacing="1" fill="#153dee">WE DIDN’T<tspan fill="#ed3426">.</tspan></text>
 
-  <text x="46" y="338" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="500" fill="#131313">Handoffs, local recall, shared board, and pinned role models</text>
-  <text x="46" y="364" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="500" fill="#575757">that survive /clear, /new, and switching coding agents.</text>
+  <text x="46" y="338" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="500" fill="#131313">Cross-session handoffs, harness-style docs, and multi-agent supervision</text>
+  <text x="46" y="364" font-family="'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="500" fill="#575757">that survive compact, /clear, /new, and switching coding tools.</text>
 
   <!-- Bottom pills -->
   <rect x="46" y="382" width="118" height="26" fill="#ed3426" stroke="#131313" stroke-width="2" />

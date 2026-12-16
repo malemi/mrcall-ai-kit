@@ -3,20 +3,25 @@
 <img src="docs/assets/pa2s-hero.svg" alt="PA²S — Persistent Agents Across Sessions: Your agent forgot. We didn't." width="100%" />
 
 <p>
+  <a href="https://malemi.github.io/mrcall-ai-kit/"><img src="https://img.shields.io/badge/LIVE_WEBSITE-PA²S_Site-153dee?style=for-the-badge" alt="Live Website" /></a>
   <a href="#install"><img src="https://img.shields.io/badge/install-curl_%7C_sh-ed3426?style=for-the-badge" alt="Install with curl | sh" /></a>
   <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Claude_Code-ready-153dee?style=for-the-badge" alt="Claude Code" /></a>
   <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Codex-ready-131313?style=for-the-badge" alt="Codex" /></a>
-  <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Antigravity_agy-ready-1e9b6c?style=for-the-badge" alt="Antigravity (agy)" /></a>
+  <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Antigravity_agy-skills-1e9b6c?style=for-the-badge" alt="Antigravity (agy) skills" /></a>
   <a href="docs/platforms.md"><img src="https://img.shields.io/badge/OpenCode-ready-ffe142?style=for-the-badge" alt="OpenCode" /></a>
   <a href="docs/platforms.md"><img src="https://img.shields.io/badge/Muse_Code-skills-131313?style=for-the-badge" alt="Muse Code (skills)" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-131313?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
-**[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Supervision & Board](#cross-runtime-supervision--one-pm-any-harness)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)** · **[Platforms](docs/platforms.md)**
+**[Live Site ↗](https://malemi.github.io/mrcall-ai-kit/)** · **[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Supervision & Board](#cross-runtime-supervision--one-pm-any-harness)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)**
 
 </div>
 
 **PA²S (Persistent Agents Across Sessions)** is built on **three pillars** that turn standalone coding assistants into one continuous engineering system: **cross-session continuity** across tools (zero lost context across `compact`, `/clear`, `/new`, or switching clients), **harness-style living documentation** (briefs, reviewed execution plans, and code-verified docs), and **cross-runtime supervision, shared board & local dashboard** (coordinate specialist agents across your favorite harnesses under one project manager). Pin top-tier reviewer and debugger models under one budget, or ask your agent `"I want to do a pa2s tutorial"` to learn everything step by step.
+
+<div align="center">
+  <img src="docs/assets/pa2s-pillars.svg" alt="PA²S Three Pillars: 01 Session Continuity, 02 Harness-Style Docs, 03 Cross-Runtime Supervision" width="100%" />
+</div>
 
 ---
 
@@ -28,9 +33,9 @@ Run one command in your terminal (no `sudo`, automatic backups of any replaced f
 curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | sh
 ```
 
-The installer detects **Claude Code**, **Codex**, **Antigravity (`agy`)**, and **OpenCode** on your machine (and populates `~/.agents/skills/` for **Muse Code**), installs handoffs, workflows, and pinned role definitions, and asks if you also want automatic turn-end hooks.
+The installer detects **Claude Code**, **Codex**, and **OpenCode** on your machine (and populates `~/.agents/skills/` where **Antigravity (`agy`)** and **Muse Code** discover shared skills), installs handoffs, workflows, and pre-rendered role definitions, and asks if you also want automatic turn-end hooks.
 
-- **Works immediately:** `/ai-new`, `/ai-resume`, `/recall`, `/doc-*`, `/ai-budget`, and `"I want to do a pa2s tutorial"` (`$` prefix in Codex) work out of the box with zero background daemons.
+- **Works immediately:** `/ai-new`, `/ai-resume`, `/recall`, `/doc-*`, `/ai-budget` (Claude Code / OpenCode), and `"I want to do a pa2s tutorial"` (`$` prefix in Codex) work out of the box with zero background daemons.
 - **Optional automatic hooks:** keep your local project store updated on every turn, restore context after compaction, and request growth checkpoints automatically. *(Codex users trust registered hooks once in `/hooks`.)*
 
 > PA²S ships from the `mrcall-ai-kit` repository; kit files live under `~/.config/mrcall-ai-kit/`.
@@ -54,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | 
   sh -s -- --dry-run
 ```
 
-Useful flags: `--clients claude|codex|agy|opencode|all`, `--features LIST` (default `doc-harness,memory`; add `board`, `dashboard`, `supervision`, `orchestration`, `router`, etc.), `--activate-memory`, `--no-activate-memory`, `--ref TAG`, `--yes`, `--dry-run`. Passing `--yes` alone installs skills and keeps hooks dormant.
+Useful flags: `--clients claude|codex|opencode|both|all`, `--features LIST` (default `doc-harness,memory`; add `board`, `dashboard`, `supervision`, `orchestration`, `router`, etc.), `--activate-memory`, `--no-activate-memory`, `--ref TAG`, `--yes`, `--dry-run`. Passing `--yes` alone installs skills and keeps hooks dormant.
 
 **From a local Git checkout:** run `./install.sh --help` (supports `--mode symlink` for development).
 
@@ -83,14 +88,14 @@ Picture this: you got carried away discussing a feature with your agent for an h
 Instead of gambling on compaction — or re-explaining everything — hand off to a clean session (same client or a different one) with **zero session IDs to copy**:
 
 1. **Save the handoff:** run `/ai-new` (or `$ai-new` in Codex). The agent analyzes what you wanted into a 7-field handoff (`Goal`, `Constraints`, `Decided`, `Rejected`, `State`, `Next`, `Ask`), while PA²S keeps all your verbatim questions and answers indexed locally as reference.
-2. **Reset — or switch tools:** open a fresh session (`/clear` / `/new`), or close **Codex** and open **Antigravity (`agy`)** or **Claude Code** in the **same Git repository**.
+2. **Reset — or switch tools:** open a fresh session (`/clear` / `/new`), or close **Codex** and open **Claude Code** or **OpenCode** in the **same Git repository**.
 3. **Start building with a clean window:** run `/ai-resume` (or `$ai-resume`). The brand-new session loads the handoff and your recorded decisions from the shared local store and picks up straight from `Next`.
 
-| Step | Claude Code | Codex | Antigravity (`agy`) | OpenCode |
-|---|---|---|---|---|
-| **1. Save handoff** | `/ai-new` | `$ai-new` | `/ai-new` | `/ai-new` |
-| **2. Fresh context / switch** | `/clear` or close | `/new` or close | New session or close | New session or close |
-| **3. Resume from `Next`** | `/ai-resume` | `$ai-resume` | `/ai-resume` | `/ai-resume` |
+| Step | Claude Code | Codex | OpenCode |
+|---|---|---|---|
+| **1. Save handoff** | `/ai-new` | `$ai-new` | `/ai-new` |
+| **2. Fresh context / switch** | `/clear` or close | `/new` or close | New session or close |
+| **3. Resume from `Next`** | `/ai-resume` | `$ai-resume` | `/ai-resume` |
 
 ### Play 2: Just ask for the guided tutorial
 
@@ -108,18 +113,16 @@ That triggers the [`pa2s-tutorial`](shared/skills/pa2s-tutorial/SKILL.md) skill 
 
 Coding agents break down when they rely on stale Markdown or jump straight into editing without alignment. Harness-style docs turn `docs/` into a **living, checked operating system for agents**, not a graveyard of outdated prose:
 
-```text
-/doc-create   →   /doc-start          →   brief → review → plan → build   →   /doc-end + doc-critic
-(bootstrap)       (load live state         (fast path for small fixes;         (audit docs vs real code,
-                   & spot doc drift)        fresh reviewer for big work)        advance baseline, release)
-```
+<div align="center">
+  <img src="docs/assets/pa2s-harness.svg" alt="Harness-style docs loop: /doc-create, /doc-start, brief/review/plan/build, /doc-end + doc-critic" width="100%" />
+</div>
 
 *(Use `$doc-create`, `$doc-start`, `$doc-end` in Codex.)*
 
 - **High-signal context without bloat:** a thin root `AGENTS.md` index plus a living snapshot (`docs/active-context.md`) give every fresh session — and every teammate on `git pull` — current truth instead of flooding the context window with stale history.
 - **Catch bad framing before writing code:** substantial work goes through a written brief and milestone plan checked by an independent `reviewer` (pinned to a top model), while small reversible fixes stay on a lightweight fast path.
 - **Docs verified against real code:** at closure, `doc-check.py` enforces mechanical integrity and a fresh `doc-critic` audits doc claims against actual source files — catching dead code documented as live and insisting on real-user checks before advancing the baseline.
-- **Tool-agnostic team memory:** plain Markdown in Git works identically across Claude Code, Codex, Antigravity (`agy`), and OpenCode.
+- **Tool-agnostic team memory:** plain Markdown in Git works identically across Claude Code, Codex, OpenCode, `agy`, and `muse`.
 
 [Read the full Documentation Harness contract](docs/documentation-harness.md).
 
@@ -127,23 +130,13 @@ Coding agents break down when they rely on stale Markdown or jump straight into 
 
 ## Cross-Runtime Supervision — One PM, Any Harness
 
-Working in **Antigravity (`agy`)** or **Codex**, and want an **Anthropic Claude** session for an independent review — or want to orchestrate many parallel specialist agents, each running in whichever harness and model you prefer, all supervised by **one project manager**?
+Working in **Codex** and want an **Anthropic Claude** session for an independent review — or want to orchestrate parallel specialist agents across **Claude Code** and **Codex** under **one project manager**, while **OpenCode**, **`agy`**, and **Muse Code** share state through the local board?
 
 PA²S connects heterogeneous agents through three decoupled layers on your machine:
 
-```text
-                     ┌──────────────────────────────────────┐
-                     │   One PM Supervisor + 127.0.0.1 UI   │
-                     │  (spend caps · acceptance · replies) │
-                     └──────────────────┬───────────────────┘
-                                        │
-                     ┌──────────────────▼───────────────────┐
-                     │      Shared Local Board (SQLite)     │
-                     │  claims · handoffs · HOLD / VETO     │
-                     └───────┬──────────┬──────────┬────────┘
-                             ▼          ▼          ▼
-                       Claude Code    Codex    agy / OpenCode / Muse
-```
+<div align="center">
+  <img src="docs/assets/pa2s-supervision.svg" alt="Cross-runtime supervision architecture: One PM Supervisor + 127.0.0.1 UI, Shared Local Board, and 5 coding clients" width="100%" />
+</div>
 
 - **Shared local `board` (`--features board`):** an owner-only SQLite blackboard where **Claude Code**, **Codex**, **`agy`**, **OpenCode**, and **Muse Code** post attributed updates, claim scopes without colliding, link handoffs, and raise or lift `HOLD` / `VETO` gates.
 - **Cross-runtime `supervisor` (`--features supervision`, experimental Linux-only):** one PM lead watching specialist sessions with token/currency spend limits, acceptance checks, and hard board `VETO` admission gates. **Live today:** cross-runtime **Claude Code ↔ Codex** supervision over already-running sessions; **active roadmap:** native `agy` supervision adapters and automated multi-runtime session spawning *(autonomous supervisory judgment remains experimental)*.
@@ -155,10 +148,28 @@ See [`docs/board-and-dashboard.md`](docs/board-and-dashboard.md) and [`docs/supe
 
 ## What’s inside PA²S
 
-1. **Private Memory + Shared Git** — Session transcripts, `recall`, and the local `board` stay private on your machine (indexed per project; never pushed). Briefs, execution plans, and `docs/active-context.md` live in Git so teammates pull reviewed project reality on `git pull`.
-2. **Pinned Role Agents & Dynamic `/ai-budget`** — Specialized roles (`execute`, `debugger`, `verify`, `plan`, `reviewer`) follow one canonical policy (`shared/roles/requirements.json`) and one machine budget (`low`, `medium`, `high`) backed by OpenRouter with a 24-hour local cache. High-stakes roles like `reviewer` and `debugger` pin their strongest qualifying model instead of inheriting a lightweight session model.
-3. **In-Session OpenCode `/orchestrator` & Extra Workflows** — Drive `build`, `plan`, `execute`, `verify`, `debugger`, and `reviewer` directly inside OpenCode via `/orchestrator`, or reach for `ai-update-features`, `test-prune`, `nr`, `av`, `sc`, and `/router` across supported clients.
-4. **Zero Lock-In & Clean Uninstall** — Plain Markdown in Git, local-only state under `~/.local/state/mrcall-ai-kit/`, and manifest-tracked uninstallation that removes kit files without touching your foreign configs or local history.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>01 · Private Memory + Shared Git</strong><br /><br />
+      Session transcripts, <code>recall</code>, and the local <code>board</code> stay private on your machine (indexed per project; never pushed). Briefs, execution plans, and <code>docs/active-context.md</code> live in Git so teammates pull reviewed project reality on <code>git pull</code>.
+    </td>
+    <td width="50%" valign="top">
+      <strong>02 · Pre-rendered Role Agents &amp; <code>/ai-budget</code></strong><br /><br />
+      Specialized roles (<code>execute</code>, <code>debugger</code>, <code>verify</code>, <code>plan</code>, <code>reviewer</code>) follow one canonical policy (<code>shared/roles/requirements.json</code>) and pre-rendered budget tiers (<code>low</code>, <code>medium</code>, <code>high</code>). High-stakes roles pin stronger models on Claude Code and OpenCode (switch offline via <code>/ai-budget</code>), while Codex roles inherit the session model.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>03 · In-Session <code>/orchestrator</code> &amp; Extra Workflows</strong><br /><br />
+      Drive <code>build</code>, <code>plan</code>, <code>execute</code>, <code>verify</code>, <code>debugger</code>, and <code>reviewer</code> directly inside OpenCode via <code>/orchestrator</code>, or reach for <code>ai-update-features</code>, <code>test-prune</code>, <code>nr</code>, <code>av</code>, <code>sc</code>, and <code>/router</code> across supported clients.
+    </td>
+    <td width="50%" valign="top">
+      <strong>04 · Zero Lock-In &amp; Clean Uninstall</strong><br /><br />
+      Plain Markdown in Git, local-only state under <code>~/.local/state/mrcall-ai-kit/</code>, and manifest-tracked uninstallation that removes kit files without touching your foreign configs or local history.
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -169,7 +180,7 @@ See [`docs/board-and-dashboard.md`](docs/board-and-dashboard.md) and [`docs/supe
 | **Continuity & memory** | `/ai-new`, `/ai-resume`, `recall` (`$...` in Codex) | Save 7-field handoffs, resume latest session with no ID, search local history naturally. |
 | **Tutorial & discovery** | `pa2s-tutorial`, `/ai-help`, `/ai-tutorial` | Interactive `"I want to do a pa2s tutorial"` walkthrough, live disk inventory, capability notes. |
 | **Repo workflow** | `doc-create`, `doc-start`, `doc-end`, `doc-critic` | Bootstrap `docs/`, load reality at startup, audit claims against code, advance baseline. |
-| **Roles & budgets** | `execute`, `debugger`, `verify`, `plan`, `reviewer`, `/ai-budget` (`$ai-budget`) | Specialized agents + switch `low\|medium\|high` or `refresh` dynamic OpenRouter cache. |
+| **Roles & budgets** | `execute`, `debugger`, `verify`, `plan`, `reviewer`, `/ai-budget` | Specialized agents + offline `/ai-budget [low\|medium\|high]` switcher for Claude Code & OpenCode (Codex roles inherit the session model). |
 | **Collaboration** | `board`, local `127.0.0.1` dashboard, `/orchestrator` *(OpenCode)*, `supervisor` *(experimental)* | Shared local claims & `HOLD`/`VETO` (`--features board`), browser control room (`--features dashboard`), in-session lead vs. external watcher. |
 | **Catalogs & extras** | `ai-update-features`, `test-prune`, `nr`, `av`, `sc`, `/router`, `scope-guard`, `verification-warnings`, `/migrate-check` | Feature catalogs from Git, test pruning, fast overrides, Claude router, edit/receipt guards. |
 
@@ -183,7 +194,7 @@ See the [**Complete Command & Skill Reference**](docs/commands.md) for exact per
 |---|---|---|---|
 | **Claude Code** | `get.sh --clients claude` | `/ai-new`, `/ai-resume`, `recall` skill, lifecycle hooks | `/doc-*`, `doc-critic`, `/ai-budget` pinned roles, `board`, `supervisor`, `/router` |
 | **Codex** | `get.sh --clients codex` | `$ai-new`, `$ai-resume`, `$recall`, hooks via `/hooks` trust | `$doc-*`, `$doc-critic`, `$ai-budget` pinned TOML roles, `board`, `supervisor` |
-| **Antigravity (`agy`)** | `get.sh --clients agy` | `/ai-new`, `/ai-resume`, `/recall`, flat `PreInvocation`/`Stop` hooks | `/doc-*`, `doc-critic`, `/ai-budget` pinned roles, `board`, `pa2s-tutorial` |
+| **Antigravity (`agy`)** | Discovers `~/.agents/skills` | — | Shared skills (`pa2s-tutorial`, `board`, `doc-critic`, `test-prune`, `ai-update-features`) |
 | **OpenCode** | `get.sh --clients opencode` | `/ai-new`, `/ai-resume`, `/recall`, `mrcall-memory.ts` plugin | `/doc-*`, `doc-critic`, `/ai-budget` roles, `board`, `/orchestrator`, `/migrate-check` |
 | **Muse Code (`muse`)** | Discovers `~/.agents/skills` | — | Shared skills (`pa2s-tutorial`, `board`, `doc-critic`, `test-prune`, `ai-update-features`) |
 

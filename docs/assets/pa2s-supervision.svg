@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" width="1200" height="330" role="img" aria-labelledby="pa2s-sup-title pa2s-sup-desc">
+  <title id="pa2s-sup-title">Cross-Runtime Supervision Architecture</title>
+  <desc id="pa2s-sup-desc">Three layers: One PM Supervisor and 127.0.0.1 Control Room above the Shared Local Board SQLite store, connecting Claude Code, Codex, agy, OpenCode, and Muse Code.</desc>
+
+  <rect x="0" y="0" width="1200" height="330" fill="#fffdf7" />
+  <rect x="8" y="8" width="1184" height="314" fill="none" stroke="#131313" stroke-width="3" />
+
+  <!-- Top layer: PM Supervisor + 127.0.0.1 Control Room (Cobalt) -->
+  <g transform="translate(150 26)">
+    <rect x="7" y="7" width="900" height="82" fill="#131313" />
+    <rect x="0" y="0" width="900" height="82" fill="#153dee" stroke="#131313" stroke-width="3" />
+    <text x="450" y="37" text-anchor="middle" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="28" letter-spacing="1.2" fill="#fffdf7">ONE PM SUPERVISOR  +  127.0.0.1 CONTROL ROOM</text>
+    <text x="450" y="64" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" font-weight="700" fill="#ffe142">Spend ceilings  ·  acceptance checks  ·  binding previews  ·  browser park replies</text>
+  </g>
+
+  <!-- Tilted stamp -->
+  <g transform="translate(968 18) rotate(-5)">
+    <rect x="4" y="4" width="180" height="40" fill="#131313" />
+    <rect x="0" y="0" width="180" height="40" fill="#ed3426" stroke="#131313" stroke-width="2.5" />
+    <text x="90" y="27" text-anchor="middle" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="22" letter-spacing="1.4" fill="#fffdf7">ANY HARNESS</text>
+  </g>
+
+  <!-- Down arrow: PM -> Board -->
+  <line x1="600" y1="108" x2="600" y2="128" stroke="#131313" stroke-width="4" />
+  <polygon points="590,124 610,124 600,138" fill="#131313" />
+
+  <!-- Middle layer: Shared Local Board (Yellow) -->
+  <g transform="translate(150 140)">
+    <rect x="7" y="7" width="900" height="74" fill="#131313" />
+    <rect x="0" y="0" width="900" height="74" fill="#ffe142" stroke="#131313" stroke-width="3" />
+    <text x="450" y="34" text-anchor="middle" font-family="Impact, 'Arial Narrow', 'DejaVu Sans Condensed', sans-serif" font-size="26" letter-spacing="1" fill="#131313">SHARED LOCAL BOARD  (SQLite · owner-only 0700 / 0600)</text>
+    <text x="450" y="57" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="14" font-weight="700" fill="#131313">Attributed updates  ·  scope claims  ·  handoff links  ·  HOLD / VETO gates</text>
+  </g>
+
+  <!-- Connector bus from Board to 5 clients -->
+  <line x1="600" y1="214" x2="600" y2="232" stroke="#131313" stroke-width="3" />
+  <line x1="140" y1="232" x2="1060" y2="232" stroke="#131313" stroke-width="3" />
+  <line x1="140" y1="232" x2="140" y2="248" stroke="#131313" stroke-width="3" />
+  <line x1="370" y1="232" x2="370" y2="248" stroke="#131313" stroke-width="3" />
+  <line x1="600" y1="232" x2="600" y2="248" stroke="#131313" stroke-width="3" />
+  <line x1="830" y1="232" x2="830" y2="248" stroke="#131313" stroke-width="3" />
+  <line x1="1060" y1="232" x2="1060" y2="248" stroke="#131313" stroke-width="3" />
+
+  <!-- Client 1: Claude Code -->
+  <g transform="translate(36 248)">
+    <rect x="4" y="4" width="208" height="52" fill="#131313" />
+    <rect x="0" y="0" width="208" height="52" fill="#153dee" stroke="#131313" stroke-width="2.5" />
+    <text x="104" y="25" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#fffdf7">Claude Code</text>
+    <text x="104" y="42" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="11" fill="#ffe142">board · supervisor</text>
+  </g>
+
+  <!-- Client 2: Codex -->
+  <g transform="translate(266 248)">
+    <rect x="4" y="4" width="208" height="52" fill="#131313" />
+    <rect x="0" y="0" width="208" height="52" fill="#131313" stroke="#131313" stroke-width="2.5" />
+    <text x="104" y="25" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#fffdf7">Codex</text>
+    <text x="104" y="42" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="11" fill="#ffe142">board · supervisor</text>
+  </g>
+
+  <!-- Client 3: Antigravity (agy) -->
+  <g transform="translate(496 248)">
+    <rect x="4" y="4" width="208" height="52" fill="#131313" />
+    <rect x="0" y="0" width="208" height="52" fill="#1e9b6c" stroke="#131313" stroke-width="2.5" />
+    <text x="104" y="25" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#fffdf7">Antigravity (agy)</text>
+    <text x="104" y="42" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="11" fill="#fffdf7">board · agy roadmap</text>
+  </g>
+
+  <!-- Client 4: OpenCode -->
+  <g transform="translate(726 248)">
+    <rect x="4" y="4" width="208" height="52" fill="#131313" />
+    <rect x="0" y="0" width="208" height="52" fill="#fffdf7" stroke="#131313" stroke-width="2.5" />
+    <text x="104" y="25" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#131313">OpenCode</text>
+    <text x="104" y="42" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="11" fill="#575757">board · /orchestrator</text>
+  </g>
+
+  <!-- Client 5: Muse Code -->
+  <g transform="translate(956 248)">
+    <rect x="4" y="4" width="208" height="52" fill="#131313" />
+    <rect x="0" y="0" width="208" height="52" fill="#e7ecff" stroke="#131313" stroke-width="2.5" />
+    <text x="104" y="25" text-anchor="middle" font-family="'DejaVu Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#131313">Muse Code</text>
+    <text x="104" y="42" text-anchor="middle" font-family="'DejaVu Sans Mono', monospace" font-size="11" fill="#153dee">board · shared skills</text>
+  </g>
+</svg>
