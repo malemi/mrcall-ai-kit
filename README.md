@@ -12,11 +12,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-131313?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
-**[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)** · **[Platforms](docs/platforms.md)**
+**[Install](#install)** · **[Quick Start](#quick-start--play-with-it-in-60-seconds)** · **[Harness Docs](#harness-style-docs--why-your-agent-needs-them)** · **[Interactive Tutorial](#play-2-just-ask-for-the-guided-tutorial)** · **[Command Reference](docs/commands.md)** · **[User Guide](docs/user-guide.md)** · **[Platforms](docs/platforms.md)**
 
 </div>
 
-**PA²S (Persistent Agents Across Sessions)** keeps your coding agents from starting over from zero after `/clear`, `/new`, or closing your terminal. Save a structured handoff in one tool and pick up in another with zero session IDs, pin high-capability reviewer and debugger models under one budget, coordinate sessions on a local shared board and `127.0.0.1` dashboard, or ask your agent `"I want to do a pa2s tutorial"` to learn everything step by step.
+**PA²S (Persistent Agents Across Sessions)** combines two halves that coding agents usually lack: **cross-session continuity** across tools (zero lost context after `/clear`, `/new`, or switching clients) and **harness-style living documentation** (briefs, reviewed execution plans, and code-verified docs that keep every fresh session grounded in current repo reality). Pin top-tier reviewer and debugger models under one budget, coordinate sessions on a local shared board and `127.0.0.1` dashboard, or ask your agent `"I want to do a pa2s tutorial"` to learn everything step by step.
 
 ---
 
@@ -104,12 +104,33 @@ That triggers the [`pa2s-tutorial`](shared/skills/pa2s-tutorial/SKILL.md) skill 
 
 ---
 
+## Harness-Style Docs — Why Your Agent Needs Them
+
+Coding agents break down when they rely on stale Markdown or jump straight into editing without alignment. Harness-style docs turn `docs/` into a **living, checked operating system for agents**, not a graveyard of outdated prose:
+
+```text
+/doc-create   →   /doc-start          →   brief → review → plan → build   →   /doc-end + doc-critic
+(bootstrap)       (load live state         (fast path for small fixes;         (audit docs vs real code,
+                   & spot doc drift)        fresh reviewer for big work)        advance baseline, release)
+```
+
+*(Use `$doc-create`, `$doc-start`, `$doc-end` in Codex.)*
+
+- **High-signal context without bloat:** a thin root `AGENTS.md` index plus a living snapshot (`docs/active-context.md`) give every fresh session — and every teammate on `git pull` — current truth instead of flooding the context window with stale history.
+- **Catch bad framing before writing code:** substantial work goes through a written brief and milestone plan checked by an independent `reviewer` (pinned to a top model), while small reversible fixes stay on a lightweight fast path.
+- **Docs verified against real code:** at closure, `doc-check.py` enforces mechanical integrity and a fresh `doc-critic` audits doc claims against actual source files — catching dead code documented as live and insisting on real-user checks before advancing the baseline.
+- **Tool-agnostic team memory:** plain Markdown in Git works identically across Claude Code, Codex, Antigravity (`agy`), and OpenCode.
+
+[Read the full Documentation Harness contract](docs/documentation-harness.md).
+
+---
+
 ## What’s inside PA²S
 
 1. **Private Memory + Shared Git** — Session transcripts and `recall` stay private on your machine (indexed per project across clients; never pushed). Briefs, execution plans, and `docs/active-context.md` live in Git so teammates pull reviewed project reality on `git pull`.
 2. **Pinned Role Agents & Dynamic `/ai-budget`** — Specialized roles (`execute`, `debugger`, `verify`, `plan`, `reviewer`) follow one canonical policy (`shared/roles/requirements.json`) and one machine budget (`low`, `medium`, `high`) backed by OpenRouter with a 24-hour local cache. High-stakes roles like `reviewer` and `debugger` pin their strongest qualifying model instead of inheriting a lightweight session model.
 3. **Multi-Client Board & Local Dashboard** — Enable `--features board` for an owner-only local message board across all 5 clients (attributed posts, task claims, `HOLD`/`VETO` markers) and `--features dashboard` for an opt-in, ephemeral-token `127.0.0.1` web dashboard showing `recall` handoffs, board feed, supervision spend, and browser replies to parked questions ([details](docs/board-and-dashboard.md)).
-4. **Reviewed Delivery & Orchestration** — Run `doc-create`, `doc-start`, and `doc-end` (`doc-critic`) for brief → plan → review → verified closure gates. Need multi-agent execution? OpenCode ships an in-session **`/orchestrator`** lead, while Linux users can opt into experimental **`supervisor`** bindings across running **Claude Code ↔ Codex** sessions.
+4. **Orchestration & Cross-Runtime Supervision** — Need multi-agent execution? OpenCode ships an in-session **`/orchestrator`** lead driving `build`, `plan`, `execute`, `verify`, `debugger`, and `reviewer` through review gates, while Linux users can opt into experimental **`supervisor`** bindings across already-running **Claude Code ↔ Codex** sessions.
 
 ---
 
