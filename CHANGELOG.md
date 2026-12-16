@@ -8,6 +8,12 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+## v9.16.0 — 2026-12-16
+
+- Revamp the PA²S showcase (`README.md`, `docs/pa2s.md`, `docs/user-guide.md`,
+  `docs/platforms.md`), add the full command/skill reference
+  (`docs/commands.md`), and ship the interactive `pa2s-tutorial` skill across
+  default `doc-harness` installs (`install.sh`, `shared/skills/pa2s-tutorial/`).
 - Add opt-in `--features board`: client-agnostic SQLite coordination board
   (`shared/board/`, `$KIT_GLOBAL/board`, `shared/skills/board/`) scoped by
   canonical Git repository root (`shared/memory/paths.py:project_root()`), with
