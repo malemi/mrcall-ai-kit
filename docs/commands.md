@@ -9,8 +9,8 @@ Code**, **Codex**, **Antigravity (`agy`)**, **OpenCode**, and **Muse Code (`muse
 Commands use `/` on Claude Code, `agy`, and OpenCode, and `$` skills on Codex.
 Muse Code discovers shared skills from `~/.agents/skills/`.
 
-> Prefer learning by doing? Open your coding agent and type **`"I want to do a tutorial"`**
-> (or `"voglio fare un tutorial"`). It launches [`pa2s-tutorial`](../shared/skills/pa2s-tutorial/SKILL.md)
+> Prefer learning by doing? Open your coding agent and type **`"I want to do a pa2s tutorial"`**.
+> It launches [`pa2s-tutorial`](../shared/skills/pa2s-tutorial/SKILL.md)
 > and walks you through PA²S one lesson at a time.
 
 ---
@@ -34,7 +34,7 @@ Codex auto-checkpoint is opt-in, manual `$ai-new` is always reliable).
 
 | Command / Skill | Claude Code | Codex | Antigravity (`agy`) | OpenCode | Muse Code | What it does | Feature |
 |---|---|---|---|---|---|---|---|
-| **`pa2s-tutorial`** | Ask *"I want to do a tutorial"* | Ask *"I want to do a tutorial"* or `$pa2s-tutorial` | Ask *"I want to do a tutorial"* or `/pa2s-tutorial` | Ask *"I want to do a tutorial"* | Ask *"I want to do a tutorial"* | Interactive, one-lesson-at-a-time walkthrough from first handoff to multi-client board and budgets. | `doc-harness` *(default)* |
+| **`pa2s-tutorial`** | Ask *"I want to do a pa2s tutorial"* | Ask *"I want to do a pa2s tutorial"* or `$pa2s-tutorial` | Ask *"I want to do a pa2s tutorial"* or `/pa2s-tutorial` | Ask *"I want to do a pa2s tutorial"* | Ask *"I want to do a pa2s tutorial"* | Interactive, one-lesson-at-a-time walkthrough from first handoff to multi-client board and budgets. | `doc-harness` *(default)* |
 | **`ai-help`** | `/ai-help [all]` | — | `/ai-help [all]` | `/ai-help [all]` | — | Reads disk to list what commands, skills, and role agents are actually installed right now. | `doc-harness` *(default)* |
 | **`ai-tutorial`** | `/ai-tutorial [CAPABILITY\|all]` | — | `/ai-tutorial [CAPABILITY\|all]` | `/ai-tutorial [CAPABILITY\|all]` | — | Prints concise reference notes for the capabilities installed on your machine. | `doc-harness` *(default)* |
 

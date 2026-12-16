@@ -16,7 +16,7 @@
 
 </div>
 
-**PA²S (Persistent Agents Across Sessions)** keeps your coding agents from starting over from zero after `/clear`, `/new`, or closing your terminal. Save a structured handoff in one tool and pick up in another with zero session IDs, pin high-capability reviewer and debugger models under one budget, coordinate sessions on a local shared board and `127.0.0.1` dashboard, or ask your agent `"I want to do a tutorial"` to learn everything step by step.
+**PA²S (Persistent Agents Across Sessions)** keeps your coding agents from starting over from zero after `/clear`, `/new`, or closing your terminal. Save a structured handoff in one tool and pick up in another with zero session IDs, pin high-capability reviewer and debugger models under one budget, coordinate sessions on a local shared board and `127.0.0.1` dashboard, or ask your agent `"I want to do a pa2s tutorial"` to learn everything step by step.
 
 ---
 
@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | 
 
 The installer detects **Claude Code**, **Codex**, **Antigravity (`agy`)**, and **OpenCode** on your machine (and populates `~/.agents/skills/` for **Muse Code**), installs handoffs, workflows, and pinned role definitions, and asks if you also want automatic turn-end hooks.
 
-- **Works immediately:** `/ai-new`, `/ai-resume`, `/recall`, `/doc-*`, `/ai-budget`, and `"I want to do a tutorial"` (`$` prefix in Codex) work out of the box with zero background daemons.
+- **Works immediately:** `/ai-new`, `/ai-resume`, `/recall`, `/doc-*`, `/ai-budget`, and `"I want to do a pa2s tutorial"` (`$` prefix in Codex) work out of the box with zero background daemons.
 - **Optional automatic hooks:** keep your local project store updated on every turn, restore context after compaction, and request growth checkpoints automatically. *(Codex users trust registered hooks once in `/hooks`.)*
 
 > PA²S ships from the `mrcall-ai-kit` repository; kit files live under `~/.config/mrcall-ai-kit/`.
@@ -97,10 +97,10 @@ Instead of gambling on compaction — or re-explaining everything — hand off t
 Prefer an interactive walkthrough inside your agent? Open **Claude Code**, **Codex**, **Antigravity (`agy`)**, **OpenCode**, or **Muse Code** and say:
 
 ```text
-I want to do a tutorial
+I want to do a pa2s tutorial
 ```
 
-*(In Italian: `"voglio fare un tutorial"`.)* That triggers the [`pa2s-tutorial`](shared/skills/pa2s-tutorial/SKILL.md) skill and guides you one short lesson at a time through handoffs, client switching, `recall`, repo docs, `/ai-budget`, and the shared board.
+That triggers the [`pa2s-tutorial`](shared/skills/pa2s-tutorial/SKILL.md) skill and guides you one short lesson at a time through handoffs, client switching, `recall`, repo docs, `/ai-budget`, and the shared board.
 
 ---
 
@@ -118,7 +118,7 @@ I want to do a tutorial
 | Category | Commands & Skills | Purpose |
 |---|---|---|
 | **Continuity & memory** | `/ai-new`, `/ai-resume`, `recall` (`$...` in Codex) | Save 7-field handoffs, resume latest session with no ID, search local history naturally. |
-| **Tutorial & discovery** | `pa2s-tutorial`, `/ai-help`, `/ai-tutorial` | Interactive `"I want to do a tutorial"` walkthrough, live disk inventory, capability notes. |
+| **Tutorial & discovery** | `pa2s-tutorial`, `/ai-help`, `/ai-tutorial` | Interactive `"I want to do a pa2s tutorial"` walkthrough, live disk inventory, capability notes. |
 | **Repo workflow** | `doc-create`, `doc-start`, `doc-end`, `doc-critic` | Bootstrap `docs/`, load reality at startup, audit claims against code, advance baseline. |
 | **Roles & budgets** | `execute`, `debugger`, `verify`, `plan`, `reviewer`, `/ai-budget` (`$ai-budget`) | Specialized agents + switch `low\|medium\|high` or `refresh` dynamic OpenRouter cache. |
 | **Collaboration** | `board`, local `127.0.0.1` dashboard, `/orchestrator` *(OpenCode)*, `supervisor` *(experimental)* | Shared local claims & `HOLD`/`VETO` (`--features board`), browser control room (`--features dashboard`), in-session lead vs. external watcher. |

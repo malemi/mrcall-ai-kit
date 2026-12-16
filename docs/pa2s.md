@@ -135,5 +135,5 @@ visibility regardless).
 curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | sh
 ```
 
-Then open any installed agent and type **`"I want to do a tutorial"`** — or run
+Then open any installed agent and type **`"I want to do a pa2s tutorial"`** — or run
 `/ai-new` → `/ai-resume` (`$ai-new` → `$ai-resume` in Codex) right away.

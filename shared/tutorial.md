@@ -48,7 +48,7 @@ client can still bypass the instruction-based lifecycle.
 Lists the commands, skills and agents installed for the runtime you are in right
 now, read from disk rather than from a list someone maintained. `/ai-help all`
 covers every runtime. For a guided, step-by-step hands-on walkthrough across any
-client, simply ask your agent *"I want to do a tutorial"* to invoke the
+client, simply ask your agent *"I want to do a pa2s tutorial"* to invoke the
 `pa2s-tutorial` skill.
 
 Reach for it when you cannot remember whether something is installed here or on

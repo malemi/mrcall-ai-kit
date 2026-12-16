@@ -152,4 +152,4 @@ curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | 
 - **Full command & skill reference:** `docs/commands.md`
 - **End-to-end user guide:** `docs/user-guide.md`
 - **Platform capability register:** `docs/platforms.md`
-- Anytime you forget a command or capability inside a session, run `/ai-help` or ask *"I want to do a tutorial"* again and jump straight to any lesson number (`0`–`6`).
+- Anytime you forget a command or capability inside a session, run `/ai-help` or ask *"I want to do a pa2s tutorial"* again and jump straight to any lesson number (`0`–`6`).

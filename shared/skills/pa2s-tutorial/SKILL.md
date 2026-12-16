@@ -1,6 +1,6 @@
 ---
 name: pa2s-tutorial
-description: Run an interactive, step-by-step hands-on PA²S tutorial. Trigger when the user asks to do a tutorial, asks for a guided walkthrough, says "I want to do a tutorial", "voglio fare un tutorial", or "teach me PA²S", or invokes /pa2s-tutorial or $pa2s-tutorial.
+description: Run an interactive, step-by-step hands-on PA²S tutorial. Trigger when the user asks for a PA²S tutorial or guided PA²S walkthrough, says "I want to do a pa2s tutorial" or "teach me pa2s", or invokes /pa2s-tutorial or $pa2s-tutorial.
 ---
 
 # PA²S Interactive Tutorial

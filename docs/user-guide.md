@@ -56,10 +56,10 @@ agent (**Claude Code**, **Codex**, **Antigravity (`agy`)**, **OpenCode**, or
 **Muse Code**) and say:
 
 ```text
-I want to do a tutorial
+I want to do a pa2s tutorial
 ```
 
-*(Or in Italian: `"voglio fare un tutorial"`.)* That triggers
+That triggers
 [`pa2s-tutorial`](../shared/skills/pa2s-tutorial/SKILL.md), adapts every
 command prefix automatically to the client you are using, and walks you through
 7 short, hands-on lessons (`Lesson 0` to `Lesson 6`) one step at a time.
