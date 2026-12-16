@@ -1,6 +1,6 @@
 # PA²S · Persistent Agents Across Sessions
 
-**[Install in one line](../README.md#install) · [Try in 60s](../README.md#try-it-in-60-seconds) · [Platforms](platforms.md) · [Docs](README.md)**
+**[Install in one line](../README.md#install) · [Try in 60s](../README.md#try-it-in-60-seconds) · [User Guide](user-guide.md) · [Platforms](platforms.md) · [Docs](README.md)**
 
 <div align="center">
   <img src="assets/pa2s-flow.svg" alt="Save with /ai-new or $ai-new, keep context across /clear or git push, resume from Next with /ai-resume or $ai-resume" width="100%" />
@@ -47,8 +47,11 @@ or `$ai-new` (Codex). The agent writes a structured seven-field handoff:
 - **Ask** — None.
 
 Next morning, open a fresh session in the same project and type `/ai-resume` or
-`$ai-resume`. No session ID to paste: the agent loads yesterday’s handoff and
-starts straight at checking the notification queue.
+`$ai-resume`. You do not even have to stay in the same tool: save with `$ai-new`
+in **Codex**, close Codex, open **Claude Code** in the same repository, and run
+`/ai-resume` (or go the other way). No session ID to paste: PA²S reads the
+local project store on your machine, loads yesterday’s handoff, and starts
+straight at checking the notification queue.
 
 *(Claude Code and Codex handoffs are verified with a real model; OpenCode’s `/ai-new` and `/ai-resume` install the same way and are awaiting real-model verification.)*
 
@@ -107,10 +110,11 @@ proving one receipt was emitted too.
 ## 06 · SUPERVISION *(Experimental)* — *Checking in on long runs*
 
 For long autonomous tasks on Linux, PA²S includes an optional, opt-in
-**supervisor** for **Claude Code** and **Codex**. A lightweight Python clock
-watches connected sessions within the **same runtime**, tracks token spend, and
-wakes a supervisor model only when a session stalls or needs judgment against
-acceptance items.
+**supervisor** for **Claude Code** and **Codex** (not OpenCode, which uses its
+own in-session `/orchestrator` lead workflow instead). A lightweight Python
+clock watches connected sessions within the **same runtime**, tracks token
+spend, and wakes a supervisor model only when a session stalls or needs judgment
+against acceptance items.
 
 Supervision is off by default and experimental: deterministic harness rules are
 tested, while real-model supervisory judgment has not yet demonstrated better

@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-131313?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
-**[Install](#install)** · **[Try in 60s](#try-it-in-60-seconds)** · **[Visual Tour](docs/pa2s.md)** · **[Platforms](docs/platforms.md)** · **[Docs](docs/README.md)**
+**[Install](#install)** · **[Try in 60s](#try-it-in-60-seconds)** · **[User Guide](docs/user-guide.md)** · **[Visual Tour](docs/pa2s.md)** · **[Platforms](docs/platforms.md)** · **[Docs](docs/README.md)**
 
 </div>
 
@@ -83,9 +83,11 @@ Now run a real handoff **inside the agent** — no session IDs to copy:
 | **2. Fresh session** | `/clear` | `/new` | Start new session |
 | **3. Resume from `Next`** | `/ai-resume` | `$ai-resume` | `/ai-resume` |
 
-Your new session immediately recovers the CSV choice and picks up at testing commas. Later, ask your agent in plain English — *"What did we decide about CSV exports?"* — and it searches your local history with `recall`.
+Your new session immediately recovers the CSV choice and picks up at testing commas.
 
-Ready to keep project briefs, plans, and reviews inside a repo? Run `/doc-create` (Claude Code / OpenCode) or `$doc-create` (Codex).
+**Switching clients?** Save with `$ai-new` in **Codex**, close Codex, open **Claude Code** in the same repository, and run `/ai-resume` (or the reverse). Both clients read from the same local per-project store on your machine, so work continues without copying session IDs.
+
+Later, ask your agent in plain English — *"What did we decide about CSV exports?"* — and it searches your local history with `recall`. Ready to keep project briefs, plans, and reviews inside a repo? Run `/doc-create` (Claude Code / OpenCode) or `$doc-create` (Codex).
 
 ---
 
@@ -103,7 +105,7 @@ What else ships with the kit:
 
 - **Reviewed delivery (`doc-start` / `doc-end`)** — loads repository context at the start of work, gates substantial changes through a brief, independent review, execution plan, and final verification (`doc-critic`), and updates the docs baseline only after checks pass.
 - **Dedicated roles (`execute`, `debugger`, `verify`, `reviewer`, `plan`)** — separate investigation, causal root-cause debugging, implementation, and adversarial review.
-- **Extra workflows** — `ai-update-features` (customer feature catalogs from local Git history), `test-prune` (consolidate redundant tests safely), `/ai-budget` (Claude/OpenCode model budgets), `/router` (Claude Code opt-in router), `/orchestrator` (OpenCode lead workflow), and experimental same-runtime `supervisor` (Claude Code, Codex).
+- **Extra workflows** — `ai-update-features` (customer feature catalogs from local Git history), `test-prune` (consolidate redundant tests safely), `/ai-budget` (Claude/OpenCode model budgets), `/router` (Claude Code opt-in router), `/orchestrator` (OpenCode's in-session engineering lead driving its `build`, `plan`, and `reviewer` agents), and experimental `supervisor` (an external cron watcher for running Claude Code or Codex sessions, same runtime only — not OpenCode).
 
 ---
 
@@ -132,12 +134,15 @@ See [`docs/platforms.md`](docs/platforms.md) for verified versions, exact direct
 | **Repo workflow** | `doc-create`, `doc-start`, `doc-end`, `doc-critic` | Bootstrap repo docs, orient cleanly, verify claims against code, and close work. |
 | **Catalog & tests** | `ai-update-features`, `test-prune` | Update customer feature catalogs from Git; prune redundant tests safely. |
 | **On-demand overrides** | `nr`, `av`, `sc` (`shortcuts`, `reread`) | Fast one-turn answer (`nr`), resume open work (`av`), or checklist re-read (`sc`). |
-| **Extras** | `/ai-budget`, `/router`, `/orchestrator`, `supervisor` | Role budgets, Claude router, OpenCode lead flow, experimental same-runtime supervision. |
+| **Orchestrator** | `/orchestrator` (OpenCode only) | In-session OpenCode lead driving `plan`, `build`, and `reviewer` agents through review gates. |
+| **Supervision** | `supervisor` (Claude Code, Codex — experimental) | External Linux watcher for running same-runtime sessions (tracks spend, wakes supervisor on stalls). |
+| **Extras** | `/ai-budget`, `/router`, `nr`, `av`, `sc` | Role budgets, Claude router, and on-demand instruction overrides (`shortcuts`, `reread`). |
 
 ---
 
 ## Deep dives
 
+- [**User Guide**](docs/user-guide.md) — complete walkthrough from `curl | sh` install and switching clients to roles, commands, and uninstall.
 - [**PA²S Visual Tour**](docs/pa2s.md) — follow a real multi-session bug fix from discovery to verified ship.
 - [**Platform Support Register**](docs/platforms.md) — exact client matrix, discovery paths, and limits.
 - [**Session Memory Contract**](docs/memory.md) — storage schema, hook lifecycle, privacy, and diagnostics (`recall status`).
