@@ -31,17 +31,31 @@ over `install.sh` (which accepts comma-separated `--environment` lists while
 keeping `memory` dormant by default); client capabilities live in
 [the platform register](platforms.md). Automatic continuity at every start remains open.
 
-The supervision controller and the debugger role are installed locally. Python
-observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
-and spend, records every kit message in an account ledger, and refuses results,
-sends and parks its records do not support; `supervision.md` states what it
-enforces and what a model judges. Deterministic suites through the real CLI, three
-local replays of recorded runs, passive native reads of Codex 0.169.0 sessions and
-a live probe of the Claude adapter on Claude Code 2.1.323 are verified. The native trial provides no evidence of lower lead spend or independent error detection. No
-supervision cron entry or supervisor session remains. Role-discipline and test-blocker judgment remain model instructions whose
-native compliance is unverified. Earlier state roots are readable and are not
-migrated. The role contract is in
-[the role document](../shared/roles/README.md#diagnostic-handoff).
+The supervision controller, debugger role, opt-in shared `board`, and opt-in
+local `dashboard` (`board-and-dashboard.md`,
+[completed plan](execution-plans/2026-12-16-shared-board-and-dashboard.md)) are
+implemented and verified on this branch. Python observes Codex and Claude Code
+sessions across same-runtime or mixed schema-3 bindings (`target_runtimes`),
+checks active local board `veto` markers read-only before admission, supports
+`operator_channel: {"kind": "dashboard"}`, keeps a trigger clock, measures
+closures and spend (`tokens`-only across mixed runtimes), records every kit
+message in the account ledger, and refuses results, sends, and parks its
+records do not support; `supervision.md` states what it enforces and what a
+model judges. Earlier schema 1 and 2 state roots stay readable and stoppable
+without migration. The opt-in `board` feature isolates peer coordination SQLite
+(`0700`/`0600`, `fcntl.flock` WAL init, canonical repo root resolution across
+worktrees) from default `doc-harness` installs; the opt-in `dashboard` binds
+`127.0.0.1` only with ephemeral RAM-only bearer auth, `HttpOnly; SameSite=Strict`
+and `X-PA2S-CSRF`, strict CSP and `textContent` rendering, `?mode=ro` SQLite
+inspection, non-spawning supervision preview/launch, and clean shutdown on
+`uninstall.sh`. Deterministic CLI/HTTP/install suites, three local supervision
+replays, isolated XDG home install/board/dashboard/uninstall trials, passive
+Codex 0.169.0 session reads, a live probe of the Claude adapter on Claude Code
+2.1.323, and non-spawning CLI probes (`claude` 2.1.323 and `codex` 0.177.4
+`supports_interrupt`, `codex app-server` `initialize`) are verified; no live
+supervision cron entry or supervisor session remains. Role-discipline and
+test-blocker judgment remain model instructions whose native compliance is
+unverified. The role contract is in [the role document](../shared/roles/README.md#diagnostic-handoff).
 
 Persistent Codex goals run a Python controller in the existing account by default;
 separate Linux users and sudo are optional protected-deployment requirements.
@@ -80,6 +94,14 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Unresolved
 
+- `agy` and `muse` support shared skills and the opt-in `board` (via
+  `--runtime`/`--session-id`), and still have no `recall` session readers or
+  runtime hooks on this branch.
+- End-to-end mixed-runtime live peer turns remain unexercised on live native
+  sessions: non-spawning probes verified `claude` 2.1.323 and `codex` 0.177.4
+  `supports_interrupt` and `codex app-server` `initialize`, while `thread/list`
+  in the unauthenticated sandboxed probe and Claude transcript reads without an
+  active Claude root session returned explicit read refusals.
 - On Codex the kit's memory hooks are observed from the terminal client only; a resumed session split over several files is unobserved. Its automatic checkpoint request is opt-in. The retained native trials produced no hand-off through that hook. Codex runs a changed hook definition only after the operator trusts it again in `/hooks`; `recall status` reads Codex's trust table and says whether an entry exists, not whether it matches the current definition.
 - Open from the independent review of the record: the prompt-history import is not one transaction and its matching ignores time; a hook waits up to the store's busy timeout (about 10 s) on a locked store; registration does not keep a symlinked `settings.json`, ignores `CLAUDE_CONFIG_DIR`, misses the kit's hooks after `MRCALL_KIT_HOME` changes, and a multi-client `recall on` is not all-or-nothing.
 - A checkpoint is recorded from a real Claude Code session (2026-12-09, `missing_fields_json: []`); OpenCode's own round trip with a real model is still unobserved. Its mid-turn request on Claude Code is off: the API refused both real trials. Its frequency waits for M5.
@@ -120,6 +142,7 @@ goal service does not reactivate this retired path (`runtime-completion.md`).
 
 ## Next
 
+- Merge `shared-board-and-dashboard` into `main` when ready to release `Unreleased` (`CHANGELOG.md`) via `shared/scripts/release.sh`.
 - Memory plan: the rest of M4's first deliverable (the automatic continuity text at every start and after a clear, and its native checks), then the rest of M4 onward in the plan's order. M5's long task waits for the operator's spending limit after its three probe sessions.
 - The [supervisor token plan](execution-plans/2026-10-27-supervisor-token-reminder.md)
   keeps its reminder in every kit message to an entrusted session, the question

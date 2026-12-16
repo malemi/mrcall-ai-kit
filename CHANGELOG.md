@@ -8,6 +8,26 @@ Release, after an optional first line naming the commit.
 
 ## Unreleased
 
+- Add opt-in `--features board`: client-agnostic SQLite coordination board
+  (`shared/board/`, `$KIT_GLOBAL/board`, `shared/skills/board/`) scoped by
+  canonical Git repository root (`shared/memory/paths.py:project_root()`), with
+  messages, exclusive scope claims, handoff pointers, advisory `hold`, hard
+  `veto`, and Q&A (`0700`/`0600` private permissions, `fcntl.flock` WAL init),
+  plus explicit `doc-harness` skill installation in `install.sh` so optional
+  skills stay isolated from default installs.
+- Advance `shared/supervision/` to schema 3: allow cross-runtime supervision
+  bindings across Claude Code and Codex (`target_runtimes`, dual-runtime
+  `cron.activate`, `tokens`-only spend on mixed runtimes, `supports_interrupt`),
+  add a fail-closed read-only board `veto` gate in `control.admit()`, and add
+  `operator_channel: {"kind": "dashboard"}` support while preserving read/stop
+  compatibility on schema 1 and schema 2 state roots.
+- Add opt-in `--features dashboard`: local-only `127.0.0.1` stdlib operator
+  dashboard (`shared/dashboard/`, `$KIT_GLOBAL/dashboard`) with ephemeral
+  RAM-only token auth, `HttpOnly; SameSite=Strict` + `X-PA2S-CSRF`, strict CSP
+  and DOM `textContent` rendering, `?mode=ro` SQLite inspection across `recall`,
+  `board`, and `supervision`, non-spawning supervision preview/launch, and
+  clean shutdown on `uninstall.sh`.
+
 ## v9.15.0 — 2026-12-15
 
 - Add `get.sh`, a POSIX `sh` bootstrapper for `curl -fsSL ... | sh` installs

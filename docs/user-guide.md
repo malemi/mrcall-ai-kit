@@ -176,13 +176,20 @@ These two features solve different problems on different clients:
   (with OpenCode `build` and `plan` primary agents installed alongside it).
 - **`supervisor` (experimental, Claude Code & Codex on Linux only, feature `supervision`):**
   an external watcher started in a dedicated Claude Code or Codex session. A
-  minute-level user cron job monitors already-running sessions **within the same
-  runtime** (`claude` supervising `claude`, `codex` supervising `codex`), tracks
-  token spend, and wakes a supervisor model when a session stalls or needs
-  judgment. OpenCode is not supported by `supervisor`. See
-  [`supervision.md`](supervision.md).
+  minute-level user cron job monitors already-running same-runtime or
+  cross-runtime sessions across Claude Code and Codex (schema 3), tracks token
+  spend, respects active board `veto` markers when linked to a project, and
+  wakes a supervisor model when a session stalls or needs judgment. OpenCode is
+  not supported by `supervisor`. See [`supervision.md`](supervision.md).
 
 ### Optional features (`get.sh --features ...`)
+
+- `board`: shared local SQLite coordination board (`$KIT_GLOBAL/board` +
+  `board` skill across Claude Code, Codex, OpenCode, `agy`, and `muse`). See
+  [`board-and-dashboard.md`](board-and-dashboard.md).
+- `dashboard`: local-only `127.0.0.1` PA²S operator web dashboard unifying
+  `recall`, `board`, and `supervision` with non-spawning launch control. See
+  [`board-and-dashboard.md`](board-and-dashboard.md).
 
 - `router` (Claude Code only): `/router on` routes prompts and tracks a shared
   session-memory file under `docs/sessions/`.

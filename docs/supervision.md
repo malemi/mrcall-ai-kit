@@ -114,7 +114,9 @@ assessment.
 **Limits and spend.** Spend is the change in each cumulative counter since the
 task was created, summed over the supervisor, the targets and their workers, in
 tokens, as a share of the allowance window, or in currency with the operator's
-prices. When a counter cannot be read, spend is reported unknown and what was
+prices. Mixed-runtime tasks (connecting both Codex and Claude Code) accept spend
+limits in `tokens` only; `allowance_percent` and `currency` are refused across
+distinct runtimes. When a counter cannot be read, spend is reported unknown and what was
 read is its lower bound. On Codex, a worker is found under either rollout name
 the client gives it — the live `rollout-*.jsonl` or, once the client has
 rotated and compressed it, `rollout-*.jsonl.zst` — and its usage is read
@@ -158,10 +160,28 @@ and scoped memory survive restarts and a rotated or lost native history.
 
 A state root created before schema 2 is never migrated. Reading commands, pause,
 cancel, complete, fail, detach, deactivate and memory work on it; activation,
-task creation, update and resume are refused and name a new state root.
+task creation, update and resume are refused and name a new state root. Schema 2
+roots likewise keep existing single-runtime behavior without silent migration,
+refusing cross-runtime targets, `operator_channel: {"kind": "dashboard"}`,
+`board_project`, and dashboard park/mandate operations with a prompt to use a
+new state root. New schema 3 roots support:
+
+- **Cross-runtime bindings**: a Codex supervisor can oversee Claude Code targets,
+  a Claude Code supervisor can oversee Codex targets, or a task can mix both
+  through per-target runtimes (`target_runtimes`) and runtime-aware cron paths.
+- **Board `veto` gate**: when a task sets `board_project` (or links
+  `harness.repo`), `control.admit()` checks the local `board` SQLite store
+  read-only before any supervision intervention and refuses while an active
+  `veto` exists on that project (failing closed if the board store is
+  symlinked or unreadable).
+- **Dashboard operator channel**: tasks may bind
+  `operator_channel: {"kind": "dashboard"}` (when launched from the local
+  dashboard) so park questions wait for a local dashboard operator reply
+  without a separate operator chat session.
 
 One owned cron block per state root runs `tick` every minute with a minimal
-environment and absolute paths. One assessment per supervisor is in flight; a
+environment and absolute paths (`--codex-path` and `--claude-path` stored
+according to which runtimes participate). One assessment per supervisor is in flight; a
 tick dispatches at most ten. Overlapping ticks skip the held lock. Task edits,
 pause, cancellation and detachment fence old executions. An uncertain send is
 reconciled against queue and history and never resent. Codex responses have a
@@ -196,9 +216,11 @@ it: the receipt stays uncertain until the recipient's history holds the message.
 A session at rest reads it at once as a new turn. A working session keeps it in
 its native queue and reads it inside the running turn at the next tool boundary.
 
-**The stop at a spend ceiling.** Claude Code has no call that stops a turn. The
-stop is a message with priority `now`, recorded in the ledger as `interrupt`
-and rendered like every kit message. It ends the running turn at its next tool
+**The stop at a spend ceiling.** Both adapters declare `supports_interrupt = True`
+and route spend-ceiling stops accordingly. Codex uses `turn/interrupt`. Claude Code
+has no native abort RPC (`interrupt_is_message = True`): the stop is a message
+with priority `now`, recorded in the ledger as `interrupt` and rendered like
+every kit message. It ends the running turn at its next tool
 boundary and starts a turn that reads the stop; a tool call in flight runs to
 its end first. A lead at rest receives the stop too, so that its own background
 work does not start its next turn unaware. `status` shows the stop as

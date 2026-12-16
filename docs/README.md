@@ -29,6 +29,8 @@ Do not duplicate that inventory here.
   store, activation, startup integration and measured per-client support.
 - [`supervision.md`](supervision.md) — persistent Codex/Claude supervision, activation,
   task/memory ownership, harness integration and measured native limits.
+- [`board-and-dashboard.md`](board-and-dashboard.md) — opt-in cross-client local
+  coordination board and loopback `127.0.0.1` PA²S operator dashboard.
 - [`principles.md`](principles.md) — what is allowed to exist, in code and in
   docs: the uncertainty-reduction rule and the log exemption.
 - [`documentation-harness.md`](documentation-harness.md) — contract, gates,

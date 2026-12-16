@@ -137,7 +137,8 @@ Reusable AI-tool config for **Claude Code**, **Codex**, and **OpenCode**: a
 documentation harness plus (OpenCode-only) multi-model orchestration and
 migration tooling, and (Claude Code-only) an opt-in model router. User-facing
 overview lives in [`README.md`](README.md).
-Codex and Claude persistent session supervision is documented in [`docs/supervision.md`](docs/supervision.md).
+Codex and Claude persistent session supervision is documented in [`docs/supervision.md`](docs/supervision.md),
+and the opt-in shared board and local dashboard in [`docs/board-and-dashboard.md`](docs/board-and-dashboard.md).
 
 ### Docs
 
@@ -164,6 +165,8 @@ Codex and Claude persistent session supervision is documented in [`docs/supervis
 - `codex/` — Codex custom role agents and native skill entry points for the
   shared doc workflows, shortcuts and persistent supervision transport/skill.
 - `shared/supervision/` — persistent supervisor state, scheduler, policy and harness adapter.
+- `shared/board/` — opt-in local SQLite coordination board (`shared/scripts/board.py` + `shared/skills/board/`).
+- `shared/dashboard/` — opt-in `127.0.0.1` operator web UI (`shared/scripts/dashboard.py`).
 - `shared/memory/` — the `recall` command's store, readers and registration
   (`shared/scripts/session_recall.py` is the entry point); see
   [`docs/memory.md`](docs/memory.md).

@@ -107,7 +107,7 @@ What else ships with the kit:
 
 - **Reviewed delivery (`doc-start` / `doc-end`)** — loads repository context at the start of work, gates substantial changes through a brief, independent review, execution plan, and final verification (`doc-critic`), and updates the docs baseline only after checks pass.
 - **Dedicated roles (`execute`, `debugger`, `verify`, `reviewer`, `plan`)** — separate investigation, causal root-cause debugging, implementation, and adversarial review.
-- **Extra workflows** — `ai-update-features` (customer feature catalogs from local Git history), `test-prune` (consolidate redundant tests safely), `/ai-budget` (Claude/OpenCode model budgets), `/router` (Claude Code opt-in router), `/orchestrator` (OpenCode's in-session engineering lead driving `execute`, `verify`, `debugger`, and `reviewer`), and experimental `supervisor` (an external cron watcher for running Claude Code or Codex sessions, same runtime only — not OpenCode).
+- **Extra workflows** — `ai-update-features` (customer feature catalogs from local Git history), `test-prune` (consolidate redundant tests safely), `/ai-budget` (Claude/OpenCode model budgets), `/router` (Claude Code opt-in router), `/orchestrator` (OpenCode's in-session engineering lead driving `execute`, `verify`, `debugger`, and `reviewer`), opt-in `board` and `dashboard` (shared local coordination board across all supported clients plus a loopback `127.0.0.1` operator dashboard), and experimental `supervisor` (an external cron watcher for running same-runtime or cross-runtime Claude Code and Codex sessions — not OpenCode).
 
 ---
 
@@ -137,7 +137,8 @@ See [`docs/platforms.md`](docs/platforms.md) for verified versions, exact direct
 | **Catalog & tests** | `ai-update-features`, `test-prune` | Update customer feature catalogs from Git; prune redundant tests safely. |
 | **On-demand overrides** | `nr`, `av`, `sc` (`shortcuts`, `reread`) | Fast one-turn answer (`nr`), resume open work (`av`), or checklist re-read (`sc`). |
 | **Orchestrator** | `/orchestrator` (OpenCode only) | In-session OpenCode lead driving `execute`, `verify`, `debugger`, and `reviewer` through review gates. |
-| **Supervision** | `supervisor` (Claude Code, Codex — experimental) | External Linux watcher for running same-runtime sessions (tracks spend, wakes supervisor on stalls). |
+| **Shared board & UI** | `board`, `dashboard` (`--features`) | Cross-client local coordination board (`claude`, `codex`, `opencode`, `agy`, `muse`) and `127.0.0.1` operator dashboard. |
+| **Supervision** | `supervisor` (Claude Code, Codex — experimental) | External Linux watcher for running same-runtime or cross-runtime sessions (tracks spend, wakes supervisor on stalls). |
 | **Extras** | `/ai-budget`, `/router`, `nr`, `av`, `sc` | Role budgets, Claude router, and on-demand instruction overrides (`shortcuts`, `reread`). |
 
 ---
@@ -150,6 +151,7 @@ See [`docs/platforms.md`](docs/platforms.md) for verified versions, exact direct
 - [**Session Memory Contract**](docs/memory.md) — storage schema, hook lifecycle, privacy, and diagnostics (`recall status`).
 - [**Documentation Harness**](docs/documentation-harness.md) & [**Runtime Support**](docs/harness-runtime-support.md) — review gates and measured client behavior.
 - [**Persistent Supervision**](docs/supervision.md) — experimental Linux scheduler for Claude Code and Codex.
+- [**Shared Board & Dashboard**](docs/board-and-dashboard.md) — opt-in cross-client local coordination board and loopback `127.0.0.1` operator dashboard.
 - [**Documentation Index**](docs/README.md) · [**Repository Layout**](AGENTS.md) · [**Changelog**](CHANGELOG.md)
 
 ## License

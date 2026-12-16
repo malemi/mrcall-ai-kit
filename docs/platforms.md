@@ -26,9 +26,16 @@ per platform rather than assumed uniform.
   uses a `setup` plugin (`mrcall-memory.ts`) and has no `PostToolUse` hook.
 - **Persistent supervision**: experimental, Linux-only, and limited to
   **Claude Code** and **Codex** (`get.sh --features supervision` or
-  `install.sh --features supervision`). Each supervisor binding connects
-  sessions within the **same runtime**, not across runtimes. See
-  [supervision](supervision.md).
+  `install.sh --features supervision`). Schema 3 supervision bindings support
+  both **same-runtime** and **cross-runtime** combinations across Claude Code
+  and Codex. See [supervision](supervision.md).
+- **Shared local board and dashboard**: optional `--features board` installs
+  the `$KIT_GLOBAL/board` CLI and shared `board` skill usable across **Claude
+  Code**, **Codex**, **OpenCode**, **`agy`**, and **`muse`** (automatic env
+  attribution for Claude Code and Codex; explicit `--runtime`/`--session-id`
+  self-declared attribution for OpenCode, `agy`, and `muse`). Optional
+  `--features dashboard` installs `$KIT_GLOBAL/dashboard` on `127.0.0.1` only.
+  See [board and dashboard](board-and-dashboard.md).
 - **Private machine record vs. shared repo**: `recall` indexes transcripts
   privately on your machine under `~/.local/state/mrcall-ai-kit/memory/`. A
   teammate who pulls your Git repository gets committed briefs, plans, and
@@ -45,3 +52,4 @@ per platform rather than assumed uniform.
 - [Documentation harness contract](documentation-harness.md)
 - [Measured runtime modes](harness-runtime-support.md)
 - [Persistent supervision](supervision.md)
+- [Shared board and local operator dashboard](board-and-dashboard.md)

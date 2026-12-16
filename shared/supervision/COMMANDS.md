@@ -28,9 +28,13 @@ kit messages.
 ## Activation
 
 `activate` takes `{ "id": "team", "session_id": "EXACT_SUPERVISOR_UUID",
-"target_ids": ["EXACT_TARGET_UUID"], "runtime": "codex" }` on stdin. Use
-`"runtime": "claude"` for a Claude binding. Runtime is part of immutable binding
-identity; every target in a binding belongs to that runtime. Use `--dry-run` to
+"target_ids": ["EXACT_TARGET_UUID"], "runtime": "codex" }` on stdin, with
+optional `"target_runtimes": {"EXACT_TARGET_UUID": "claude"}` on schema 3
+state roots to connect Codex and Claude Code sessions in the same binding. Use
+`"runtime": "claude"` for a Claude supervisor. Runtime is part of immutable
+binding identity; omitting `target_runtimes` defaults every target to the
+supervisor's `runtime`. Pass both `--codex-path` and `--claude-path` when
+mixed runtimes participate so `cron.activate` persists both executables. Use `--dry-run` to
 inspect the owned cron entry without enabling it. Native identity and
 direct-input capability are checked. Activation twice is idempotent. For Codex
 bindings the native application must be running; activation does not start it.
@@ -71,8 +75,15 @@ older than the ledger is of unknown origin. Neither can be cited.
 - `mode` is `completion` or `observation`. An observation task is read and
   reported; `intervene` refuses it, and a limit it reaches parks it with no
   stop sent to its targets.
-- `operator_session_id` is required: the supervisor, a target, or another root
-  session of the same runtime. A park's question is delivered there.
+- `operator_session_id` is required when `operator_channel` is a session: the
+  supervisor, a target, or another root session (`operator_runtime` optional if
+  different from the binding's supervisor runtime). Alternatively, schema 3
+  supports `"operator_channel": {"kind": "dashboard"}` (launched via the local
+  PA²S dashboard), in which case `operator_session_id` must not name a chat
+  session and park questions wait for a dashboard reply.
+- Optional `"board_project"` (schema 3): canonical project path checked
+  read-only against the local `board` SQLite store (`veto` markers block
+  `intervene` until lifted). Fallback reads `harness.repo` when set.
 - `acceptance` items get the identifiers `A1`, `A2`, … in the result. In a
   completion task each names its owner among the targets.
 - `limits.spend` is required for a completion task; omitted there, it takes
@@ -80,7 +91,7 @@ older than the ledger is of unknown origin. Neither can be cited.
   An observation task has a spend limit only when given one.
   Its unit is `tokens`, `allowance_percent` (share of the account's allowance
   window; refused when no session of the task reports a window, as with Claude
-  Code) or `currency`;
+  Code) or `currency` (mixed-runtime tasks accept `tokens` only);
   a currency limit also needs `"prices": {"input", "cached_input", "output"}`
   per million tokens, from the operator. `deadline_at` and `max_checks` are
   optional; `max_checks` counts assessments that ended. Every operator limit has `cites`: registry references, or

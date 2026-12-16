@@ -1,3 +1,15 @@
+## 2026-12-16 — Shared board, cross-runtime supervision, and dashboard delivery
+
+Prior to closure of [the shared board and dashboard plan](execution-plans/2026-12-16-shared-board-and-dashboard.md):
+
+Python observes Codex and Claude Code sessions, keeps a trigger clock, measures closures
+and spend, records every kit message in an account ledger, and refuses results,
+sends and parks its records do not support; `supervision.md` states what it
+enforces and what a model judges. Deterministic suites through the real CLI, three
+local replays of recorded runs, passive native reads of Codex 0.169.0 sessions and
+a live probe of the Claude adapter on Claude Code 2.1.323 are verified. The native trial provides no evidence of lower lead spend or independent error detection. No
+supervision cron entry or supervisor session remains.
+
 ## 2026-12-10 — Session hand-off delivery
 
 M4's first deliverable ships its two commands first: `ai-new` writes the session's hand-off now and
