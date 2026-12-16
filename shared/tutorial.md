@@ -42,12 +42,14 @@ adoption consent, with original bytes retained for rollback. Installed commands
 alone do not prove client compliance, and a
 client can still bypass the instruction-based lifecycle.
 
-<!-- capability: ai-help | proof: commands/ai-help.md | covers: ai-help ai-tutorial -->
+<!-- capability: ai-help | proof: commands/ai-help.md | covers: ai-help ai-tutorial pa2s-tutorial -->
 ## `/ai-help` — what you actually have
 
 Lists the commands, skills and agents installed for the runtime you are in right
 now, read from disk rather than from a list someone maintained. `/ai-help all`
-covers every runtime.
+covers every runtime. For a guided, step-by-step hands-on walkthrough across any
+client, simply ask your agent *"I want to do a tutorial"* to invoke the
+`pa2s-tutorial` skill.
 
 Reach for it when you cannot remember whether something is installed here or on
 the other machine, or after an install, to see what landed. It reports the

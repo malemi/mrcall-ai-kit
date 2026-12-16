@@ -80,9 +80,12 @@ for mode in copy symlink; do
     fi
   done
   for skills in .agents/skills .claude/skills .config/opencode/skills; do
-    for name in test-prune ai-update-features; do
+    for name in test-prune ai-update-features pa2s-tutorial; do
       skill="$test_home/$skills/$name"
       cmp "$KIT_DIR/shared/skills/$name/SKILL.md" "$skill/SKILL.md"
+      if [[ "$name" == pa2s-tutorial ]]; then
+        cmp "$KIT_DIR/shared/skills/$name/TUTORIAL.md" "$skill/TUTORIAL.md"
+      fi
       if [[ "$mode" == symlink ]]; then test -L "$skill"; else test ! -L "$skill"; fi
     done
   done
@@ -102,7 +105,7 @@ for mode in copy symlink; do
   test ! -L "$test_home/.agents/skills/doc-create"
   test ! -e "$test_home/.config/opencode/commands/doc-create.md"
   for skills in .agents/skills .claude/skills .config/opencode/skills; do
-    for name in test-prune ai-update-features; do
+    for name in test-prune ai-update-features pa2s-tutorial; do
       test ! -e "$test_home/$skills/$name"
       test ! -L "$test_home/$skills/$name"
     done

@@ -118,7 +118,7 @@ What gets installed
 EOF
   echo "  doc-harness    [cross-tool → Claude Code + Codex + OpenCode]"
   echo "     commands:   $(list_entries "$SCRIPT_DIR/shared/commands")"
-  echo "     skills:     ai-update-features, doc-critic, kit-role-rules, test-prune (Codex omits kit-role-rules)"
+  echo "     skills:     ai-update-features, doc-critic, kit-role-rules, pa2s-tutorial, test-prune (Codex omits kit-role-rules)"
   echo "     scripts:    doc-check.py + doc-compat.py + doc-evidence.py + doc-keywords.py + doc-migrate.py + skill-path.py + AGENTS.block.md + legacy/, and ai-help, ai-tutorial and"
   echo "                 ai-budget  (-> ~/.config/mrcall-ai-kit/)"
   echo "     agents:     $(list_entries "$SCRIPT_DIR/claude/agents/medium")  [Claude Code only — the role"
@@ -447,7 +447,7 @@ if $DO_DOC; then
   # doc-harness rather than an opt-out: without them the delegation dies.
   if $WANT_CC; then
     add_dir "$SCRIPT_DIR/shared/commands" "$CC_DIR/commands"
-    for skill in ai-update-features doc-critic kit-role-rules test-prune; do
+    for skill in ai-update-features doc-critic kit-role-rules pa2s-tutorial test-prune; do
       add_one "$SCRIPT_DIR/shared/skills/$skill" "$CC_DIR/skills/$skill"
     done
     for agent in "$SCRIPT_DIR/claude/agents/$BUDGET"/*.md; do add_agent claude "$(basename "$agent" .md)" "$CC_DIR/agents"; done
@@ -461,6 +461,7 @@ if $DO_DOC; then
     add_one "$SCRIPT_DIR/shared/skills/doc-critic" "$CODEX_SKILLS_DIR/doc-critic"
     add_one "$SCRIPT_DIR/shared/skills/test-prune" "$CODEX_SKILLS_DIR/test-prune"
     add_one "$SCRIPT_DIR/shared/skills/ai-update-features" "$CODEX_SKILLS_DIR/ai-update-features"
+    add_one "$SCRIPT_DIR/shared/skills/pa2s-tutorial" "$CODEX_SKILLS_DIR/pa2s-tutorial"
     for agent in "$SCRIPT_DIR/codex/agents"/*.toml; do
       add_one "$agent" "$CODEX_AGENTS_DIR/$(basename "$agent")"
       if [[ "$ON_EXIST" == skip && ( -e "$CODEX_AGENTS_DIR/$(basename "$agent")" || -L "$CODEX_AGENTS_DIR/$(basename "$agent")" ) ]] \
@@ -475,7 +476,7 @@ if $DO_DOC; then
   fi
   if $WANT_OC; then
     add_dir "$SCRIPT_DIR/shared/commands" "$OC_DIR/commands"
-    for skill in ai-update-features doc-critic kit-role-rules test-prune; do
+    for skill in ai-update-features doc-critic kit-role-rules pa2s-tutorial test-prune; do
       add_one "$SCRIPT_DIR/shared/skills/$skill" "$OC_DIR/skills/$skill"
     done
   fi

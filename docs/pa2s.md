@@ -1,13 +1,14 @@
 # PA²S · Persistent Agents Across Sessions
 
-**[Install in one line](../README.md#install) · [Try in 60s](../README.md#try-it-in-60-seconds) · [User Guide](user-guide.md) · [Platforms](platforms.md) · [Docs](README.md)**
+**[Install in one line](../README.md#install) · [Quick Start](../README.md#quick-start--play-with-it-in-60-seconds) · [Command Reference](commands.md) · [User Guide](user-guide.md) · [Platforms](platforms.md)**
 
 <div align="center">
-  <img src="assets/pa2s-flow.svg" alt="Save with /ai-new or $ai-new, keep context across /clear or git push, resume from Next with /ai-resume or $ai-resume" width="100%" />
+  <img src="assets/pa2s-flow.svg" alt="Save with /ai-new or $ai-new, close or switch clients across Claude Code, Codex, agy, and OpenCode, resume from Next with /ai-resume or $ai-resume" width="100%" />
 </div>
 
-At 6:04 yesterday you finally reproduced the bug. At 9:02 this morning a fresh
-coding session asks what you are working on.
+At 6:04 yesterday you finally reproduced the bug in **Codex**. At 9:02 this
+morning you open **Antigravity (`agy`)** or **Claude Code** and a fresh session
+asks what you are working on.
 
 You can spend ten minutes re-explaining yesterday, or you can pick up straight
 from the next step.
@@ -17,16 +18,16 @@ from the next step.
 ## 01 · MEMORY — *“What did we actually decide?”*
 
 When a project has session memory, PA²S indexes your conversations privately on
-your machine across **Claude Code**, **Codex**, and **OpenCode**. Instead of
-hunting through scrollback, just ask your agent:
+your machine across **Claude Code**, **Codex**, **Antigravity (`agy`)**, and
+**OpenCode**. Instead of hunting through scrollback, just ask your agent:
 
 ```text
 What did we decide yesterday about duplicate checkout invoices, and what did I reject?
 ```
 
-Your agent invokes `recall` (a skill on Claude Code and Codex, `/recall` on
-OpenCode), checks your own words alongside past answers, and brings back the
-exact decision — even if a compact summary dropped the nuance that mattered.
+Your agent invokes `recall`, checks your own words alongside past answers, and
+brings back the exact decision — even if a compact summary dropped the nuance
+that mattered.
 
 [What gets stored and where](memory.md)
 
@@ -35,8 +36,8 @@ exact decision — even if a compact summary dropped the nuance that mattered.
 ## 02 · CONTINUITY — *“The test still fails. Good. We know where to start.”*
 
 Imagine a checkout service that sends two receipts whenever a payment request
-is retried. At the end of a long debugging session, type `/ai-new` (Claude Code)
-or `$ai-new` (Codex). The agent writes a structured seven-field handoff:
+is retried. At the end of a debugging session in **Codex**, type `$ai-new`. The
+agent writes a structured seven-field handoff:
 
 - **Goal** — One payment produces one receipt, even on retry.
 - **Constraints** — Keep the payment gateway idempotency key untouched.
@@ -46,14 +47,10 @@ or `$ai-new` (Codex). The agent writes a structured seven-field handoff:
 - **Next** — Check whether both requests enqueue a notification job.
 - **Ask** — None.
 
-Next morning, open a fresh session in the same project and type `/ai-resume` or
-`$ai-resume`. You do not even have to stay in the same tool: save with `$ai-new`
-in **Codex**, close Codex, open **Claude Code** in the same repository, and run
-`/ai-resume` (or go the other way). No session ID to paste: PA²S reads the
-local project store on your machine, loads yesterday’s handoff, and starts
+Next morning, close Codex, open **Antigravity (`agy`)** or **Claude Code** in
+the same repository, and type `/ai-resume`. No session ID to paste: PA²S reads
+your local per-project store, loads yesterday’s Codex handoff, and starts
 straight at checking the notification queue.
-
-*(Claude Code and Codex handoffs are verified with a real model; OpenCode’s `/ai-new` and `/ai-resume` install the same way and are awaiting real-model verification.)*
 
 ---
 
@@ -67,10 +64,10 @@ repository:
 - An **execution plan** tracks milestones, owners, and real-world checks.
 - A tiny **snapshot** (`docs/active-context.md`) holds what is true right now.
 
-Open the repo in **Claude Code**, continue in **Codex**, or inspect a feature
-catalog with **Antigravity (`agy`)** or **Muse Code (`muse`)**: the files in
-Git belong to the project, while each client contributes what its runtime
-supports.
+Start in **Codex**, review in **Antigravity (`agy`)** or **Claude Code**, run
+an in-session lead in **OpenCode**, or inspect a feature catalog in **Muse Code
+(`muse`)**: the files in Git belong to the project, while each client contributes
+what its runtime supports.
 
 [Check every platform’s capabilities](platforms.md)
 
@@ -78,8 +75,8 @@ supports.
 
 ## 04 · TEAMWORK — *What does a teammate get after `git pull`?*
 
-Your local session transcripts and `recall` database stay private on your
-machine — they never leak into Git when you push.
+Your local session transcripts, `recall` database, and local `board` stay
+private on your machine — they never leak into Git when you push.
 
 What your teammate gets on `git pull` is the signal you chose to commit:
 
@@ -98,36 +95,45 @@ Before writing a line of code for a substantial change, an independent
 **reviewer** checks the brief and plan for hidden gaps. During implementation,
 **debugger**, **execute**, and **verify** keep diagnosis separate from fixes.
 
-When work wraps up, `doc-end` checks every documentation claim against actual
-files (`doc-critic`) and asks for real-user verification — in our checkout
-example, a payment record only proves one charge; final review insists on
-proving one receipt was emitted too.
+One canonical policy and one machine budget (`/ai-budget` or `$ai-budget`,
+backed by a 24-hour OpenRouter cache) ensure high-stakes roles like `reviewer`,
+`verify`, and `debugger` stay pinned to strong models instead of inheriting a
+cheap session model. When work wraps up, `doc-end` checks every doc claim
+against actual code (`doc-critic`) and insists on real-user proof — not just
+unit mocks.
 
 [Follow the full lifecycle](documentation-harness.md)
 
 ---
 
-## 06 · SUPERVISION *(Experimental)* — *Checking in on long runs*
+## 06 · COLLABORATION & SUPERVISION — *One board, one local control room*
 
-For long autonomous tasks on Linux, PA²S includes an optional, opt-in
-**supervisor** for **Claude Code** and **Codex** (not OpenCode, which uses its
-own in-session `/orchestrator` lead workflow instead). A lightweight Python
-clock watches connected sessions within the **same runtime** or **across Claude Code and Codex** (schema 3), tracks token
-spend, and wakes a supervisor model only when a session stalls or needs judgment
-against acceptance items.
+Running multiple coding agents in parallel on your machine? Opt into `--features board` and `--features dashboard` for two concrete coordination tools ([contract & boundary details](board-and-dashboard.md)):
 
-Supervision is off by default and experimental: deterministic harness rules are
-tested, while real-model supervisory judgment has not yet demonstrated better
-error detection or lower spend in native trials.
+- **Shared local `board`:** an owner-only local blackboard where **Claude Code**,
+  **Codex**, **`agy`**, **OpenCode**, and **Muse Code** sessions post attributed
+  notes, claim tasks without double-claiming, link handoffs, and raise or clear
+  `HOLD` / `VETO` markers.
+- **Local `127.0.0.1` operator dashboard (dormant by default):** an ephemeral-token
+  browser view showing `recall` handoffs, live `board` feed, `supervision` spend,
+  non-spawning supervision activation over already-running **Claude Code ↔ Codex**
+  sessions, and one-click replies to parked questions.
 
-[See how supervision works](supervision.md)
+For autonomous execution, **OpenCode** ships its own in-session
+`/orchestrator` lead, while **Claude Code** and **Codex** on Linux support
+experimental external **`supervisor`** watchers (off by default, with unproven
+autonomous supervisory judgment — the board and dashboard give concrete
+visibility regardless).
+
+[Explore every command](commands.md)
 
 ---
 
-**Ready to try it?**
+**Ready to play?**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/malemi/mrcall-ai-kit/main/get.sh | sh
 ```
 
-Then inside your next session: `/ai-new` → `/ai-resume` (Claude Code) or `$ai-new` → `$ai-resume` (Codex).
+Then open any installed agent and type **`"I want to do a tutorial"`** — or run
+`/ai-new` → `/ai-resume` (`$ai-new` → `$ai-resume` in Codex) right away.
