@@ -1,5 +1,5 @@
 ---
-status: active
+status: completed
 ---
 # Shared board, cross-runtime supervision, and local dashboard
 
