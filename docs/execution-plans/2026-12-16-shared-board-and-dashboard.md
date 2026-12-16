@@ -84,7 +84,7 @@ Design & invariants:
   - Provide read-only `active_vetoes(board_home, project_root)` opening
     `board.sqlite3` with `mode=ro` URI (returning `[]` when absent).
 - CLI subcommands (`--json`): `post`, `claim`, `release`, `handoff`, `hold`,
-  `veto`, `lift`, `question`, `reply`, `feed`, `status`.
+  `veto`, `lift`, `question`, `reply`, `feed`, `active`, `status`.
 
 Verification & rollback:
 - `python3 -m pytest -q tests/test_board_core.py`
@@ -198,8 +198,8 @@ Package layout & CLI lifecycle:
   tree), with graceful degradation when any of `board_app`, `memory`, or
   `supervision` is absent.
 - CLI subcommands:
-  - `start [--port 8765] [--host 127.0.0.1] [--supervision-state-dir DIR ...] [--board-home DIR] [--daemonize]`:
-    strictly refuses non-`127.0.0.1` `--host`; generates a 256-bit ephemeral
+  - `start [--port PORT] [--host 127.0.0.1] [--supervision-state-dir DIR ...] [--board-home DIR] [--daemonize]`:
+    binds ephemerally (`0`) by default and strictly refuses non-`127.0.0.1` `--host`; generates a 256-bit ephemeral
     `secrets.token_urlsafe(32)` token held **strictly in server RAM** (never
     written to disk, never accepted via CLI argv or URL query string); prints
     the startup URL `http://127.0.0.1:<port>/` and one-time token to terminal
@@ -233,7 +233,7 @@ Browser containment & HTTP/security contract:
 - Every `POST` validates `Origin` and `Sec-Fetch-Site` (`same-origin` or
   absent for non-browser CLI; cross-site -> `403`) AND requires valid `X-PA2S-CSRF`
   (with cookie) or `Authorization: Bearer` -> missing/invalid CSRF returns `403`.
-- Served HTML/JS (`GET /` and `GET /static/app.js`) uses strict `textContent`
+- Served HTML/JS (`GET /` and `GET /app.js`) uses strict `textContent`
   DOM construction (zero `innerHTML`, zero HTML concatenation) and emits:
   - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`
   - `X-Content-Type-Options: nosniff`

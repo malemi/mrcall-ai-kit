@@ -90,7 +90,7 @@ older than the ledger is of unknown origin. Neither can be cited.
   `default_spend_limit` from the kit configuration when the operator wrote one.
   An observation task has a spend limit only when given one.
   Its unit is `tokens`, `allowance_percent` (share of the account's allowance
-  window; refused when no session of the task reports a window, as with Claude
+  window; refused whenever any spending session omits an allowance window, as with Claude
   Code) or `currency` (mixed-runtime tasks accept `tokens` only);
   a currency limit also needs `"prices": {"input", "cached_input", "output"}`
   per million tokens, from the operator. `deadline_at` and `max_checks` are

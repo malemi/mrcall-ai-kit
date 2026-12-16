@@ -112,7 +112,7 @@ proving one receipt was emitted too.
 For long autonomous tasks on Linux, PA²S includes an optional, opt-in
 **supervisor** for **Claude Code** and **Codex** (not OpenCode, which uses its
 own in-session `/orchestrator` lead workflow instead). A lightweight Python
-clock watches connected sessions within the **same runtime**, tracks token
+clock watches connected sessions within the **same runtime** or **across Claude Code and Codex** (schema 3), tracks token
 spend, and wakes a supervisor model only when a session stalls or needs judgment
 against acceptance items.
 

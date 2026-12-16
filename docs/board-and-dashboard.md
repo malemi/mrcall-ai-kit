@@ -108,9 +108,11 @@ board coordination and visibility without `recall` history rows.
   checks already-running root Claude Code or Codex sessions for live direct
   input, validates citations and schema-3 rules in an isolated temporary
   directory, and returns the exact rendered authority text without touching live
-  state or cron. `POST /api/supervision/launch` commits the mandate, activates
-  the cron block, and runs only against explicit allowlisted
-  `--supervision-state-dir` roots or discovered default supervision roots. The
+  state or cron. `POST /api/supervision/launch` commits the binding, mandate,
+  and task against explicit allowlisted `--supervision-state-dir` roots or
+  discovered default supervision roots, activating the cron block only when
+  `activate_cron` is explicitly true (the browser UI launcher omits
+  `activate_cron` so it commits without activating cron automatically). The
   dashboard never spawns new Claude Code, Codex, OpenCode, `agy`, or `muse`
   sessions.
 
